@@ -4637,6 +4637,7 @@ export const VI_TO_EN = {
   "Tải lại": "Reload",
   "Tải tệp gốc": "Download the original file",
   "Tất cả thông tin bắt buộc đã được điền đầy đủ. Bạn có thể nhấn &quot;Gửi để duyệt&quot; bên dưới để gửi cho Ban quản trị.": "All required information has been filled out. You can click \"Send for approval\" below to send it to the Administrator.",
+  "Bật camera": "Turn on the camera",
   "Tắt camera": "Turn off the camera",
   "TỔNG CỘNG": "TOTAL",
   "Tổng cộng:": "Total:",
