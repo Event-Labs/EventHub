@@ -350,16 +350,7 @@ export function StaffNotificationsPage() {
             >
               {isUnread && <span className="absolute left-0 top-0 h-full w-1 bg-primary" />}
               <div className="flex gap-3 sm:gap-4">
-                <span
-                  className={cn(
-                    'grid size-11 shrink-0 place-items-center rounded-xl border sm:size-12',
-                    isInvitation
-                      ? 'border-cyan-500/25 bg-cyan-500/10 text-cyan-400'
-                      : isUnread
-                        ? 'border-primary/25 bg-primary/10 text-primary'
-                        : 'border-white/10 bg-slate-800 text-slate-300',
-                  )}
-                >
+                <span className="mt-0.5 shrink-0 text-[#E6C17A]">
                   {isInvitation ? <UserCheck className="size-5" /> : <Bell className="size-5" />}
                 </span>
 

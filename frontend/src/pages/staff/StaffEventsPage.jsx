@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Calendar, Clock3, DoorOpen, Layers, MapPin } from 'lucide-react'
+import { Calendar, Clock3, DoorOpen, Layers, MapPin, UserCheck } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { fetchAssignedStaffEvents } from '@/services/operations.js'
-import { Badge, StaffPage, StaffPanel, StaffSearch } from './StaffComponents.jsx'
+import { StaffPage, StaffPanel, StaffSearch } from './StaffComponents.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { cleanAndFormatVenue } from '@/i18n/eventTranslations.js'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
@@ -109,16 +109,111 @@ export function StaffEventsPage({ empty = false }) {
   )
 }
 
+function resolveCheckInWindow(event, currentTime) {
+  const assignedSessions = Array.isArray(event?.assigned_sessions) ? event.assigned_sessions : []
+  const allSessions = Array.isArray(event?.sessions) ? event.sessions : []
+  const sessionsPool = (assignedSessions.length > 0 ? assignedSessions : allSessions)
+    .filter((s) => s && (s.checkin_start_time || s.start_time))
+    .slice()
+    .sort((a, b) => new Date(a.start_time || a.checkin_start_time).getTime() - new Date(b.start_time || b.checkin_start_time).getTime())
+
+  if (sessionsPool.length > 0) {
+    const parsed = sessionsPool.map((sess) => {
+      const start = new Date(sess.checkin_start_time || sess.start_time).getTime()
+      const end = new Date(sess.end_time || sess.start_time).getTime()
+      return { sess, start, end }
+    })
+
+    const openItem = parsed.find(
+      ({ start, end }) => Number.isFinite(start) && currentTime >= start && (!Number.isFinite(end) || currentTime <= end),
+    )
+    if (openItem) {
+      return {
+        status: 'OPEN',
+        startTime: openItem.start,
+        endTime: openItem.end,
+        displayStartTime: openItem.sess.start_time || openItem.start,
+        activeSessions: parsed.filter(({ end }) => !Number.isFinite(end) || currentTime <= end).map(({ sess }) => sess),
+      }
+    }
+
+    const upcomingItem = parsed.find(
+      ({ start, end }) => Number.isFinite(start) && currentTime < start && (!Number.isFinite(end) || currentTime <= end),
+    )
+    if (upcomingItem) {
+      return {
+        status: 'NOT_OPEN',
+        startTime: upcomingItem.start,
+        endTime: upcomingItem.end,
+        displayStartTime: upcomingItem.sess.start_time || upcomingItem.start,
+        activeSessions: parsed.filter(({ end }) => !Number.isFinite(end) || currentTime <= end).map(({ sess }) => sess),
+      }
+    }
+
+    const lastItem = parsed[parsed.length - 1]
+    return {
+      status: 'ENDED',
+      startTime: lastItem?.start ?? NaN,
+      endTime: lastItem?.end ?? NaN,
+      displayStartTime: lastItem?.sess?.start_time || event.start_time,
+      activeSessions: [],
+    }
+  }
+
+  const start = new Date(event?.checkin_start_time || event?.start_time).getTime()
+  const end = new Date(event?.checkin_end_time || event?.end_time || event?.start_time).getTime()
+  if (!Number.isFinite(start)) {
+    return {
+      status: 'UNKNOWN',
+      startTime: NaN,
+      endTime: NaN,
+      displayStartTime: event?.start_time,
+      activeSessions: [],
+    }
+  }
+  if (Number.isFinite(end) && currentTime > end) {
+    return {
+      status: 'ENDED',
+      startTime: start,
+      endTime: end,
+      displayStartTime: event?.start_time,
+      activeSessions: [],
+    }
+  }
+  if (currentTime >= start) {
+    return {
+      status: 'OPEN',
+      startTime: start,
+      endTime: end,
+      displayStartTime: event?.start_time,
+      activeSessions: [],
+    }
+  }
+  return {
+    status: 'NOT_OPEN',
+    startTime: start,
+    endTime: end,
+    displayStartTime: event?.start_time,
+    activeSessions: [],
+  }
+}
+
 function AssignedEventCard({ event, currentTime, isEnglish }) {
   const checkedIn = Number(event.checked_in || 0)
   const totalValid = Number(event.total_valid || 0)
   const progress = totalValid > 0 ? Math.min(100, Math.round((checkedIn / totalValid) * 100)) : 0
-  const checkinStart = new Date(event.checkin_start_time || event.start_time).getTime()
-  const isCheckInOpen = Number.isFinite(checkinStart) && currentTime >= checkinStart
-  const statusTone = isCheckInOpen ? 'green' : 'yellow'
+  const checkInWindow = resolveCheckInWindow(event, currentTime)
+  const isCheckInOpen = checkInWindow.status === 'OPEN'
+  const isCheckInEnded = checkInWindow.status === 'ENDED'
   const eventTitle = isEnglish ? (translatePhrase(event.title, 'en') || event.title) : event.title
   const venue = cleanAndFormatVenue(event, isEnglish)
   const imageSrc = event.banner_url || event.thumbnail_url
+  const sessionText = checkInWindow.activeSessions.length > 0
+    ? checkInWindow.activeSessions.map((s) => s.session_name || (isEnglish ? 'Session' : 'Phiên làm việc')).join(', ')
+    : (event.session_name ||
+      (event.assigned_sessions && event.assigned_sessions.length > 0
+        ? event.assigned_sessions.map((s) => s.session_name || (isEnglish ? 'Session' : 'Phiên làm việc')).join(', ')
+        : (isEnglish ? 'Full Event' : 'Toàn bộ sự kiện')))
 
   return (
     <StaffPanel className="flex h-full flex-col">
@@ -130,63 +225,37 @@ function AssignedEventCard({ event, currentTime, isEnglish }) {
         )}
       </div>
       <div className="flex flex-1 flex-col">
-        <div className="flex items-start justify-between gap-3">
-          <h3 className="min-h-12 min-w-0 break-words font-extrabold leading-6">{eventTitle}</h3>
-          <span className="shrink-0">
-            <Badge tone={statusTone}>
-              {isCheckInOpen
-                ? (isEnglish ? 'Check-in Open' : 'Đã mở check-in')
-                : (isEnglish ? 'Check-in Not Started' : 'Chưa đến giờ check-in')}
-            </Badge>
-          </span>
-        </div>
+        <h3 className="min-w-0 break-words font-extrabold leading-6">{eventTitle}</h3>
         <p className="mt-3 flex items-start gap-2 text-sm text-subtle">
           <Calendar className="mt-0.5 size-4 shrink-0" />
-          <span>{new Date(event.start_time).toLocaleString(isEnglish ? 'en-US' : 'vi-VN')}</span>
+          <span>{new Date(checkInWindow.displayStartTime || event.start_time).toLocaleString(isEnglish ? 'en-US' : 'vi-VN')}</span>
         </p>
         <p className="mt-2 flex items-start gap-2 text-sm leading-5 text-subtle">
           <MapPin className="mt-0.5 size-4 shrink-0" />
           <span className="break-words">{venue || (isEnglish ? 'Venue TBD' : 'Chưa cập nhật địa điểm')}</span>
         </p>
-        
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Badge tone="blue">
-            {isEnglish ? 'Role: ' : 'Vai trò: '}{staffRoleLabel(event.staff_role, isEnglish)}
-          </Badge>
-          {event.session_name || (event.assigned_sessions && event.assigned_sessions.length > 0) ? (
-            <Badge tone="cyan">
-              <span className="flex items-center gap-1">
-                <Clock3 className="size-3" />
-                {event.session_name || event.assigned_sessions.map((s) => s.session_name || (isEnglish ? 'Session' : 'Phiên làm việc')).join(', ')}
-              </span>
-            </Badge>
-          ) : (
-            <Badge tone="slate">{isEnglish ? 'Full Event' : 'Toàn bộ sự kiện'}</Badge>
-          )}
-          {event.gate ? (
-            <Badge tone="purple">
-              <span className="flex items-center gap-1">
-                <DoorOpen className="size-3" />
-                {event.gate}
-              </span>
-            </Badge>
-          ) : (
-            <Badge tone="gray">{isEnglish ? 'All Gates' : 'Tất cả cổng'}</Badge>
-          )}
-          {event.zone && (
-            <Badge tone="yellow">
-              <span className="flex items-center gap-1">
-                <Layers className="size-3" />
-                {event.zone}
-              </span>
-            </Badge>
-          )}
-        </div>
+        <p className="mt-2 flex items-start gap-2 text-sm leading-5 text-subtle">
+          <UserCheck className="mt-0.5 size-4 shrink-0" />
+          <span>{isEnglish ? 'Role: ' : 'Vai trò: '}{staffRoleLabel(event.staff_role, isEnglish)}</span>
+        </p>
+        <p className="mt-2 flex items-start gap-2 text-sm leading-5 text-subtle">
+          <Clock3 className="mt-0.5 size-4 shrink-0" />
+          <span className="break-words">{isEnglish ? 'Session: ' : 'Phiên: '}{sessionText}</span>
+        </p>
+        <p className="mt-2 flex items-start gap-2 text-sm leading-5 text-subtle">
+          <DoorOpen className="mt-0.5 size-4 shrink-0" />
+          <span className="break-words">{isEnglish ? 'Gate: ' : 'Cổng: '}{event.gate || (isEnglish ? 'All Gates' : 'Tất cả cổng')}</span>
+        </p>
+        {event.zone && (
+          <p className="mt-2 flex items-start gap-2 text-sm leading-5 text-subtle">
+            <Layers className="mt-0.5 size-4 shrink-0" />
+            <span className="break-words">{isEnglish ? 'Zone: ' : 'Khu vực: '}{event.zone}</span>
+          </p>
+        )}
 
         <CheckInAvailability
-          checkinStartTime={event.checkin_start_time || event.start_time}
+          windowInfo={checkInWindow}
           currentTime={currentTime}
-          isOpen={isCheckInOpen}
           isEnglish={isEnglish}
         />
 
@@ -206,7 +275,11 @@ function AssignedEventCard({ event, currentTime, isEnglish }) {
                 type="button"
                 className="admin-primary flex-1 cursor-not-allowed opacity-50"
                 disabled
-                title={isEnglish ? 'Check-in window not yet opened by organizer' : 'Chưa đến giờ check-in do ban tổ chức thiết lập'}
+                title={
+                  isCheckInEnded
+                    ? (isEnglish ? 'Check-in window has ended' : 'Đã hết giờ check-in')
+                    : (isEnglish ? 'Check-in window not yet opened by organizer' : 'Chưa đến giờ check-in do ban tổ chức thiết lập')
+                }
               >
                 Check-in
               </button>
@@ -221,10 +294,10 @@ function AssignedEventCard({ event, currentTime, isEnglish }) {
   )
 }
 
-function CheckInAvailability({ checkinStartTime, currentTime, isOpen, isEnglish }) {
-  const targetTime = new Date(checkinStartTime).getTime()
+function CheckInAvailability({ windowInfo, currentTime, isEnglish }) {
+  const { status, startTime, endTime } = windowInfo
 
-  if (!Number.isFinite(targetTime)) {
+  if (status === 'UNKNOWN' || !Number.isFinite(startTime)) {
     return (
       <div className="mt-4 rounded-xl border border-warning/30 bg-warning/10 p-3 text-sm font-semibold text-warning">
         {isEnglish ? 'Check-in time not specified.' : 'Chưa xác định giờ check-in.'}
@@ -232,18 +305,45 @@ function CheckInAvailability({ checkinStartTime, currentTime, isOpen, isEnglish 
     )
   }
 
-  const formattedStart = new Intl.DateTimeFormat(isEnglish ? 'en-US' : 'vi-VN', {
+  const formatter = new Intl.DateTimeFormat(isEnglish ? 'en-US' : 'vi-VN', {
     dateStyle: 'short',
     timeStyle: 'medium',
-  }).format(new Date(targetTime))
+  })
 
-  if (isOpen) {
+  if (status === 'ENDED') {
+    const formattedEnd = Number.isFinite(endTime) ? formatter.format(new Date(endTime)) : ''
+    return (
+      <div className="mt-4 flex items-start gap-2 rounded-xl border border-error/30 bg-error/10 p-3 text-sm text-error">
+        <Clock3 className="mt-0.5 size-4 shrink-0" />
+        <div>
+          <p className="font-extrabold">{isEnglish ? 'Check-in Ended' : 'Đã hết giờ check-in'}</p>
+          {formattedEnd && (
+            <p className="mt-0.5 text-xs font-semibold">
+              {isEnglish ? `Ended at ${formattedEnd}` : `Kết thúc lúc ${formattedEnd}`}
+            </p>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const formattedStart = formatter.format(new Date(startTime))
+
+  if (status === 'OPEN') {
+    const formattedEnd = Number.isFinite(endTime) ? formatter.format(new Date(endTime)) : ''
     return (
       <div className="mt-4 flex items-start gap-2 rounded-xl border border-success/30 bg-success/10 p-3 text-sm text-success">
         <Clock3 className="mt-0.5 size-4 shrink-0" />
         <div>
           <p className="font-extrabold">{isEnglish ? 'Check-in is Open' : 'Đã đến giờ check-in'}</p>
-          <p className="mt-0.5 text-xs font-semibold">{isEnglish ? `Opened since ${formattedStart}` : `Mở từ ${formattedStart}`}</p>
+          <p className="mt-0.5 text-xs font-semibold">
+            {isEnglish ? `Opened since ${formattedStart}` : `Mở từ ${formattedStart}`}
+          </p>
+          {formattedEnd && (
+            <p className="mt-0.5 text-xs font-semibold">
+              {isEnglish ? `Closes at ${formattedEnd}` : `Đóng lúc ${formattedEnd}`}
+            </p>
+          )}
         </div>
       </div>
     )
@@ -256,7 +356,7 @@ function CheckInAvailability({ checkinStartTime, currentTime, isOpen, isEnglish 
         <p className="font-extrabold">{isEnglish ? 'Check-in Not Started' : 'Chưa đến giờ check-in'}</p>
         <p className="mt-0.5 text-xs font-semibold">{isEnglish ? `Opens at ${formattedStart}` : `Mở lúc ${formattedStart}`}</p>
         <p className="mt-1 font-mono text-sm font-extrabold tabular-nums">
-          {isEnglish ? 'Opens in ' : 'Còn '}{formatCheckInCountdown(targetTime - currentTime, isEnglish)}
+          {isEnglish ? 'Opens in ' : 'Còn '}{formatCheckInCountdown(startTime - currentTime, isEnglish)}
         </p>
       </div>
     </div>

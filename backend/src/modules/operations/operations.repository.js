@@ -54,6 +54,7 @@ function parseInvitation(row) {
     organization_name: row.organization_name || null,
     invited_user_id: row.user_id,
     invited_user_name: row.invited_user_name || null,
+    is_registered: Boolean(row.user_id),
     invited_email: meta.invited_email || null,
     staff_role: meta.staff_role || null,
     gate_id: meta.gate_id || null,
@@ -458,11 +459,39 @@ class OperationsRepository {
         e.organizer_id,
         e.status,
         e.approval_status,
+        e.format,
         e.start_time,
         e.end_time,
-        o.user_id AS organizer_user_id
+        o.user_id AS organizer_user_id,
+        session_info.checkin_start_time AS checkin_start_time,
+        venue_info.venue_name,
+        venue_info.address_line,
+        venue_info.ward,
+        venue_info.district,
+        venue_info.city
       FROM events e
       JOIN organizers o ON o.id = e.organizer_id
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(es.checkin_start_time, es.start_time) AS checkin_start_time
+        FROM event_sessions es
+        WHERE es.event_id = e.id
+        ORDER BY (es.start_time >= now()) DESC, es.start_time ASC
+        LIMIT 1
+      ) session_info ON true
+      LEFT JOIN LATERAL (
+        SELECT
+          v.name AS venue_name,
+          v.address_line,
+          v.ward,
+          v.district,
+          v.city
+        FROM event_sessions es
+        JOIN venues v ON v.id = es.venue_id
+        WHERE es.event_id = e.id
+          AND v.deleted_at IS NULL
+        ORDER BY (es.start_time >= now()) DESC, es.start_time ASC
+        LIMIT 1
+      ) venue_info ON true
       WHERE e.id = $1
         AND e.organizer_id = $2
         AND e.deleted_at IS NULL
@@ -498,6 +527,20 @@ class OperationsRepository {
       params,
     );
     return rows;
+  }
+
+  async findAnyUserByEmail(email) {
+    const { rows } = await db.query(
+      `
+      SELECT id, full_name, email, phone, avatar_url, status, email_verified
+      FROM users
+      WHERE lower(email) = lower($1)
+        AND deleted_at IS NULL
+      LIMIT 1
+      `,
+      [email],
+    );
+    return rows[0];
   }
 
   async findActiveUserByEmail(email) {
@@ -542,8 +585,12 @@ class OperationsRepository {
       FROM notifications n
       WHERE n.event_id = $1
         AND n.title    = $2
-        AND n.content::json->>'invited_email' = lower($3)
-        AND n.content::json->>'status'        = 'PENDING'
+        AND lower(n.content::json->>'invited_email') = lower($3)
+        AND n.content::json->>'status' = 'PENDING'
+        AND (
+          (n.content::json->>'expires_at') IS NULL
+          OR (n.content::json->>'expires_at')::timestamptz > now()
+        )
       LIMIT 1
       `,
       [eventId, INVITE_TITLE, email.toLowerCase()],
@@ -586,6 +633,10 @@ class OperationsRepository {
       WHERE event_id = $1
         AND title    = $2
         AND content::json->>'status' = 'PENDING'
+        AND (
+          (content::json->>'expires_at') IS NULL
+          OR (content::json->>'expires_at')::timestamptz > now()
+        )
       `,
       [eventId, INVITE_TITLE],
     );
@@ -767,10 +818,11 @@ class OperationsRepository {
    * Creates a staff invitation as a notification row.
    * Returns a normalised invitation object.
    */
-  async createStaffInvitation({ eventId, organizerId, invitedUserId, email, staffRole, gateId, gate, zone, sessionIds, sessionName, invitedBy }) {
+  async createStaffInvitation({ eventId, organizerId, invitedUserId = null, email, staffRole, gateId, gate, zone, sessionIds, sessionName, invitedBy, isRegistered = true }) {
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const meta = JSON.stringify({
       status: 'PENDING',
+      is_registered: Boolean(isRegistered && invitedUserId),
       organizer_id: organizerId,
       invited_email: email.toLowerCase(),
       staff_role: staffRole || null,
@@ -787,13 +839,36 @@ class OperationsRepository {
 
     const { rows } = await db.query(
       `
-      INSERT INTO notifications (user_id, event_id, title, content, type, is_read)
-      VALUES ($1, $2, $3, $4, 'EVENT', false)
-      RETURNING id, user_id, event_id, title, content, is_read, created_at
+      INSERT INTO notifications (user_id, event_id, title, content, type, target_role, is_read)
+      VALUES ($1, $2, $3, $4, 'EVENT', 'CUSTOMER', false)
+      RETURNING id, user_id, event_id, title, content, type, target_role, is_read, created_at
       `,
-      [invitedUserId, eventId, INVITE_TITLE, meta],
+      [invitedUserId || null, eventId, INVITE_TITLE, meta],
     );
     return parseInvitation(rows[0]);
+  }
+
+  async claimPendingInvitationsForUser(userId, email) {
+    if (!userId || !email) return [];
+    const { rows } = await db.query(
+      `
+      UPDATE notifications
+      SET user_id = $1,
+          target_role = 'CUSTOMER',
+          is_read = false
+      WHERE title = $2
+        AND user_id IS NULL
+        AND lower(content::json->>'invited_email') = lower($3)
+        AND content::json->>'status' = 'PENDING'
+        AND (
+          (content::json->>'expires_at') IS NULL
+          OR (content::json->>'expires_at')::timestamptz > now()
+        )
+      RETURNING id, user_id, event_id, title, content, type, target_role, is_read, created_at
+      `,
+      [userId, INVITE_TITLE, String(email).trim().toLowerCase()],
+    );
+    return rows.map(parseInvitation);
   }
 
   /** Find a specific invitation belonging to an organizer */
@@ -822,6 +897,12 @@ class OperationsRepository {
       'DELETE FROM notifications WHERE id = $1 AND title = $2',
       [invitationId, INVITE_TITLE],
     );
+    if (rowCount > 0) {
+      await db.query(
+        `DELETE FROM notifications WHERE title = 'Lời mời làm staff' AND metadata->>'invitation_id' = $1::text`,
+        [invitationId],
+      ).catch(() => {});
+    }
     return rowCount > 0;
   }
 
@@ -936,8 +1017,8 @@ class OperationsRepository {
       meta.status       = 'ACCEPTED';
       meta.responded_at = new Date().toISOString();
       await client.query(
-        `UPDATE notifications SET content = $1, is_read = true WHERE id = $2`,
-        [JSON.stringify(meta), invitationId],
+        `UPDATE notifications SET user_id = COALESCE(user_id, $3), content = $1, is_read = true WHERE id = $2`,
+        [JSON.stringify(meta), invitationId, userId],
       );
 
       // Grant STAFF role
@@ -1024,8 +1105,8 @@ class OperationsRepository {
     meta.responded_at = new Date().toISOString();
 
     const { rows: updated } = await db.query(
-      `UPDATE notifications SET content = $1, is_read = true WHERE id = $2 RETURNING *`,
-      [JSON.stringify(meta), invitationId],
+      `UPDATE notifications SET user_id = COALESCE(user_id, $3), content = $1, is_read = true WHERE id = $2 RETURNING *`,
+      [JSON.stringify(meta), invitationId, userId || null],
     );
     return updated[0] ? parseInvitation(updated[0]) : null;
   }
@@ -1135,22 +1216,57 @@ class OperationsRepository {
         es.zone,
         es.session_ids,
         es.assigned_at,
-        session_checkin.checkin_start_time,
+        COALESCE(
+          upcoming_session_checkin.checkin_start_time,
+          latest_session_checkin.checkin_start_time,
+          e.start_time
+        ) AS checkin_start_time,
+        COALESCE(
+          upcoming_session_checkin.end_time,
+          latest_session_checkin.end_time,
+          e.end_time,
+          e.start_time
+        ) AS checkin_end_time,
         COALESCE(venue_summary.venue_name,   '') AS venue_name,
         COALESCE(venue_summary.address_line, '') AS address_line,
         COALESCE(venue_summary.district,     '') AS district,
         COALESCE(venue_summary.city,         '') AS city,
         COALESCE(assigned_sessions.sessions, '[]'::json) AS assigned_sessions,
+        COALESCE(all_sessions.sessions,      '[]'::json) AS sessions,
         COALESCE(checkin_summary.checked_in,  0)::int AS checked_in,
         COALESCE(checkin_summary.total_valid, 0)::int AS total_valid
       FROM event_staffs es
       JOIN events e ON e.id = es.event_id
       LEFT JOIN event_gates eg ON eg.id = es.gate_id
       LEFT JOIN LATERAL (
-        SELECT MIN(COALESCE(sess.checkin_start_time, sess.start_time)) AS checkin_start_time
+        SELECT
+          COALESCE(sess.checkin_start_time, sess.start_time) AS checkin_start_time,
+          COALESCE(sess.end_time, sess.start_time) AS end_time
         FROM event_sessions sess
         WHERE sess.event_id = e.id
-      ) session_checkin ON true
+          AND COALESCE(sess.end_time, sess.start_time) >= now()
+          AND (
+            es.session_ids IS NULL
+            OR jsonb_array_length(es.session_ids) = 0
+            OR es.session_ids @> to_jsonb(sess.id::text)
+          )
+        ORDER BY COALESCE(sess.checkin_start_time, sess.start_time) ASC
+        LIMIT 1
+      ) upcoming_session_checkin ON true
+      LEFT JOIN LATERAL (
+        SELECT
+          COALESCE(sess.checkin_start_time, sess.start_time) AS checkin_start_time,
+          COALESCE(sess.end_time, sess.start_time) AS end_time
+        FROM event_sessions sess
+        WHERE sess.event_id = e.id
+          AND (
+            es.session_ids IS NULL
+            OR jsonb_array_length(es.session_ids) = 0
+            OR es.session_ids @> to_jsonb(sess.id::text)
+          )
+        ORDER BY COALESCE(sess.end_time, sess.start_time) DESC
+        LIMIT 1
+      ) latest_session_checkin ON true
       LEFT JOIN LATERAL (
         SELECT v.name AS venue_name, v.address_line, v.district, v.city
         FROM event_sessions sess
@@ -1165,7 +1281,8 @@ class OperationsRepository {
             'id', sess.id,
             'session_name', sess.session_name,
             'start_time', sess.start_time,
-            'end_time', sess.end_time
+            'end_time', sess.end_time,
+            'checkin_start_time', sess.checkin_start_time
           )
           ORDER BY sess.start_time ASC
         ) AS sessions
@@ -1174,6 +1291,20 @@ class OperationsRepository {
           AND es.session_ids IS NOT NULL
           AND es.session_ids @> to_jsonb(sess.id::text)
       ) assigned_sessions ON true
+      LEFT JOIN LATERAL (
+        SELECT json_agg(
+          json_build_object(
+            'id', sess.id,
+            'session_name', sess.session_name,
+            'start_time', sess.start_time,
+            'end_time', sess.end_time,
+            'checkin_start_time', sess.checkin_start_time
+          )
+          ORDER BY sess.start_time ASC
+        ) AS sessions
+        FROM event_sessions sess
+        WHERE sess.event_id = e.id
+      ) all_sessions ON true
       LEFT JOIN LATERAL (
         SELECT
           COUNT(*) FILTER (WHERE t.status = 'USED')                    AS checked_in,
