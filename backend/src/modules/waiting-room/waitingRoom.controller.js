@@ -144,7 +144,7 @@ class WaitingRoomController {
   updateConfig = async (req, res, next) => {
     try {
       const { eventId } = req.params;
-      const result = await waitingRoomService.updateConfig(eventId, req.body);
+      const result = await waitingRoomService.updateConfig(eventId, req.body, req.user);
       res.status(200).json(ApiResponse.success(result, 'Cập nhật cấu hình phòng chờ thành công.'));
     } catch (err) {
       next(err);
@@ -154,7 +154,7 @@ class WaitingRoomController {
   getAdminStats = async (req, res, next) => {
     try {
       const { eventId } = req.params;
-      const result = await waitingRoomService.getAdminStats(eventId);
+      const result = await waitingRoomService.getAdminStats(eventId, req.user);
       res.status(200).json(ApiResponse.success(result, 'Lấy thống kê phòng chờ thành công.'));
     } catch (err) {
       next(err);
@@ -164,7 +164,7 @@ class WaitingRoomController {
   pauseQueue = async (req, res, next) => {
     try {
       const { eventId } = req.params;
-      const result = await waitingRoomService.updateConfig(eventId, { is_paused: true });
+      const result = await waitingRoomService.updateConfig(eventId, { is_paused: true }, req.user);
       res.status(200).json(ApiResponse.success(result, 'Đã tạm dừng phòng chờ.'));
     } catch (err) {
       next(err);
@@ -174,7 +174,7 @@ class WaitingRoomController {
   resumeQueue = async (req, res, next) => {
     try {
       const { eventId } = req.params;
-      const result = await waitingRoomService.updateConfig(eventId, { is_paused: false });
+      const result = await waitingRoomService.updateConfig(eventId, { is_paused: false }, req.user);
       res.status(200).json(ApiResponse.success(result, 'Đã mở lại phòng chờ.'));
     } catch (err) {
       next(err);

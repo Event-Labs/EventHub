@@ -1,3 +1,5 @@
+const crypto = require('crypto');
+
 /**
  * Secure Client IP Resolver with Cloudflare Trusted Proxy Validation
  * Prevents IP spoofing via forged CF-Connecting-IP headers on direct backend access.
@@ -86,9 +88,13 @@ function isTrustedProxy(remoteIp) {
 function getClientIp(req) {
   if (!req) return '127.0.0.1';
 
-  // Extract socket remoteAddress
+  // Extract socket remoteAddress (allow x-simulated-socket-ip ONLY during automated tests)
+  const simulatedRemote =
+    process.env.NODE_ENV === 'test' && req.headers
+      ? req.headers['x-simulated-socket-ip']
+      : null;
   const rawRemote =
-    (req.headers && req.headers['x-simulated-socket-ip']) ||
+    simulatedRemote ||
     req.socket?.remoteAddress ||
     req.connection?.remoteAddress ||
     '127.0.0.1';
@@ -102,8 +108,13 @@ function getClientIp(req) {
   // Check if connecting peer is trusted
   const remoteIsTrusted = isTrustedProxy(remoteIp);
 
-  // If secret is configured in env, strictly require matching secret header
-  const secretMatches = !proxySecret || passedSecret === proxySecret;
+  // If secret is configured in env, strictly verify using timing-safe comparison
+  let secretMatches = !proxySecret;
+  if (proxySecret && typeof passedSecret === 'string') {
+    const a = Buffer.from(passedSecret);
+    const b = Buffer.from(proxySecret);
+    secretMatches = a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
 
   if (remoteIsTrusted && secretMatches && cfHeader && cfRay) {
     return normalizeIp(String(cfHeader).split(',')[0].trim());

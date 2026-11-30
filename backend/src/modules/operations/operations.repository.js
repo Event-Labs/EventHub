@@ -508,8 +508,8 @@ class OperationsRepository {
       return [];
     }
 
-    const params = [`%${trimmed}%`];
-    const searchClause = `AND (u.full_name ILIKE $1 OR u.email ILIKE $1)`;
+    const escaped = trimmed.replace(/[\\%_]/g, '\\$&');
+    const params = [`%${escaped}%`];
 
     const { rows } = await db.query(
       `
@@ -520,7 +520,7 @@ class OperationsRepository {
       WHERE r.name IN ('CUSTOMER', 'STAFF')
         AND u.deleted_at IS NULL
         AND u.status = 'ACTIVE'
-        ${searchClause}
+        AND (u.full_name ILIKE $1 ESCAPE '\\' OR u.email ILIKE $1 ESCAPE '\\')
       ORDER BY u.full_name ASC
       LIMIT 10
       `,

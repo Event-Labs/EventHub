@@ -34,6 +34,7 @@ class UploadsService {
     const timestamp = Math.floor(Date.now() / 1000);
     const folder = EVENT_IMAGE_FOLDERS[type] || EVENT_IMAGE_FOLDERS.banner;
     const params = {
+      allowed_formats: 'jpg,jpeg,png,webp',
       folder,
       timestamp,
     };
@@ -55,6 +56,7 @@ class UploadsService {
     const timestamp = Math.floor(Date.now() / 1000);
     const folder = 'eventhub/users/avatar';
     const params = {
+      allowed_formats: 'jpg,jpeg,png,webp',
       folder,
       timestamp,
     };
@@ -76,6 +78,7 @@ class UploadsService {
     const timestamp = Math.floor(Date.now() / 1000);
     const folder = 'eventhub/organizers/avatar';
     const params = {
+      allowed_formats: 'jpg,jpeg,png,webp',
       folder,
       timestamp,
     };

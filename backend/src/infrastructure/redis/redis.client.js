@@ -592,7 +592,9 @@ function switchToFallback(reason = '') {
       }
     }
     if (rawClient) {
-      rawClient.disconnect().catch(() => {});
+      try {
+        Promise.resolve(rawClient.disconnect()).catch(() => {});
+      } catch (_) {}
     }
   } else if (quotaHit && !quotaWarningLogged) {
     quotaWarningLogged = true;

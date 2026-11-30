@@ -681,6 +681,14 @@ export function BookingSeatsPage() {
     ? ticketTypes.filter((ticketType) => ticketType.is_seated === false)
     : ticketTypes
 
+  const mappedSeatTicketTypeIds = useMemo(() => {
+    const ids = new Set()
+      ; (seatData || []).forEach((seat) => {
+        ; (seat.ticket_type_ids || []).forEach((id) => ids.add(String(id)))
+      })
+    return ids
+  }, [seatData])
+
   const buildDisplayItems = (seatIds) => {
     if (!seatData.length) return []
     const seatsById = new Map(
@@ -737,7 +745,27 @@ export function BookingSeatsPage() {
       Number(item.quantity || 0) > 0,
   )
   const displayItems = [...seatedItems, ...unseatedItems]
-  const displayTicketTypes = selectableTicketTypes.map((ticketType) => ({
+  const summaryTicketTypes = useMemo(() => {
+    if (!hasSeatMap) return ticketTypes
+    const seatedTierPool = ticketTypes.filter(
+      (tt) => tt.is_seated === true || mappedSeatTicketTypeIds.has(String(tt.id)),
+    )
+    const standingAreaNames = new Set(
+      (seatsQuery.data?.seat_map?.config?.standingAreas || [])
+        .map((a) => a?.name?.trim().toLowerCase())
+        .filter(Boolean),
+    )
+    const validStandingTiers = selectableTicketTypes.filter(
+      (tt) =>
+        standingAreaNames.has(tt.name?.trim().toLowerCase()) ||
+        unseatedItems.some((ui) => String(ui.ticketType?.id) === String(tt.id)),
+    )
+    const combined = [...seatedTierPool, ...validStandingTiers]
+    if (combined.length > 0) return combined
+    return selectableTicketTypes.length > 0 ? selectableTicketTypes : ticketTypes
+  }, [hasSeatMap, ticketTypes, mappedSeatTicketTypeIds, seatsQuery.data?.seat_map?.config?.standingAreas, selectableTicketTypes, unseatedItems])
+
+  const displayTicketTypes = summaryTicketTypes.map((ticketType) => ({
     ...ticketType,
     color: ticketTypeColor(ticketType, colorByTicketTypeId),
   }))
@@ -2736,19 +2764,37 @@ function OrderCard({
       seatLabels: item.seatLabels || [],
       ticketType: item.ticketType,
     }))
-    : visibleTicketTypes.map((ticketType) => {
-      const item = selectedItems.find((i) => String(i.ticketType?.id) === String(ticketType.id))
-      const qty = Number(item?.quantity || 0)
-      return {
-        id: ticketType.id,
-        name: translateTicketName(ticketType.name, isEnglish) || (ticketType.name || (isEnglish ? 'Ticket' : 'Vé')),
-        price: Number(ticketType.price || 0),
-        qty,
-        color: ticketTypeColor(ticketType, colorByTicketTypeId),
-        seatLabels: item?.seatLabels || [],
-        ticketType,
-      }
-    })
+    : (() => {
+      const rows = visibleTicketTypes.map((ticketType) => {
+        const item = selectedItems.find((i) => String(i.ticketType?.id) === String(ticketType.id))
+        const qty = Number(item?.quantity || 0)
+        return {
+          id: ticketType.id,
+          name: translateTicketName(ticketType.name, isEnglish) || (ticketType.name || (isEnglish ? 'Ticket' : 'Vé')),
+          price: Number(ticketType.price || 0),
+          qty,
+          color: ticketTypeColor(ticketType, colorByTicketTypeId),
+          seatLabels: item?.seatLabels || [],
+          ticketType,
+        }
+      })
+      const renderedIds = new Set(rows.map((r) => String(r.id)))
+      selectedItems.forEach((item) => {
+        const tid = item.ticketType?.id
+        if (!tid || renderedIds.has(String(tid))) return
+        renderedIds.add(String(tid))
+        rows.push({
+          id: tid,
+          name: translateTicketName(item.ticketType?.name, isEnglish) || (item.ticketType?.name || (isEnglish ? 'Ticket' : 'Vé')),
+          price: Number(item.ticketType?.price || 0),
+          qty: Number(item.quantity || 0),
+          color: ticketTypeColor(item.ticketType, colorByTicketTypeId),
+          seatLabels: item.seatLabels || [],
+          ticketType: item.ticketType,
+        })
+      })
+      return rows
+    })()
 
   return (
     <aside className="glass-panel relative overflow-hidden h-fit rounded-2xl sm:rounded-[24px] border-primary/20 shadow-[0_8px_32px_0_rgba(6,182,212,0.15)] p-4 sm:p-6 lg:sticky lg:top-32">

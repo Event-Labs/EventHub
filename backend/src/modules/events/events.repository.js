@@ -1031,6 +1031,11 @@ class EventsRepository {
       }
 
       const ticketTypeMap = new Map(ticketTypesResult.rows.map((row) => [row.id, row]));
+      const requestedQtyByType = new Map();
+      for (const item of payload.items) {
+        const key = String(item.ticket_type_id);
+        requestedQtyByType.set(key, (requestedQtyByType.get(key) || 0) + Number(item.quantity || 0));
+      }
       const now = Date.now();
 
       for (const item of payload.items) {
@@ -1114,7 +1119,8 @@ class EventsRepository {
         if ((ticketType.is_seated || selectedSeatIds.length > 0) && selectedSeatIds.length !== Number(item.quantity)) {
           throw new AppError('Số ghế đã chọn không khớp với số lượng vé.', 400, ErrorCodes.ORDER_INVALID_ITEMS);
         }
-        if (ticketType.max_per_order && Number(item.quantity) > Number(ticketType.max_per_order)) {
+        const totalRequestedForType = requestedQtyByType.get(String(item.ticket_type_id)) || Number(item.quantity);
+        if (ticketType.max_per_order && totalRequestedForType > Number(ticketType.max_per_order)) {
           throw new AppError(`Bạn chỉ được phép mua tối đa ${Number(ticketType.max_per_order)} vé cho loại vé này trong một đơn hàng.`, 400, ErrorCodes.ORDER_INVALID_ITEMS);
         }
       }
@@ -1273,8 +1279,9 @@ class EventsRepository {
           const otherHolds = Number(gaAvailabilityRes.rows[0]?.other_active_hold_quantity || 0);
           const totalQty = Number(ticketType.total_quantity || 0);
           const availableGA = totalQty - sold - otherHolds;
+          const totalRequestedForType = requestedQtyByType.get(String(item.ticket_type_id)) || Number(item.quantity);
 
-          if (Number(item.quantity) > availableGA) {
+          if (totalRequestedForType > availableGA) {
             throw new AppError(`Loại vé "${ticketType.name}" chỉ còn ${Math.max(0, availableGA)} vé khả dụng.`, 409, ErrorCodes.ORDER_TICKET_UNAVAILABLE);
           }
         }

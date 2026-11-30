@@ -381,8 +381,12 @@ class AuthService {
             });
             const payload = ticket.getPayload();
 
-            if (!payload) {
+            if (!payload || !payload.email) {
                 throw new AppError('Xác thực tài khoản Google không hợp lệ', 401, ErrorCodes.AUTH_INVALID_TOKEN);
+            }
+
+            if (payload.email_verified !== true) {
+                throw new AppError('Tài khoản Google chưa được xác thực email.', 403, ErrorCodes.AUTH_EMAIL_NOT_VERIFIED);
             }
 
             const { email, name, sub: google_id, email_verified, picture } = payload;
@@ -437,7 +441,7 @@ class AuthService {
                 }
             }
 
-            // Now proceed with normal login flow token generation
+            // Now proceed with normal login flow (enforce 2FA if enabled)
             const roles = await authRepository.findUserRoles(user.id);
             const effective = await this.resolveEffectiveRoles(user, roles);
             const hasTwoFactorColumn = await authRepository.userColumnExists('two_factor_enabled');
