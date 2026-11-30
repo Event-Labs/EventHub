@@ -109,9 +109,11 @@ app.use('/api/users', userRoutes);
 app.use('/api/promotions', promotionRoutes);
 app.use('/api/operations', operationsRoutes);
 
+const { getRedisStatus } = require('./infrastructure/redis/redis.client');
+
 // Health check
 app.get('/health', (req, res) => {
-    res.status(200).json(ApiResponse.success(null, 'Máy chủ đang hoạt động bình thường'));
+    res.status(200).json(ApiResponse.success({ redis: getRedisStatus() }, 'Máy chủ đang hoạt động bình thường'));
 });
 
 // Load test script distribution endpoint

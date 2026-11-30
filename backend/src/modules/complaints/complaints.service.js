@@ -42,19 +42,35 @@ class ComplaintsService {
 
     if (ticketId) {
       const ticketRes = await db.query(
-        `SELECT t.id, t.order_id, t.event_id, e.organizer_id 
-         FROM tickets t 
-         LEFT JOIN events e ON e.id = t.event_id 
+        `SELECT t.id, COALESCE(t.order_id, oi.order_id) AS order_id, t.event_id, e.organizer_id, o.user_id
+         FROM tickets t
+         LEFT JOIN order_items oi ON oi.id = t.order_item_id
+         LEFT JOIN orders o ON o.id = COALESCE(t.order_id, oi.order_id)
+         LEFT JOIN events e ON e.id = t.event_id
          WHERE t.id = $1`,
         [ticketId]
       );
-      if (ticketRes.rows.length > 0) {
-        const tRow = ticketRes.rows[0];
-        finalEventId = finalEventId || tRow.event_id;
-        finalOrderId = finalOrderId || tRow.order_id;
-        finalOrganizerId = finalOrganizerId || tRow.organizer_id;
+      if (ticketRes.rows.length === 0 || (userId && ticketRes.rows[0].user_id !== userId)) {
+        throw new AppError('Vé không tồn tại hoặc không thuộc quyền sở hữu của bạn.', 403, ErrorCodes.AUTH_FORBIDDEN);
       }
-    } else if (finalEventId && !finalOrganizerId) {
+      const tRow = ticketRes.rows[0];
+      finalEventId = finalEventId || tRow.event_id;
+      finalOrderId = finalOrderId || tRow.order_id;
+      finalOrganizerId = finalOrganizerId || tRow.organizer_id;
+    }
+
+    if (finalOrderId) {
+      const orderRes = await db.query(
+        `SELECT id, user_id, organizer_id FROM orders WHERE id = $1`,
+        [finalOrderId]
+      );
+      if (orderRes.rows.length === 0 || (userId && orderRes.rows[0].user_id !== userId)) {
+        throw new AppError('Đơn hàng không tồn tại hoặc không thuộc quyền sở hữu của bạn.', 403, ErrorCodes.AUTH_FORBIDDEN);
+      }
+      finalOrganizerId = finalOrganizerId || orderRes.rows[0].organizer_id;
+    }
+
+    if (finalEventId && !finalOrganizerId) {
       const evRes = await db.query('SELECT organizer_id FROM events WHERE id = $1', [finalEventId]);
       if (evRes.rows.length > 0) {
         finalOrganizerId = evRes.rows[0].organizer_id;

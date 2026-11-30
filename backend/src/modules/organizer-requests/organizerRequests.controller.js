@@ -22,7 +22,10 @@ class OrganizerRequestsController {
 
   getMine = async (req, res, next) => {
     try {
-      const data = await organizerRequestsService.getMyRequest(req.user.sub);
+      const data = await organizerRequestsService.getMyRequest(
+        req.user.sub,
+        req.get('x-organizer-sensitive-token'),
+      );
       res.status(200).json(ApiResponse.success(data, 'Organizer request fetched successfully'));
     } catch (err) {
       next(err);
@@ -52,7 +55,10 @@ class OrganizerRequestsController {
 
   listMine = async (req, res, next) => {
     try {
-      const data = await organizerRequestsService.getMyRequests(req.user.sub);
+      const data = await organizerRequestsService.getMyRequests(
+        req.user.sub,
+        req.get('x-organizer-sensitive-token'),
+      );
       res.status(200).json(ApiResponse.success(data, 'Organizer requests fetched successfully'));
     } catch (err) {
       next(err);

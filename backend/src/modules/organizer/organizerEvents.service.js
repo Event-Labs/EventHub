@@ -38,6 +38,7 @@ const SENSITIVE_PROFILE_FIELDS = [
   'individual_id_back_url',
   'individual_selfie_url',
   'individual_tax_code',
+  'kyc_ocr_data',
 ];
 
 function redactSensitiveProfileFields(record) {

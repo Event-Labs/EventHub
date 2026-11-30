@@ -2,9 +2,19 @@ const userRepository = require('./users.repository');
 const AppError = require('../../core/errors/AppError');
 const authRepository = require('../auth/auth.repository');
 
+function sanitizeAdminUser(user) {
+  if (!user) return user;
+  const { password_hash, security_check_result, deleted_at, ...safeUser } = user;
+  return safeUser;
+}
+
 class UserService {
   async listUsers(filters) {
-    return await userRepository.findAll(filters);
+    const result = await userRepository.findAll(filters);
+    return {
+      ...result,
+      users: Array.isArray(result.users) ? result.users.map(sanitizeAdminUser) : [],
+    };
   }
 
   async getUserDetails(id) {
@@ -12,7 +22,7 @@ class UserService {
     if (!user) {
       throw new AppError('User not found', 404);
     }
-    return user;
+    return sanitizeAdminUser(user);
   }
 
   async lockUser(id, { reason, duration, customDuration, adminId }) {
@@ -41,14 +51,15 @@ class UserService {
     // Invalidate all user sessions
     await authRepository.revokeAllUserSessions(id);
 
-    return updatedUser;
+    return sanitizeAdminUser(updatedUser);
   }
 
   async unlockUser(id) {
     const user = await userRepository.findById(id);
     if (!user) throw new AppError('User not found', 404);
 
-    return await userRepository.unlock(id);
+    const unlockedUser = await userRepository.unlock(id);
+    return sanitizeAdminUser(unlockedUser);
   }
 }
 
