@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bell, X, ExternalLink, ShieldAlert, Sparkles, UserCheck, CheckCircle2 } from 'lucide-react'
+import { X, ExternalLink, CheckCircle2 } from 'lucide-react'
 import { markNotificationRead } from '@/services/notifications.js'
 import { formatNotificationDisplay, stripNotificationHtml } from '@/lib/notifications.js'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
@@ -72,33 +72,21 @@ function getRoleBadge(targetRole) {
   switch (targetRole) {
     case 'ADMIN':
       return {
-        label: 'ADMIN SYSTEM',
-        icon: ShieldAlert,
-        badgeClass: 'bg-red-500/20 text-red-300 border-red-500/30',
         glowClass: 'from-red-600/30 to-amber-600/30',
         borderClass: 'border-red-500/35',
       }
     case 'ORGANIZER':
       return {
-        label: 'BAN TỔ CHỨC',
-        icon: Sparkles,
-        badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
         glowClass: 'from-amber-600/30 to-yellow-600/30',
         borderClass: 'border-amber-500/35',
       }
     case 'STAFF':
       return {
-        label: 'NHÂN SỰ VẬN HÀNH',
-        icon: UserCheck,
-        badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30',
         glowClass: 'from-cyan-600/30 to-blue-600/30',
         borderClass: 'border-cyan-500/35',
       }
     default:
       return {
-        label: 'EVENTHUB',
-        icon: Bell,
-        badgeClass: 'bg-blue-500/20 text-blue-300 border-blue-500/30',
         glowClass: 'from-blue-600/30 to-indigo-600/30',
         borderClass: 'border-blue-500/35',
       }
@@ -139,7 +127,6 @@ function DesktopToastItem({ notification, onDismiss, onNavigate, isEnglish }) {
   const remainingTimeRef = useRef(DURATION)
 
   const roleInfo = getRoleBadge(notification.target_role)
-  const RoleIcon = roleInfo.icon
   const display = formatNotificationDisplay(notification, isEnglish)
   const previewText = display.preview || stripNotificationHtml(display.content || '')
 
@@ -196,36 +183,24 @@ function DesktopToastItem({ notification, onDismiss, onNavigate, isEnglish }) {
       <div className={`absolute -top-12 -right-12 size-36 rounded-full bg-gradient-to-br ${roleInfo.glowClass} blur-2xl pointer-events-none opacity-60 group-hover:opacity-100 transition-opacity`} />
 
       <div className="relative p-4 sm:p-4.5">
-        {/* Top Header: Badge, App Name, Time, Dismiss button */}
-        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/[0.08]">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase border shrink-0 ${roleInfo.badgeClass}`}>
-              <RoleIcon className="size-3" />
-              {roleInfo.label}
-            </span>
-            <span className="text-[11px] font-medium text-slate-400 shrink-0">
-              {isEnglish ? 'Just now' : 'Vừa xong'}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              onDismiss(notification.id)
-            }}
-            className="grid size-6 place-items-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
-            title={isEnglish ? 'Dismiss' : 'Đóng thông báo'}
-          >
-            <X className="size-3.5" />
-          </button>
-        </div>
-
         {/* Content Body */}
-        <div className="pt-2.5 min-w-0">
-          <h4 className="text-sm font-extrabold text-slate-100 line-clamp-1 group-hover:text-[#E6C17A] transition-colors leading-snug">
-            {display.title}
-          </h4>
+        <div className="min-w-0">
+          <div className="flex items-start justify-between gap-2">
+            <h4 className="text-sm font-extrabold text-slate-100 line-clamp-1 group-hover:text-[#E6C17A] transition-colors leading-snug">
+              {display.title}
+            </h4>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onDismiss(notification.id)
+              }}
+              className="grid size-6 shrink-0 -mt-0.5 -mr-1 place-items-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+              title={isEnglish ? 'Dismiss' : 'Đóng thông báo'}
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
           <p className="mt-1 text-xs text-slate-300 line-clamp-2 leading-relaxed">
             {previewText}
           </p>

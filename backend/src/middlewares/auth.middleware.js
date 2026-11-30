@@ -6,16 +6,17 @@ const authRepository = require('../modules/auth/auth.repository');
 const protect = async (req, res, next) => {
     let token;
 
+    const isStreamRoute =
+        req.path?.endsWith('/stream') ||
+        req.originalUrl?.includes('/stream') ||
+        /(?:\/stream|\/download|\/document-preview)(?:\?|$)/i.test(req.originalUrl || req.path || '');
+
     if (
         req.headers.authorization &&
         req.headers.authorization.toLowerCase().startsWith('bearer ')
     ) {
         token = req.headers.authorization.split(' ')[1];
-    } else if (
-        req.query &&
-        typeof req.query.token === 'string' &&
-        /(?:\/stream|\/download|\/document-preview)(?:\?|$)/i.test(req.originalUrl || req.path || '')
-    ) {
+    } else if (isStreamRoute && req.query && typeof req.query.token === 'string') {
         token = req.query.token;
     }
 
@@ -51,6 +52,12 @@ const protect = async (req, res, next) => {
             }));
         }
 
+        const normalizedStatus = String(user.status || 'ACTIVE').toUpperCase();
+        if (['INACTIVE', 'BLOCKED', 'SUSPENDED', 'DISABLED'].includes(normalizedStatus)) {
+            return next(new AppError('Account is inactive or suspended', 403, ErrorCodes.AUTH_FORBIDDEN));
+        }
+
+        // Invalidate access tokens issued before the most recent password change/reset
         if (user.password_changed_at && decoded.iat) {
             const changedMs = new Date(user.password_changed_at).getTime();
             const issuedMs = (Number(decoded.iat) + 1) * 1000;

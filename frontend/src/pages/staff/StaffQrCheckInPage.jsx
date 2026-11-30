@@ -7,10 +7,8 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Clock3,
   Cpu,
   DoorOpen,
-  Layers,
   Loader2,
   QrCode,
   RefreshCw,
@@ -34,10 +32,10 @@ import {
   fetchAssignedStaffEvents,
   fetchStaffGateCheckInHistory,
 } from '@/services/operations.js'
-import { Modal } from '@/components/Modal.jsx'
 import { StaffPage, StaffPanel } from './StaffComponents.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
+import { useToast } from '@/providers/ToastProvider.jsx'
 
 const emptyManualForm = {
   eventId: '',
@@ -72,7 +70,7 @@ function isTicketCheckedIn(ticket) {
 
 function statusTone(status, ticket = null) {
   if (status === 'USED' || (ticket && isTicketCheckedIn(ticket))) {
-    return 'border-error/50 bg-error/15 text-error font-extrabold'
+    return 'border-warning/50 bg-warning/15 text-warning font-extrabold'
   }
   if (status === 'VALID' && (!ticket || !isTicketCheckedIn(ticket))) {
     return 'border-tertiary/40 bg-tertiary/10 text-tertiary font-bold'
@@ -224,18 +222,17 @@ function CameraDeniedContent({ onRetry }) {
 
 export function StaffQrCheckInPage() {
   const { isEnglish, t } = useLanguage()
+  const toast = useToast()
   const videoRef = useRef(null)
   const controlsRef = useRef(null)
   const readerRef = useRef(null)
   const processingRef = useRef(false)
   const lastQrRef = useRef({ value: '', time: 0, cooldownMs: 2500 })
   const activeReadyQrRef = useRef('')
-  const noticeOpenRef = useRef(false)
   const inspectTicketFromQrRef = useRef(null)
 
   const [cameraState, setCameraState] = useState('idle')
   const [cameraMessage, setCameraMessage] = useState('Camera chưa bật.')
-  const [qrMessage, setQrMessage] = useState('')
   const [checkInState, setCheckInState] = useState('idle')
   const [scannedTicket, setScannedTicket] = useState(null)
   const [scannedQrValue, setScannedQrValue] = useState('')
@@ -243,23 +240,19 @@ export function StaffQrCheckInPage() {
   const [scanError, setScanError] = useState(null)
   const [recentTickets, setRecentTickets] = useState([])
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0)
-  const [ticketPanelMessage, setTicketPanelMessage] = useState('')
-  const [ticketNoticeCountdown, setTicketNoticeCountdown] = useState(0)
-  const [assignedEvents, setAssignedEvents] = useState([])
 
-  useEffect(() => {
-    let active = true
-    fetchAssignedStaffEvents()
-      .then((events) => {
-        if (active && Array.isArray(events)) {
-          setAssignedEvents(events)
-        }
-      })
-      .catch(() => { })
-    return () => {
-      active = false
-    }
-  }, [])
+  const notifyNotYetOpen = useCallback((qrValue) => {
+    activeReadyQrRef.current = ''
+    lastQrRef.current = { value: qrValue, time: Date.now(), cooldownMs: 2000 }
+    setScannedTicket(null)
+    setScannedQrValue('')
+    setScanError(null)
+    setCheckInState('idle')
+    toast.warning(isEnglish ? 'Check-in Not Started' : 'Chưa đến giờ check-in', {
+      replaceKey: 'qr-check-in-not-open',
+      duration: 3500,
+    })
+  }, [isEnglish, toast])
 
   const showSuccess = (ticket) => {
     setResultTicket(ticket)
@@ -273,7 +266,6 @@ export function StaffQrCheckInPage() {
     controlsRef.current = null
     processingRef.current = false
     activeReadyQrRef.current = ''
-    noticeOpenRef.current = false
 
     if (videoRef.current) {
       videoRef.current.srcObject = null
@@ -287,7 +279,7 @@ export function StaffQrCheckInPage() {
     const value = String(rawValue || '').trim()
     const now = Date.now()
 
-    if (!value || processingRef.current || noticeOpenRef.current) {
+    if (!value || processingRef.current) {
       return
     }
 
@@ -312,9 +304,6 @@ export function StaffQrCheckInPage() {
     setScannedQrValue('')
     setResultTicket(null)
     setScanError(null)
-    setTicketPanelMessage('')
-    setTicketNoticeCountdown(0)
-    setQrMessage('Đã đọc QR, đang kiểm tra vé...')
 
     try {
       const ticket = await verifyStaffTicketByQr({ qrCode: value })
@@ -328,10 +317,9 @@ export function StaffQrCheckInPage() {
         const checkedTime = ticket.checked_in_at || ticket.checkedInAt
         setScanError({
           type: 'USED',
-          title: 'Vé đã được dùng',
+          title: 'Đã check-in rồi',
           message: `Vé này đã được soát vào lúc ${formatDateTime(checkedTime)}${ticket.checked_in_by?.name ? ' bởi ' + ticket.checked_in_by.name : ''}. Không thể soát lại!`,
         })
-        setQrMessage(`Vé đã dùng rồi! Đưa mã QR khác vào khung hình để tiếp tục.`)
         setCheckInState('error')
         lastQrRef.current = { value, time: Date.now(), cooldownMs: 2500 }
         return
@@ -350,7 +338,6 @@ export function StaffQrCheckInPage() {
               ? 'Vé này đã được hoàn tiền.'
               : 'Vé không hợp lệ để tham gia.'),
         })
-        setQrMessage(`Vé không hợp lệ (${ticketStatusLabel(ticket, isEnglish)}). Đưa mã QR khác vào khung hình.`)
         setCheckInState('error')
         lastQrRef.current = { value, time: Date.now(), cooldownMs: 2500 }
         return
@@ -361,9 +348,6 @@ export function StaffQrCheckInPage() {
       setScannedTicket(ticket)
       setScannedQrValue(value)
       setScanError(null)
-      setTicketPanelMessage('')
-      setTicketNoticeCountdown(0)
-      setQrMessage('Đã tìm thấy vé. Xác nhận soát vé hoặc đưa mã QR khác vào khung hình.')
       setCheckInState('ready')
     } catch (error) {
       playErrorBeep()
@@ -372,13 +356,7 @@ export function StaffQrCheckInPage() {
       const rawMessage = getApiMessage(error, 'Mã QR không hợp lệ hoặc vé không thể soát.')
 
       if (rawMessage === 'Vé này chưa đến giờ tham gia.') {
-        noticeOpenRef.current = true
-        setQrMessage('')
-        setScanError(null)
-        setTicketPanelMessage(rawMessage)
-        setTicketNoticeCountdown(3)
-        setCheckInState('error')
-        lastQrRef.current = { value, time: Date.now(), cooldownMs: 3000 }
+        notifyNotYetOpen(value)
         return
       }
 
@@ -398,7 +376,6 @@ export function StaffQrCheckInPage() {
         title: errorTitle,
         message: errorMsg,
       })
-      setQrMessage(errorMsg)
       setCheckInState('error')
       lastQrRef.current = { value, time: Date.now(), cooldownMs: 2500 }
     } finally {
@@ -415,7 +392,6 @@ export function StaffQrCheckInPage() {
     const confirmedQr = scannedQrValue || scannedTicket.qr_code || scannedTicket.ticket_code || ''
     processingRef.current = true
     setCheckInState('checking')
-    setQrMessage('Đang xác nhận soát vé...')
 
     try {
       const ticket = scannedQrValue
@@ -427,11 +403,15 @@ export function StaffQrCheckInPage() {
       setScannedTicket(null)
       setScannedQrValue('')
       setScanError(null)
-      setQrMessage('Check-in thành công! Đưa mã QR tiếp theo vào khung hình.')
       setCheckInState('success')
     } catch (error) {
       playErrorBeep()
       const rawMessage = getApiMessage(error, 'Vé không thể soát.')
+      if (rawMessage === 'Vé này chưa đến giờ tham gia.') {
+        notifyNotYetOpen(confirmedQr)
+        setHistoryRefreshKey((v) => v + 1)
+        return
+      }
       const isUsed =
         error?.response?.data?.code === 'ALREADY_CHECKED_IN' ||
         rawMessage.toLowerCase().includes('đã được check-in') ||
@@ -446,10 +426,9 @@ export function StaffQrCheckInPage() {
       lastQrRef.current = { value: confirmedQr, time: Date.now(), cooldownMs: 2500 }
       setScanError({
         type: isUsed ? 'USED' : isDifferentEvent ? 'DIFFERENT_EVENT' : 'ERROR',
-        title: isUsed ? 'Vé đã được dùng' : isDifferentEvent ? 'Vé sự kiện khác' : 'Lỗi soát vé',
+        title: isUsed ? 'Đã check-in rồi' : isDifferentEvent ? 'Vé sự kiện khác' : 'Lỗi soát vé',
         message: rawMessage,
       })
-      setQrMessage(rawMessage)
       setCheckInState('error')
       setHistoryRefreshKey((v) => v + 1)
     } finally {
@@ -460,54 +439,16 @@ export function StaffQrCheckInPage() {
   const resetQrScan = () => {
     processingRef.current = false
     activeReadyQrRef.current = ''
-    noticeOpenRef.current = false
     lastQrRef.current = { value: '', time: 0, cooldownMs: 2500 }
     setScannedTicket(null)
     setScannedQrValue('')
     setResultTicket(null)
     setScanError(null)
-    setTicketPanelMessage('')
-    setTicketNoticeCountdown(0)
-    setCheckInState('idle')
-    setQrMessage(cameraState === 'active' ? 'Đưa mã QR vào khung hình để bắt đầu.' : '')
-  }
-
-  const dismissTicketNotice = () => {
-    processingRef.current = false
-    noticeOpenRef.current = false
-    lastQrRef.current = { ...lastQrRef.current, time: Date.now(), cooldownMs: 2500 }
-    setTicketPanelMessage('')
-    setTicketNoticeCountdown(0)
-    setScanError(null)
     setCheckInState('idle')
   }
-
-  useEffect(() => {
-    if (!ticketPanelMessage) return undefined
-
-    const timerId = window.setTimeout(() => {
-      processingRef.current = false
-      noticeOpenRef.current = false
-      lastQrRef.current = { ...lastQrRef.current, time: Date.now(), cooldownMs: 2500 }
-      setTicketPanelMessage('')
-      setTicketNoticeCountdown(0)
-      setCheckInState('idle')
-    }, 3000)
-    const countdownId = window.setInterval(() => {
-      setTicketNoticeCountdown((current) => Math.max(0, current - 1))
-    }, 1000)
-
-    return () => {
-      window.clearTimeout(timerId)
-      window.clearInterval(countdownId)
-    }
-  }, [ticketPanelMessage])
 
   const startCamera = async () => {
     stopCamera()
-    setQrMessage('')
-    setTicketPanelMessage('')
-    setTicketNoticeCountdown(0)
     setCameraState('opening')
     setCameraMessage('Đang mở camera...')
 
@@ -535,7 +476,6 @@ export function StaffQrCheckInPage() {
       controlsRef.current = controls
       setCameraState('active')
       setCameraMessage('Camera đang mở. Đưa mã QR vào khung hình để quét.')
-      setQrMessage('Đưa mã QR vào khung hình để bắt đầu.')
     } catch (error) {
       const permissionDenied = ['NotAllowedError', 'SecurityError'].includes(error?.name)
       setCameraState(permissionDenied ? 'denied' : 'error')
@@ -555,95 +495,17 @@ export function StaffQrCheckInPage() {
 
   const normalizedResult = normalizeTicket(resultTicket)
   const normalizedScanned = normalizeTicket(scannedTicket)
-  const isError = checkInState === 'error' || Boolean(scanError)
+  const isUsedWarning =
+    scanError?.type === 'USED' ||
+    (Boolean(normalizedScanned) && isTicketCheckedIn(normalizedScanned))
+  const isError = !isUsedWarning && (checkInState === 'error' || Boolean(scanError))
   const isSuccess = checkInState === 'success'
 
   return (
     <StaffPage
       title={isEnglish ? 'QR Check-in' : 'Soát vé QR'}
     >
-      <Modal
-        open={Boolean(ticketPanelMessage)}
-        title="Thông báo check-in"
-        onClose={dismissTicketNotice}
-        maxWidth="max-w-md"
-        footer={
-          <button type="button" className="admin-primary min-w-32" onClick={dismissTicketNotice}>
-            Đã hiểu ({ticketNoticeCountdown}s)
-          </button>
-        }
-      >
-        <div className="relative overflow-hidden rounded-2xl border border-warning/30 bg-gradient-to-b from-warning/15 to-warning/[0.03] px-6 py-7 text-center">
-          <div className="pointer-events-none absolute -right-10 -top-10 size-32 rounded-full bg-warning/10 blur-2xl" />
-          <div className="pointer-events-none absolute -bottom-12 -left-10 size-28 rounded-full bg-warning/10 blur-2xl" />
-
-          <div className="relative">
-            <div className="mx-auto grid size-20 place-items-center rounded-full border border-warning/40 bg-warning/15 shadow-[0_10px_35px_rgba(245,158,11,0.18)]">
-              <div className="grid size-14 place-items-center rounded-full bg-warning/20">
-                <ShieldAlert className="size-8 text-warning" />
-              </div>
-            </div>
-
-            <span className="mt-5 inline-flex rounded-full border border-warning/35 bg-warning/10 px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] text-warning">
-              Chưa đến giờ check-in
-            </span>
-
-            <h3 className="mt-4 text-xl font-black leading-7 text-content">
-              {ticketPanelMessage}
-            </h3>
-            <p className="mx-auto mt-2 max-w-xs text-sm leading-6 text-subtle">
-              Vé hợp lệ nhưng cổng check-in của sự kiện hiện chưa mở.
-            </p>
-
-            <div className="mt-6 flex items-start gap-3 rounded-xl border border-border-soft/30 bg-surface/70 p-4 text-left shadow-sm">
-              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-warning/15">
-                <Clock3 className="size-4 text-warning" />
-              </div>
-              <div>
-                <p className="text-sm font-extrabold text-content">Vui lòng thử lại sau</p>
-                <p className="mt-1 text-xs leading-5 text-subtle">
-                  Chờ đến thời gian check-in do ban tổ chức thiết lập, sau đó quét lại mã vé này.
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </Modal>
-
       <div className="space-y-5">
-        {assignedEvents.length > 0 && (
-          <StaffPanel className="!py-3.5">
-            <p className="text-xs font-bold uppercase text-white">Vị trí phân công của bạn</p>
-            <div className="mt-2.5 flex flex-wrap gap-2">
-              {assignedEvents.map((event) => (
-                <div
-                  key={event.id}
-                  className="flex flex-wrap items-center gap-2 text-xs"
-                >
-                  <span className="font-bold text-content">{isEnglish ? (translatePhrase(event.title, 'en') || event.title) : event.title}</span>
-                  <span className="rounded-md bg-primary/10 px-2 py-0.5 font-bold text-primary">
-                    {event.staff_role || 'Nhân sự'}
-                  </span>
-                  {event.gate ? (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-purple-500/15 px-2 py-0.5 font-bold text-purple-400">
-                      <DoorOpen className="size-3" />
-                      Cổng: {event.gate}
-                    </span>
-                  ) : (
-                    <span className="rounded-md bg-white/5 px-2 py-0.5 text-muted">Tất cả cổng</span>
-                  )}
-                  {event.zone && (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-0.5 font-bold text-indigo-400">
-                      <Layers className="size-3" />
-                      Khu vực: {event.zone}
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </StaffPanel>
-        )}
-
         <StaffPanel>
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -651,16 +513,23 @@ export function StaffQrCheckInPage() {
               <h3 className="mt-1 text-lg font-extrabold text-content">Quét vé bằng camera máy tính</h3>
               <p className="mt-1 text-sm text-subtle">{cameraMessage}</p>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <button className="admin-secondary" onClick={stopCamera} disabled={cameraState !== 'active'}>
+            <button
+              type="button"
+              className={cameraState === 'active' ? 'admin-secondary' : 'admin-primary'}
+              onClick={cameraState === 'active' ? stopCamera : startCamera}
+              disabled={cameraState === 'opening'}
+            >
+              {cameraState === 'opening' ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : cameraState === 'active' ? (
                 <CameraOff className="size-4" />
-                Tắt camera
-              </button>
-              <button className="admin-primary" onClick={startCamera} disabled={cameraState === 'opening'}>
-                {cameraState === 'opening' ? <Loader2 className="size-4 animate-spin" /> : <Camera className="size-4" />}
-                Bật camera
-              </button>
-            </div>
+              ) : (
+                <Camera className="size-4" />
+              )}
+              {cameraState === 'active'
+                ? (isEnglish ? 'Turn off the camera' : 'Tắt camera')
+                : (isEnglish ? 'Turn on the camera' : 'Bật camera')}
+            </button>
           </div>
         </StaffPanel>
 
@@ -687,7 +556,9 @@ export function StaffQrCheckInPage() {
             {/* Viewfinder frame */}
             <div
               className={`pointer-events-none absolute inset-8 rounded-2xl border-2 transition-all duration-300 ${
-                isError
+                isUsedWarning
+                  ? 'border-warning shadow-[0_0_0_999px_rgba(245,158,11,0.28)] ring-4 ring-warning/50'
+                  : isError
                   ? 'border-error shadow-[0_0_0_999px_rgba(239,68,68,0.3)] ring-4 ring-error/50'
                   : isSuccess
                   ? 'border-success shadow-[0_0_0_999px_rgba(34,197,94,0.25)]'
@@ -695,43 +566,27 @@ export function StaffQrCheckInPage() {
               }`}
             />
 
-            {/* Top alert banner on camera if error */}
-            {isError && (
-              <div className="absolute top-5 left-5 right-5 flex items-center justify-center gap-2 rounded-xl border border-error/50 bg-error/95 px-4 py-2.5 text-white font-black text-xs sm:text-sm tracking-wide shadow-xl shadow-error/30 animate-pulse z-10">
-                <AlertOctagon className="size-5 shrink-0" />
+            {/* Top alert banner on camera if warning / error */}
+            {(isUsedWarning || isError) && (
+              <div
+                className={`absolute top-5 left-5 right-5 flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 font-black text-xs sm:text-sm tracking-wide shadow-xl animate-pulse z-10 ${
+                  isUsedWarning
+                    ? 'border-warning/60 bg-warning/95 text-[#0D1B2A] shadow-warning/30'
+                    : 'border-error/50 bg-error/95 text-white shadow-error/30'
+                }`}
+              >
+                {isUsedWarning ? (
+                  <AlertTriangle className="size-5 shrink-0" />
+                ) : (
+                  <AlertOctagon className="size-5 shrink-0" />
+                )}
                 <span>
-                  {scanError?.title ? scanError.title.toUpperCase() : 'VÉ CÓ VẤN ĐỀ - KHÔNG THỂ SOÁT VÉ'}
+                  {isUsedWarning
+                    ? (isEnglish ? 'TICKET ALREADY CHECKED IN' : 'VÉ ĐÃ CHECK-IN RỒI')
+                    : (scanError?.title ? scanError.title.toUpperCase() : 'VÉ CÓ VẤN ĐỀ - KHÔNG THỂ SOÁT VÉ')}
                 </span>
               </div>
             )}
-
-            {/* Bottom status bar */}
-            <div
-              className={`absolute bottom-5 left-5 right-5 rounded-xl border px-4 py-3 text-sm transition-all shadow-lg z-10 ${
-                isError
-                  ? 'border-error/80 bg-red-950/90 text-red-100 font-bold shadow-error/25'
-                  : isSuccess
-                  ? 'border-success/80 bg-emerald-950/90 text-emerald-100 font-bold'
-                  : 'border-white/15 bg-black/65 text-white'
-              }`}
-            >
-              {checkInState === 'checking' ? (
-                <span className="flex items-center gap-2 text-primary font-bold">
-                  <Loader2 className="size-4 animate-spin" />
-                  Đang xử lý QR...
-                </span>
-              ) : (
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {isError && <XCircle className="size-5 shrink-0 text-error" />}
-                    {isSuccess && <CheckCircle2 className="size-5 shrink-0 text-success" />}
-                    <span className="truncate">
-                      {qrMessage || 'Đưa mã QR vào khung hình để bắt đầu.'}
-                    </span>
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
 
           <aside className="flex flex-col min-w-0">
@@ -835,7 +690,15 @@ export function ManualCheckInPage() {
     }
 
     const selectedEvent = assignedEvents.find((item) => String(item.id) === payload.eventId)
+    const checkinEndTime = new Date(selectedEvent?.checkin_end_time || selectedEvent?.end_time || selectedEvent?.start_time).getTime()
     const checkinStartTime = new Date(selectedEvent?.checkin_start_time || selectedEvent?.start_time).getTime()
+    if (Number.isFinite(checkinEndTime) && checkinEndTime < Date.now()) {
+      searchRequestRef.current += 1
+      setSearchResults([])
+      setSearchState('not-open')
+      setSearchMessage('Sự kiện này đã hết giờ mở check-in.')
+      return
+    }
     if (Number.isFinite(checkinStartTime) && checkinStartTime > Date.now()) {
       searchRequestRef.current += 1
       setSearchResults([])
@@ -938,7 +801,7 @@ export function ManualCheckInPage() {
     <StaffPage
       title="Check-in Thủ công"
     >
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_420px]">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-start">
         <ManualSearchPanel
           form={manualForm}
           onChange={updateManualField}
@@ -1059,7 +922,7 @@ function ManualSearchPanel({
       </form>
 
       {message && (
-        <p className="mt-4 text-center text-sm font-medium text-white/80">
+        <p className="mt-4 text-center text-sm italic font-medium text-white/80">
           {typeof message === 'string' ? message.replace(/\.$/, '') : message}
         </p>
       )}
@@ -1083,7 +946,7 @@ function ManualSearchPanel({
           )}
 
           {state !== 'loading' && results.length === 0 && (
-            <div className="rounded-xl border border-dashed border-border-soft/30 p-5 text-center text-sm text-subtle">
+            <div className="rounded-xl border border-dashed border-border-soft/30 p-5 text-center text-sm italic text-subtle">
               Không có vé phù hợp với bộ lọc hiện tại.
             </div>
           )}
@@ -1101,10 +964,10 @@ function ManualSearchPanel({
                 className={`w-full rounded-xl border p-4 text-left transition ${
                   selected
                     ? isUsed
-                      ? 'border-error bg-error/15'
+                      ? 'border-warning bg-warning/15'
                       : 'border-primary bg-primary/10'
                     : isUsed
-                    ? 'border-error/30 bg-error/[0.04] hover:border-error/60'
+                    ? 'border-warning/35 bg-warning/[0.04] hover:border-warning/60'
                     : 'border-border-soft/20 bg-panel-soft/30 hover:border-primary/50'
                 }`}
               >
@@ -1243,7 +1106,6 @@ function SelectedTicketPanel({ ticket, onCheckIn, checking, onClear, emptyMessag
             <InfoRow
               label="Trạng thái vé"
               value={isEnglish ? 'Not Checked-in' : 'Chưa soát vé'}
-              tone="tertiary"
             />
             <InfoRow
               label="Thời gian soát vé"
@@ -1252,12 +1114,14 @@ function SelectedTicketPanel({ ticket, onCheckIn, checking, onClear, emptyMessag
           </div>
         </div>
 
-        <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-border-soft/20 bg-panel-soft/40 px-3.5 py-3">
-          <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" />
-          <p className="text-xs leading-relaxed text-white/80">
-            {emptyMessage || 'Quét mã QR hoặc chọn vé để hiển thị thông tin chi tiết.'}
-          </p>
-        </div>
+        {emptyMessage && (
+          <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-border-soft/20 bg-panel-soft/40 px-3.5 py-3">
+            <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+            <p className="text-xs leading-relaxed text-white/80">
+              {emptyMessage}
+            </p>
+          </div>
+        )}
       </StaffPanel>
     )
   }
@@ -1265,7 +1129,11 @@ function SelectedTicketPanel({ ticket, onCheckIn, checking, onClear, emptyMessag
   return (
     <StaffPanel
       className={`overflow-hidden transition-all duration-300 ${
-        hasProblem ? 'border border-error/50 bg-error/[0.04] shadow-md shadow-error/10' : ''
+        isCheckedIn
+          ? 'border border-warning/50 bg-warning/[0.05] shadow-md shadow-warning/10'
+          : hasProblem
+          ? 'border border-error/50 bg-error/[0.04] shadow-md shadow-error/10'
+          : ''
       } ${className}`}
     >
       <div>
@@ -1307,44 +1175,41 @@ function SelectedTicketPanel({ ticket, onCheckIn, checking, onClear, emptyMessag
           <InfoRow
             label="Trạng thái vé"
             value={ticketStatusLabel(ticket, isEnglish)}
-            tone={isCheckedIn || isInvalid ? 'error' : 'tertiary'}
+            tone={isCheckedIn ? 'warning' : isInvalid ? 'error' : 'tertiary'}
           />
           <InfoRow
             label="Thời gian soát vé"
             value={ticket.checkedInAt ? formatDateTime(ticket.checkedInAt) : 'Chưa soát vé'}
-            tone={isCheckedIn ? 'error' : 'default'}
+            tone={isCheckedIn ? 'warning' : 'default'}
           />
           {isCheckedIn && ticket.checkedInBy && (
-            <InfoRow label="Check-in bởi" value={ticket.checkedInBy} tone="error" />
+            <InfoRow label="Check-in bởi" value={ticket.checkedInBy} tone="warning" />
           )}
           {isCheckedIn && ticket.checkedInGate && (
             <InfoRow label="Cổng" value={ticket.checkedInGate} />
           )}
         </div>
       </div>
-      <div className="mt-5 grid gap-2">
-        {canCheckInTicket(ticket) && (
-          <button className="admin-primary w-full" onClick={onCheckIn} disabled={checking}>
-            {checking ? <Loader2 className="size-4 animate-spin" /> : <UserCheck className="size-4" />}
-            Xác nhận soát vé
-          </button>
-        )}
-        {hasProblem && !canCheckInTicket(ticket) && (
-          <div className="rounded-xl border border-error/40 bg-error/15 py-2.5 px-3 text-center text-xs font-black uppercase tracking-wider text-error">
-            {isCheckedIn ? 'Vé đã soát - Không thể check-in lại' : 'Vé không hợp lệ để check-in'}
-          </div>
-        )}
-        {onClear ? (
-          <button className="admin-secondary w-full" onClick={onClear} type="button" disabled={checking}>
-            <RotateCcw className="size-4" />
-            Quét vé khác
-          </button>
-        ) : continuousHint ? (
-          <p className="text-center text-[11px] font-medium text-white/65">
-            Đưa mã QR khác vào khung hình để chuyển vé tự động.
-          </p>
-        ) : null}
-      </div>
+      {(canCheckInTicket(ticket) || onClear || continuousHint) && (
+        <div className="mt-5 grid gap-2">
+          {canCheckInTicket(ticket) && (
+            <button className="admin-primary w-full" onClick={onCheckIn} disabled={checking}>
+              {checking ? <Loader2 className="size-4 animate-spin" /> : <UserCheck className="size-4" />}
+              Xác nhận soát vé
+            </button>
+          )}
+          {onClear ? (
+            <button className="admin-secondary w-full" onClick={onClear} type="button" disabled={checking}>
+              <RotateCcw className="size-4" />
+              Quét vé khác
+            </button>
+          ) : continuousHint ? (
+            <p className="text-center text-[11px] font-medium text-white/65">
+              Đưa mã QR khác vào khung hình để chuyển vé tự động.
+            </p>
+          ) : null}
+        </div>
+      )}
     </StaffPanel>
   )
 }
@@ -1354,33 +1219,59 @@ function ErrorPanel({ error, onClear, continuousHint = false, className = '' }) 
   const isUsed = error?.type === 'USED'
 
   return (
-    <StaffPanel className={`overflow-hidden border border-error/50 bg-error/[0.06] p-6 text-center shadow-lg shadow-error/10 ${className}`}>
-      <div className="mx-auto grid size-16 place-items-center rounded-2xl border border-error/50 bg-error/20 text-error shadow-[0_4px_20px_rgba(239,68,68,0.25)]">
+    <StaffPanel
+      className={`overflow-hidden p-6 text-center shadow-lg ${
+        isUsed
+          ? 'border border-warning/50 bg-warning/[0.06] shadow-warning/10'
+          : 'border border-error/50 bg-error/[0.06] shadow-error/10'
+      } ${className}`}
+    >
+      <div
+        className={`mx-auto grid size-16 place-items-center rounded-2xl border ${
+          isUsed
+            ? 'border-warning/50 bg-warning/20 text-warning shadow-[0_4px_20px_rgba(245,158,11,0.25)]'
+            : 'border-error/50 bg-error/20 text-error shadow-[0_4px_20px_rgba(239,68,68,0.25)]'
+        }`}
+      >
         {isDifferentEvent ? (
           <AlertOctagon className="size-8 text-error" />
+        ) : isUsed ? (
+          <AlertTriangle className="size-8 text-warning" />
         ) : (
           <XCircle className="size-8 text-error" />
         )}
       </div>
 
-      <span className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-error/50 bg-error/20 px-3 py-1 text-xs font-black uppercase tracking-wider text-error">
-        {error?.title || 'Vé có vấn đề'}
+      <span
+        className={`mt-4 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-black uppercase tracking-wider ${
+          isUsed
+            ? 'border-warning/50 bg-warning/20 text-warning'
+            : 'border-error/50 bg-error/20 text-error'
+        }`}
+      >
+        {error?.title || (isUsed ? 'Đã check-in rồi' : 'Vé có vấn đề')}
       </span>
 
       <h3 className="mt-3 text-lg font-black text-white">
         {isDifferentEvent
           ? 'Vé không thuộc sự kiện của bạn'
           : isUsed
-          ? 'Vé đã được sử dụng trước đó'
+          ? 'Vé đã được check-in trước đó'
           : 'Vé lỗi / Không thể soát'}
       </h3>
 
-      <div className="mt-4 rounded-xl border border-error/40 bg-error/15 p-3.5 text-left text-sm text-red-100">
+      <div
+        className={`mt-4 rounded-xl border p-3.5 text-left text-sm ${
+          isUsed
+            ? 'border-warning/40 bg-warning/15 text-amber-100'
+            : 'border-error/40 bg-error/15 text-red-100'
+        }`}
+      >
         <p className="font-bold text-white flex items-center gap-1.5">
-          <AlertTriangle className="size-4 text-error shrink-0" />
-          Chi tiết lỗi:
+          <AlertTriangle className={`size-4 shrink-0 ${isUsed ? 'text-warning' : 'text-error'}`} />
+          {isUsed ? 'Cảnh báo check-in:' : 'Chi tiết lỗi:'}
         </p>
-        <p className="mt-1.5 leading-relaxed text-xs text-red-200">
+        <p className={`mt-1.5 leading-relaxed text-xs ${isUsed ? 'text-amber-200' : 'text-red-200'}`}>
           {error?.message || 'Mã QR không hợp lệ hoặc vé không đủ điều kiện để vào cổng.'}
         </p>
       </div>
@@ -1388,7 +1279,9 @@ function ErrorPanel({ error, onClear, continuousHint = false, className = '' }) 
       {onClear ? (
         <div className="mt-5">
           <button
-            className="admin-secondary w-full border-error/40 text-white hover:bg-error/20 transition flex items-center justify-center gap-2"
+            className={`admin-secondary w-full text-white transition flex items-center justify-center gap-2 ${
+              isUsed ? 'border-warning/40 hover:bg-warning/20' : 'border-error/40 hover:bg-error/20'
+            }`}
             onClick={onClear}
             type="button"
           >
@@ -1411,6 +1304,8 @@ function InfoRow({ label, value, strong = false, tone = 'default', breakAll = fa
   let toneClass = 'font-semibold text-white'
   if (tone === 'error') {
     toneClass = 'font-black text-error'
+  } else if (tone === 'warning') {
+    toneClass = 'font-bold text-warning'
   } else if (tone === 'success' || strong) {
     toneClass = 'font-extrabold text-success'
   } else if (tone === 'tertiary') {
@@ -1447,8 +1342,14 @@ function getGateScanResultMeta(result, resultMessage, isEnglish) {
       badgeClass: 'border-amber-400/35 bg-amber-500/15 text-amber-300',
     }
   }
+  if (code === 'USED') {
+    return {
+      kind: 'warning',
+      label: isEnglish ? 'Already checked in' : 'Đã check-in rồi',
+      badgeClass: 'border-amber-400/35 bg-amber-500/15 text-amber-300',
+    }
+  }
   const errorMap = {
-    USED: isEnglish ? 'Already used' : 'Vé đã dùng',
     NOT_FOUND: isEnglish ? 'Not found' : 'Không tìm thấy',
     WRONG_EVENT: isEnglish ? 'Wrong event' : 'Sai sự kiện',
     INVALID_QR: isEnglish ? 'Invalid QR' : 'QR không hợp lệ',
@@ -1676,7 +1577,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-lg border border-border-soft/30 bg-panel-soft/60 p-0.5 text-[11px] font-bold">
             {[
-              { id: 'OK', label: isEnglish ? 'Checked-in (OK)' : 'Đã check-in (OK)' },
+              { id: 'OK', label: isEnglish ? 'Checked-in' : 'Đã check-in' },
               { id: 'ALL', label: isEnglish ? 'All scans' : 'Tất cả lượt quét' },
             ].map((tab) => (
               <button
@@ -1685,7 +1586,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
                 onClick={() => handleChangeResultFilter(tab.id)}
                 className={`rounded-md px-2.5 py-1 transition-colors ${
                   resultFilter === tab.id
-                    ? 'bg-emerald-400 text-slate-950 font-extrabold'
+                    ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-extrabold shadow-[0_2px_10px_rgba(201,154,71,0.28)]'
                     : 'text-subtle hover:text-white'
                 }`}
               >
@@ -1706,7 +1607,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
                 onClick={() => handleChangeSourceFilter(tab.id)}
                 className={`rounded-md px-2.5 py-1 transition-colors ${
                   sourceFilter === tab.id
-                    ? 'bg-primary text-slate-950 font-extrabold'
+                    ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-extrabold shadow-[0_2px_10px_rgba(201,154,71,0.28)]'
                     : 'text-subtle hover:text-white'
                 }`}
               >
@@ -1718,7 +1619,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
           <button
             type="button"
             onClick={() => loadHistory(true)}
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-border-soft/30 bg-panel-soft/60 text-subtle hover:border-primary/50 hover:text-primary transition-colors"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-border-soft/30 bg-panel-soft/60 text-subtle hover:border-[#C99A47]/60 hover:text-[#E6C17A] transition-colors"
             title={isEnglish ? 'Refresh history' : 'Làm mới lịch sử'}
           >
             <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -1778,8 +1679,8 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-content">{item.attendee_name || '—'}</p>
-                    <p className="truncate font-mono text-xs text-[#E6C17A]">
-                      {item.ticket_code}
+                    <p className="truncate font-mono text-xs text-white">
+                      <span className="text-[#E6C17A]">{item.ticket_code}</span>
                       {item.ticket_type_name ? ` · ${item.ticket_type_name}` : ''}
                       {item.seat_label ? ` · ${item.seat_label}` : ''}
                     </p>
@@ -1809,7 +1710,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
                       </span>
                     )}
                   </div>
-                  <span className="text-subtle">{formatDateTime(item.checked_in_at)}</span>
+                  <span className="font-mono text-white">{formatDateTime(item.checked_in_at)}</span>
                 </div>
               </div>
             )
@@ -1843,7 +1744,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
                       isIot ? 'bg-cyan-500/[0.04] hover:bg-cyan-500/[0.08]' : 'hover:bg-white/[0.03]'
                     }`}
                   >
-                    <td className="px-3.5 py-2.5 whitespace-nowrap text-xs font-mono text-subtle">
+                    <td className="px-3.5 py-2.5 whitespace-nowrap text-xs font-mono text-white">
                       {formatDateTime(item.checked_in_at)}
                     </td>
                     <td className="px-3.5 py-2.5 font-bold text-content">
@@ -1852,7 +1753,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
                     <td className="px-3.5 py-2.5 font-mono text-xs font-bold text-[#E6C17A] whitespace-nowrap">
                       {item.ticket_code || '—'}
                     </td>
-                    <td className="px-3.5 py-2.5 text-xs text-slate-300">
+                    <td className="px-3.5 py-2.5 text-xs text-white">
                       {tierAndSeat || '—'}
                     </td>
                     <td className="px-3.5 py-2.5 whitespace-nowrap">
@@ -1905,7 +1806,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
             <select
               value={pageSize}
               onChange={(e) => handleChangePageSize(e.target.value)}
-              className="rounded-lg border border-border-soft/30 bg-panel-soft/70 px-2 py-1 text-xs font-semibold text-content outline-none focus:border-primary/60"
+              className="rounded-lg border border-border-soft/30 bg-panel-soft/70 px-2 py-1 text-xs font-semibold text-content outline-none focus:border-[#C99A47]"
               aria-label={isEnglish ? 'Rows per page' : 'Số dòng mỗi trang'}
             >
               {[10, 20, 50].map((size) => (
@@ -1921,7 +1822,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
               type="button"
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               disabled={page <= 1}
-              className="inline-flex items-center gap-1 rounded-lg border border-border-soft/30 bg-panel-soft/60 px-2.5 py-1 font-semibold text-content transition-colors hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-border-soft/30 bg-panel-soft/60 px-2.5 py-1 font-semibold text-content transition-colors hover:border-[#C99A47]/60 hover:text-[#E6C17A] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <ChevronLeft className="size-3.5" />
               <span>{isEnglish ? 'Prev' : 'Trước'}</span>
@@ -1939,8 +1840,8 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
                   onClick={() => setPage(p)}
                   className={`min-w-7 rounded-lg px-2 py-1 font-bold transition-colors ${
                     p === page
-                      ? 'bg-primary text-slate-950'
-                      : 'border border-border-soft/25 bg-panel-soft/50 text-subtle hover:border-primary/40 hover:text-white'
+                      ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-[0_2px_10px_rgba(201,154,71,0.3)]'
+                      : 'border border-border-soft/25 bg-panel-soft/50 text-subtle hover:border-[#C99A47]/60 hover:text-[#E6C17A]'
                   }`}
                 >
                   {p}
@@ -1952,7 +1853,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
               type="button"
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               disabled={page >= totalPages}
-              className="inline-flex items-center gap-1 rounded-lg border border-border-soft/30 bg-panel-soft/60 px-2.5 py-1 font-semibold text-content transition-colors hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-border-soft/30 bg-panel-soft/60 px-2.5 py-1 font-semibold text-content transition-colors hover:border-[#C99A47]/60 hover:text-[#E6C17A] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <span>{isEnglish ? 'Next' : 'Sau'}</span>
               <ChevronRight className="size-3.5" />

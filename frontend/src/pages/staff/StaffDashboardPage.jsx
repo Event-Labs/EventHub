@@ -89,7 +89,7 @@ export function StaffDashboardPage() {
         <StaffPanel className="flex flex-col">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h3 className="text-base font-extrabold text-content">
+              <h3 className="text-lg font-extrabold text-content">
                 {isEnglish ? "Today's Events" : 'Sự kiện hôm nay'}
               </h3>
               <p className="text-xs text-subtle">
@@ -117,7 +117,7 @@ export function StaffDashboardPage() {
         </StaffPanel>
 
         <StaffPanel>
-          <h3 className="text-base font-extrabold text-content">
+          <h3 className="text-lg font-extrabold text-content">
             {isEnglish ? 'Check-in Instructions' : 'Hướng dẫn soát vé'}
           </h3>
           <div className="mt-4 space-y-3.5 text-xs text-subtle">
@@ -168,7 +168,7 @@ function TodayEvent({ event, isEnglish = false }) {
   const imageSrc = event.banner_url || event.thumbnail_url
 
   return (
-    <div className="grid gap-5 border-b border-border-soft/20 pb-5 last:border-b-0 last:pb-0 md:grid-cols-[180px_1fr]">
+    <div className="grid gap-5 rounded-2xl border border-white/10 bg-[#0d172e]/70 p-4 sm:p-5 shadow-sm transition hover:border-[#C99A47]/40 [html.light_&]:border-[#C99A47]/25 [html.light_&]:bg-white/80 md:grid-cols-[180px_1fr]">
       <div className="grid h-32 place-items-center overflow-hidden rounded-xl bg-tertiary/15 text-primary">
         {imageSrc ? (
           <img src={imageSrc} alt={eventTitle} className="h-full w-full object-cover" />
@@ -178,7 +178,7 @@ function TodayEvent({ event, isEnglish = false }) {
       </div>
       <div>
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <h4 className="font-extrabold text-primary">{eventTitle}</h4>
+          <h4 className="text-base font-extrabold text-white [html.light_&]:text-[#0D1B2A]">{eventTitle}</h4>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone="green">{isEnglish ? 'Today' : 'Hôm nay'}</Badge>
             {(event.session_name || (event.assigned_sessions && event.assigned_sessions.length > 0)) && (
@@ -207,32 +207,46 @@ function TodayEvent({ event, isEnglish = false }) {
             )}
           </div>
         </div>
-        <p className="mt-2 text-xs font-semibold text-subtle">
+        <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold text-white [html.light_&]:text-[#0D1B2A]">
+          <Clock className="size-4 shrink-0" />
           {new Date(event.start_time).toLocaleString(isEnglish ? 'en-US' : 'vi-VN')}
         </p>
-        <p className="mt-1 flex items-center gap-1.5 text-xs text-subtle">
-          <MapPin className="size-3.5 shrink-0" />
+        <p className="mt-1.5 flex items-center gap-1.5 text-sm text-white [html.light_&]:text-[#0D1B2A]">
+          <MapPin className="size-4 shrink-0" />
           {venue || (isEnglish ? 'Venue not updated' : 'Chưa cập nhật địa điểm')}
         </p>
-        <div className="mt-2 flex flex-wrap gap-2 text-xs font-semibold text-subtle">
-          <span>{isEnglish ? 'Role: ' : 'Vai trò: '}<strong className="text-content">{isEnglish ? (VI_TO_EN[event.staff_role] || event.staff_role || 'Staff') : (event.staff_role || 'Nhân sự')}</strong></span>
-          {event.session_name || (event.assigned_sessions && event.assigned_sessions.length > 0) ? (
-            <span>• {isEnglish ? 'Shift: ' : 'Phiên: '}<strong className="text-cyan-400">{event.session_name || event.assigned_sessions.map((s) => s.session_name || (isEnglish ? 'Shift' : 'Phiên làm việc')).join(', ')}</strong></span>
-          ) : (
-            <span>• {isEnglish ? 'Shift: ' : 'Phiên: '}<strong className="text-content">{isEnglish ? 'Entire event' : 'Toàn bộ sự kiện'}</strong></span>
-          )}
+        <div className="mt-1.5 space-y-1.5 text-sm font-semibold text-white [html.light_&]:text-[#0D1B2A]">
+          <p className="flex items-center gap-1.5">
+            <UserCheck className="size-4 shrink-0" />
+            <span>{isEnglish ? 'Role: ' : 'Vai trò: '}<strong className="font-bold text-white [html.light_&]:text-[#0D1B2A]">{isEnglish ? (VI_TO_EN[event.staff_role] || event.staff_role || 'Staff') : (event.staff_role || 'Nhân sự')}</strong></span>
+          </p>
+          <p className="flex items-center gap-1.5">
+            <CalendarCheck className="size-4 shrink-0" />
+            {event.session_name || (event.assigned_sessions && event.assigned_sessions.length > 0) ? (
+              <span>{isEnglish ? 'Shift: ' : 'Phiên: '}<strong className="font-bold text-white [html.light_&]:text-[#0D1B2A]">{event.session_name || event.assigned_sessions.map((s) => s.session_name || (isEnglish ? 'Shift' : 'Phiên làm việc')).join(', ')}</strong></span>
+            ) : (
+              <span>{isEnglish ? 'Shift: ' : 'Phiên: '}<strong className="font-bold text-white [html.light_&]:text-[#0D1B2A]">{isEnglish ? 'Entire event' : 'Toàn bộ sự kiện'}</strong></span>
+            )}
+          </p>
           {event.gate && (
-            <span>• {isEnglish ? 'Gate: ' : 'Cổng: '}<strong className="text-primary">{event.gate}</strong></span>
+            <p className="flex items-center gap-1.5">
+              <DoorOpen className="size-4 shrink-0" />
+              <span>{isEnglish ? 'Gate: ' : 'Cổng: '}<strong className="font-bold text-white [html.light_&]:text-[#0D1B2A]">{event.gate}</strong></span>
+            </p>
           )}
           {event.zone && (
-            <span>• {isEnglish ? 'Zone: ' : 'Khu vực: '}<strong className="text-amber-500">{event.zone}</strong></span>
+            <p className="flex items-center gap-1.5">
+              <Layers className="size-4 shrink-0" />
+              <span>{isEnglish ? 'Zone: ' : 'Khu vực: '}<strong className="font-bold text-white [html.light_&]:text-[#0D1B2A]">{event.zone}</strong></span>
+            </p>
           )}
         </div>
-        <p className="mt-3 text-xs font-semibold text-content">
-          {isEnglish ? 'Check-in Progress ' : 'Tiến độ soát vé '}<span className="float-right">{numberFormatter.format(checkedIn)} / {numberFormatter.format(total)}</span>
-        </p>
-        <div className="mt-1.5 h-2 rounded-full bg-surface">
-          <div className="h-full rounded-full bg-tertiary transition-all" style={{ width: `${progress}%` }} />
+        <div className="mt-3 flex items-center justify-between text-sm font-semibold text-white [html.light_&]:text-[#0D1B2A]">
+          <span>{isEnglish ? 'Check-in Progress' : 'Tiến độ soát vé'}</span>
+          <span>{numberFormatter.format(checkedIn)} / {numberFormatter.format(total)}</span>
+        </div>
+        <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-white/15 [html.light_&]:bg-slate-200">
+          <div className="h-full rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] transition-all" style={{ width: `${progress}%` }} />
         </div>
         <div className="mt-4 flex flex-wrap gap-3">
           <Link to="/staff/qr-check-in" className="admin-primary text-xs py-2">{isEnglish ? 'Start Check-in' : 'Bắt đầu soát vé'}</Link>
@@ -258,7 +272,7 @@ function Shortcut({ to, icon: Icon, label, primary }) {
       className={`rounded-2xl border p-5 text-center transition-all hover:scale-[1.02] ${
         primary
           ? 'border-[#E6C17A]/40 bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-[0_4px_20px_rgba(201,154,71,0.35)]'
-          : 'border-border-soft/40 bg-surface/80 text-content hover:border-[#C99A47]/40 hover:bg-panel-soft'
+          : 'border-[#C99A47]/75 bg-surface/80 text-content shadow-[0_4px_16px_rgba(201,154,71,0.14)] hover:border-[#E6C17A] hover:bg-panel-soft hover:shadow-[0_6px_22px_rgba(201,154,71,0.24)]'
       }`}
     >
       <Icon className="mx-auto mb-2.5 size-6" />

@@ -7,15 +7,14 @@ const notificationsService = require('../notifications/notifications.service');
 const notificationsRepository = require('../notifications/notifications.repository');
 const { sendEmail } = require('../../infrastructure/email/email.service');
 const logger = require('../../core/logger');
+const {
+  buildStaffInvitationEmail,
+  resolveEmailClientBaseUrl,
+} = require('./staffInvitationEmail.template');
 
 class OperationsService {
-  escapeHtml(value = '') {
-    return String(value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+  resolveEmailClientBaseUrl(clientOrigin = null) {
+    return resolveEmailClientBaseUrl(clientOrigin);
   }
 
   formatVietnamDateTime(value) {
@@ -27,37 +26,26 @@ class OperationsService {
     }).format(new Date(value));
   }
 
-  async sendStaffInvitationEmail({ email, event, organizer, invitedUser, invitation }) {
-    const notificationsUrl = `${process.env.CLIENT_URL}/notifications`;
-    const subject = `Lời mời làm staff cho sự kiện ${event.title}`;
-    const role = invitation.staff_role || 'Staff';
-    const sessionStr = invitation.session_name ? ` (Phiên: ${invitation.session_name})` : ' (Toàn bộ sự kiện)';
-    const locParts = [
-      invitation.gate ? `tại ${invitation.gate}` : '',
-      invitation.zone ? `khu vực ${invitation.zone}` : '',
-    ].filter(Boolean);
-    const locationStr = locParts.length > 0 ? ` [${locParts.join(' • ')}]` : '';
-    const expiresAt = this.formatVietnamDateTime(invitation.expires_at);
-    const organizerName = organizer.organization_name || 'Ban tổ chức';
-    const message = [
-      `Xin chào ${invitedUser.full_name || invitedUser.email},`,
-      '',
-      `${organizerName} đã mời bạn làm ${role}${locationStr} cho sự kiện "${event.title}"${sessionStr}.`,
-      `Lời mời hết hạn lúc: ${expiresAt}.`,
-      '',
-      `Vui lòng đăng nhập EventHub và vào trang Thông báo để chấp nhận hoặc từ chối lời mời: ${notificationsUrl}`,
-    ].join('\n');
-    const html = `
-      <p>Xin chào <strong>${this.escapeHtml(invitedUser.full_name || invitedUser.email)}</strong>,</p>
-      <p><strong>${this.escapeHtml(organizerName)}</strong> đã mời bạn làm <strong>${this.escapeHtml(role)}</strong>${locationStr ? ` (<strong>${this.escapeHtml(locationStr)}</strong>)` : ''} cho sự kiện <strong>${this.escapeHtml(event.title)}</strong> <em>${this.escapeHtml(sessionStr)}</em>.</p>
-      <p>Lời mời hết hạn lúc: <strong>${this.escapeHtml(expiresAt)}</strong>.</p>
-      <p>
-        <a href="${this.escapeHtml(notificationsUrl)}" style="display:inline-block;padding:10px 16px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;">
-          Xem lời mời trên EventHub
-        </a>
-      </p>
-      <p>Nếu nút không hoạt động, hãy truy cập: ${this.escapeHtml(notificationsUrl)}</p>
-    `;
+  async sendStaffInvitationEmail({
+    isRegistered = true,
+    email,
+    event,
+    organizer,
+    invitedUser = null,
+    invitation,
+    selectedSessions = [],
+    clientOrigin = null,
+  }) {
+    const { subject, message, html } = buildStaffInvitationEmail({
+      isRegistered,
+      email,
+      event,
+      organizer,
+      invitedUser,
+      invitation,
+      selectedSessions,
+      clientOrigin,
+    });
 
     try {
       await sendEmail({ email, subject, message, html });
@@ -288,7 +276,11 @@ class OperationsService {
   }
 
   async listStaffCandidates(search = '') {
-    return operationsRepository.findStaffUsers(search);
+    const trimmed = String(search || '').trim();
+    if (trimmed.length < 3) {
+      return [];
+    }
+    return operationsRepository.findStaffUsers(trimmed);
   }
 
   async resolveGateForEvent(eventId, { gateId, gate } = {}) {
@@ -432,24 +424,37 @@ class OperationsService {
     return updated;
   }
 
-  async inviteStaff(userId, payload) {
+  async inviteStaff(userId, payload, options = {}) {
     const organizer = await this.getOrganizerContext(userId);
     const event = await this.resolveOrganizerEvent(organizer.id, payload.event_id);
     this.assertEventStaffManageable(event);
 
-    const invitedUser = await operationsRepository.findActiveUserByEmail(payload.email);
-    if (!invitedUser) {
-      throw new AppError('Email phải thuộc về một tài khoản customer EventHub đang hoạt động.', 400, ErrorCodes.INVALID_INPUT);
+    const normalizedEmail = String(payload.email || '').trim().toLowerCase();
+    const existingUser = typeof operationsRepository.findAnyUserByEmail === 'function'
+      ? await operationsRepository.findAnyUserByEmail(normalizedEmail)
+      : await operationsRepository.findActiveUserByEmail(normalizedEmail);
+
+    if (existingUser && existingUser.status && existingUser.status !== 'ACTIVE') {
+      throw new AppError(
+        'Tài khoản này hiện đang bị khóa hoặc chưa kích hoạt, không thể mời làm staff.',
+        400,
+        ErrorCodes.INVALID_INPUT,
+      );
     }
 
-    await this.assertInvitableUser(invitedUser, organizer, event);
+    const isRegistered = Boolean(existingUser);
+    const targetEmail = existingUser?.email || normalizedEmail;
 
-    const existing = await operationsRepository.findEventStaffAssignment(payload.event_id, invitedUser.id);
-    if (existing) {
-      throw new AppError('User đã là staff của sự kiện này.', 409, ErrorCodes.STAFF_ALREADY_ASSIGNED);
+    if (existingUser) {
+      await this.assertInvitableUser(existingUser, organizer, event);
+
+      const existing = await operationsRepository.findEventStaffAssignment(payload.event_id, existingUser.id);
+      if (existing) {
+        throw new AppError('User đã là staff của sự kiện này.', 409, ErrorCodes.STAFF_ALREADY_ASSIGNED);
+      }
     }
 
-    const pendingInvite = await operationsRepository.findPendingInvitation(payload.event_id, invitedUser.email);
+    const pendingInvite = await operationsRepository.findPendingInvitation(payload.event_id, targetEmail);
     if (pendingInvite) {
       throw new AppError('Đã có lời mời đang chờ xử lý cho email này.', 409, ErrorCodes.STAFF_INVITE_PENDING_EXISTS);
     }
@@ -457,6 +462,7 @@ class OperationsService {
     // Process session selection
     let normalizedSessionIds = null;
     let sessionName = null;
+    let selectedSessions = [];
     if (Array.isArray(payload.session_ids) && payload.session_ids.length > 0) {
       normalizedSessionIds = payload.session_ids;
     } else if (payload.session_id) {
@@ -464,14 +470,16 @@ class OperationsService {
     }
 
     if (normalizedSessionIds && normalizedSessionIds.length > 0) {
-      const validSessions = await operationsRepository.findEventSessions(payload.event_id, normalizedSessionIds);
-      if (validSessions.length !== normalizedSessionIds.length) {
+      selectedSessions = await operationsRepository.findEventSessions(payload.event_id, normalizedSessionIds);
+      if (selectedSessions.length !== normalizedSessionIds.length) {
         throw new AppError('Một hoặc nhiều phiên sự kiện đã chọn không hợp lệ hoặc không thuộc sự kiện này.', 400, ErrorCodes.INVALID_INPUT);
       }
-      sessionName = validSessions.map((s, idx) => s.session_name || `Phiên ${idx + 1}`).join(', ');
+      sessionName = selectedSessions.map((s, idx) => s.session_name || `Phiên ${idx + 1}`).join(', ');
     }
 
-    await this.assertStaffScheduleAvailable(invitedUser.id, payload.event_id, normalizedSessionIds);
+    if (existingUser) {
+      await this.assertStaffScheduleAvailable(existingUser.id, payload.event_id, normalizedSessionIds);
+    }
 
     const resolvedGate = await this.resolveGateForEvent(payload.event_id, {
       gateId: payload.gate_id,
@@ -483,14 +491,15 @@ class OperationsService {
     const invitationPayload = {
       eventId: payload.event_id,
       organizerId: organizer.id,
-      invitedUserId: invitedUser.id,
-      email: invitedUser.email,
+      invitedUserId: existingUser ? existingUser.id : null,
+      email: targetEmail,
       staffRole: payload.staff_role,
       gate: resolvedGate !== undefined ? resolvedGate.gateName : payload.gate,
       zone: payload.zone,
       sessionIds: normalizedSessionIds,
       sessionName,
       invitedBy: userId,
+      isRegistered,
     };
     if (resolvedGate?.gateId) {
       invitationPayload.gateId = resolvedGate.gateId;
@@ -498,45 +507,50 @@ class OperationsService {
 
     const invitation = await operationsRepository.createStaffInvitation(invitationPayload);
 
-    const metaContent = JSON.stringify({
-      status: 'PENDING',
-      invitation_id: invitation.id,
-      organizer_id: organizer.id,
-      organization_name: organizer.organization_name || 'Ban tổ chức',
-      invited_email: invitedUser.email,
-      staff_role: payload.staff_role || 'Staff',
-      gate_id: resolvedGate?.gateId || null,
-      gate: resolvedGate !== undefined ? resolvedGate.gateName : payload.gate,
-      zone: payload.zone || null,
-      session_ids: normalizedSessionIds,
-      session_name: sessionName,
-      invited_by: userId,
-      expires_at: invitation.expires_at,
-    });
-
-    notificationsService.notifyStaff(invitedUser.id, {
-      title: 'Lời mời làm staff',
-      content: metaContent,
-      type: 'EVENT',
-      eventId: payload.event_id,
-      metadata: {
+    if (existingUser && typeof notificationsService.notifyStaff === 'function') {
+      const metaContent = JSON.stringify({
+        status: 'PENDING',
         invitation_id: invitation.id,
-        event_id: payload.event_id,
-        event_title: event.title,
+        organizer_id: organizer.id,
+        organization_name: organizer.organization_name || 'Ban tổ chức',
+        invited_email: targetEmail,
         staff_role: payload.staff_role || 'Staff',
-        gate: resolvedGate?.gateName || payload.gate || null,
+        gate_id: resolvedGate?.gateId || null,
+        gate: resolvedGate !== undefined ? resolvedGate.gateName : payload.gate,
         zone: payload.zone || null,
+        session_ids: normalizedSessionIds,
         session_name: sessionName,
-        action_url: '/staff/notifications',
-      },
-    }).catch((err) => logger.warn(`[NOTIFY_STAFF_INVITE_FAIL] ${err.message}`));
+        invited_by: userId,
+        expires_at: invitation.expires_at,
+      });
+
+      notificationsService.notifyStaff(existingUser.id, {
+        title: 'Lời mời làm staff',
+        content: metaContent,
+        type: 'EVENT',
+        eventId: payload.event_id,
+        metadata: {
+          invitation_id: invitation.id,
+          event_id: payload.event_id,
+          event_title: event.title,
+          staff_role: payload.staff_role || 'Staff',
+          gate: resolvedGate?.gateName || payload.gate || null,
+          zone: payload.zone || null,
+          session_name: sessionName,
+          action_url: '/staff/notifications',
+        },
+      }).catch((err) => logger.warn(`[NOTIFY_STAFF_INVITE_FAIL] ${err.message}`));
+    }
 
     const emailSent = await this.sendStaffInvitationEmail({
-      email: invitedUser.email,
+      isRegistered,
+      email: targetEmail,
       event,
       organizer,
-      invitedUser,
+      invitedUser: existingUser || null,
       invitation,
+      selectedSessions,
+      clientOrigin: options.clientOrigin || null,
     });
 
     if (!emailSent) {
@@ -551,7 +565,8 @@ class OperationsService {
     return {
       ...invitation,
       event_title: event.title,
-      invited_user_name: invitedUser.full_name,
+      invited_user_name: existingUser?.full_name || null,
+      is_registered: isRegistered,
       email_sent: emailSent,
       quota,
     };
@@ -688,7 +703,7 @@ class OperationsService {
     if (!existing && invitation.organizer_id) {
       const event = await operationsRepository.findOrganizerEvent(invitation.event_id, invitation.organizer_id);
       this.assertEventStaffManageable(event);
-      await this.assertStaffScheduleAvailable(user.id, invitation.event_id);
+      await this.assertStaffScheduleAvailable(user.id, invitation.event_id, invitation.session_ids);
       await this.assertStaffQuotaAvailable(invitation.organizer_id, invitation.event_id);
     }
 

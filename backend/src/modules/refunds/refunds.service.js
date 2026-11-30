@@ -774,7 +774,7 @@ class RefundsService {
    */
   async previewRefund(customerId, ticketId, orderId = null) {
     const data = await refundsRepository.getRefundContext(customerId, orderId, ticketId);
-    if (!data) {
+    if (!data || data.customer_id !== customerId) {
       throw new AppError(
         'Đơn hàng hoặc vé không tồn tại hoặc không thuộc về bạn.',
         404,

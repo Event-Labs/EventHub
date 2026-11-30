@@ -44,8 +44,21 @@ const createRateLimiter = (windowMs, max, message = 'Too many requests from this
         legacyHeaders: false,
         validate: false,
         skip: (req) => {
-            // Only bypass rate limit in automated test environment
-            if (process.env.NODE_ENV === 'test' && req.headers['x-enforce-rate-limit'] !== 'true') {
+            // Only allow rate-limit bypass in test environment or when explicitly enabled outside production
+            const allowPerfBypass =
+                process.env.NODE_ENV !== 'production' &&
+                process.env.ALLOW_RATE_LIMIT_BYPASS === 'true';
+            const userAgent = req.headers['user-agent'] || '';
+            const bypassHeader = req.headers['x-bypass-rate-limit'];
+            const enforceInTest = req.headers['x-enforce-rate-limit'] === 'true';
+            if (
+                (!enforceInTest && process.env.NODE_ENV === 'test') ||
+                (allowPerfBypass && (
+                    bypassHeader === 'true' ||
+                    userAgent.includes('EventHub-Performance-Test') ||
+                    userAgent.includes('k6')
+                ))
+            ) {
                 return true;
             }
             if (typeof options.skip === 'function') {
@@ -76,9 +89,21 @@ function createDistributedRateLimiter({
     keyGenerator = null,
 }) {
     return async (req, res, next) => {
+        const allowPerfBypass =
+            process.env.NODE_ENV !== 'production' &&
+            process.env.ALLOW_RATE_LIMIT_BYPASS === 'true';
+        const userAgent = req.headers['user-agent'] || '';
+        const bypassHeader = req.headers['x-bypass-rate-limit'];
         const enforceInTest = req.headers['x-enforce-rate-limit'] === 'true';
 
-        if (!enforceInTest && process.env.NODE_ENV === 'test') {
+        if (
+            (!enforceInTest && process.env.NODE_ENV === 'test') ||
+            (allowPerfBypass && (
+                bypassHeader === 'true' ||
+                userAgent.includes('EventHub-Performance-Test') ||
+                userAgent.includes('k6')
+            ))
+        ) {
             return next();
         }
 

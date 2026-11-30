@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArrowRight,
@@ -50,8 +50,17 @@ const getAutoLocale = () =>
 const GATE_PRESETS_VI = ['Cổng A', 'Cổng B', 'Cổng C', 'Cổng VIP', 'Cổng chính', 'Cổng phụ']
 const GATE_PRESETS_EN = ['Gate A', 'Gate B', 'Gate C', 'VIP Gate', 'Main Gate', 'Side Gate']
 
-const ZONE_SUGGESTIONS_VI = ['Khu VIP', 'Khán đài A', 'Khán đài B', 'Khu đứng GA', 'Tầng 1', 'Tầng 2', 'Khu sân khấu', 'Toàn bộ sự kiện']
-const ZONE_SUGGESTIONS_EN = ['VIP Area', 'Stand A', 'Stand B', 'GA Standing Area', '1st Floor', '2nd Floor', 'Stage Area', 'Entire Event']
+const ZONE_SUGGESTIONS_VI = ['Toàn bộ sự kiện', 'Khu VIP', 'Khán đài A', 'Khán đài B', 'Khu đứng GA', 'Tầng 1', 'Tầng 2', 'Khu sân khấu']
+const ZONE_SUGGESTIONS_EN = ['Entire Event', 'VIP Area', 'Stand A', 'Stand B', 'GA Standing Area', '1st Floor', '2nd Floor', 'Stage Area']
+
+const STAFF_ROLE_OPTIONS = [
+  { value: 'Check-in', labelVi: 'Check-in', labelEn: 'Check-in' },
+  { value: 'Hỗ trợ khách', labelVi: 'Hỗ trợ khách', labelEn: 'Customer Support' },
+  { value: 'Bán vé tại chỗ', labelVi: 'Bán vé tại chỗ', labelEn: 'Onsite Ticket Sales' },
+  { value: 'Điều phối / Hướng dẫn', labelVi: 'Điều phối / Hướng dẫn', labelEn: 'Coordinator / Usher' },
+  { value: 'Giám sát viên', labelVi: 'Giám sát viên', labelEn: 'Supervisor' },
+  { value: 'An ninh', labelVi: 'An ninh', labelEn: 'Security' },
+]
 
 function isApprovedOrPublishedEvent(event) {
   if (!event) return false
@@ -69,6 +78,14 @@ function isStaffManageableEvent(event) {
   const effectiveEnd = event.end_time || event.start_time
   if (!effectiveEnd) return false
   return new Date(effectiveEnd).getTime() >= Date.now()
+}
+
+function isActiveSession(session) {
+  if (!session) return false
+  const effectiveEnd = session.end_time || session.start_time
+  if (!effectiveEnd) return true
+  const endTime = new Date(effectiveEnd).getTime()
+  return !Number.isFinite(endTime) || endTime >= Date.now()
 }
 
 function formatSessionTime(startTime, endTime, isEn = false) {
@@ -594,10 +611,7 @@ export function OrganizerStaffManagementPage() {
                               <div className="flex flex-wrap gap-1">
                                 {staff.assigned_sessions.map((sess) => (
                                   <Badge key={sess.id} tone="cyan">
-                                    <span className="flex items-center gap-1">
-                                      <Clock className="size-3" />
-                                      {sess.session_name || 'Phiên làm việc'}
-                                    </span>
+                                    {sess.session_name || 'Phiên làm việc'}
                                   </Badge>
                                 ))}
                               </div>
@@ -607,10 +621,7 @@ export function OrganizerStaffManagementPage() {
                                   const sess = selectedEvent?.sessions?.find((s) => s.id === sId)
                                   return (
                                     <Badge key={sId} tone="cyan">
-                                      <span className="flex items-center gap-1">
-                                        <Clock className="size-3" />
-                                        {sess?.session_name || 'Phiên làm việc'}
-                                      </span>
+                                      {sess?.session_name || 'Phiên làm việc'}
                                     </Badge>
                                   )
                                 })}
@@ -628,7 +639,7 @@ export function OrganizerStaffManagementPage() {
                                 </span>
                               </Badge>
                             ) : (
-                              <span className="text-xs text-muted">Tất cả cổng</span>
+                              <span className="text-sm text-white whitespace-nowrap">Tất cả cổng</span>
                             )}
                           </td>
                           <td className="px-3.5 py-3">
@@ -710,7 +721,13 @@ export function OrganizerStaffManagementPage() {
                       {invitations.map((inv) => (
                         <tr key={inv.id} className="hover:bg-white/[0.02] transition-colors">
                           <td className="px-3.5 py-3 font-semibold text-white">{inv.invited_email}</td>
-                          <td className="px-3.5 py-3 text-white">{inv.invited_user_name || '—'}</td>
+                          <td className="px-3.5 py-3 text-white">
+                            {inv.invited_user_name || (
+                              <span className="text-slate-300 italic">
+                                {isEnglish ? 'Not registered yet' : 'Chưa có tài khoản'}
+                              </span>
+                            )}
+                          </td>
                           <td className="px-3.5 py-3 text-white">{inv.staff_role || 'Staff'}</td>
                           <td className="px-3.5 py-3">
                             {inv.session_ids && inv.session_ids.length > 0 ? (
@@ -719,10 +736,7 @@ export function OrganizerStaffManagementPage() {
                                   const sess = selectedEvent?.sessions?.find((s) => s.id === sId)
                                   return (
                                     <Badge key={sId} tone="cyan">
-                                      <span className="flex items-center gap-1">
-                                        <Clock className="size-3" />
-                                        {sess?.session_name || 'Phiên làm việc'}
-                                      </span>
+                                      {sess?.session_name || 'Phiên làm việc'}
                                     </Badge>
                                   )
                                 })}
@@ -731,19 +745,13 @@ export function OrganizerStaffManagementPage() {
                               <div className="flex flex-wrap gap-1">
                                 {inv.session_name.split(',').map((name, idx) => (
                                   <Badge key={idx} tone="cyan">
-                                    <span className="flex items-center gap-1">
-                                      <Clock className="size-3" />
-                                      {name.trim()}
-                                    </span>
+                                    {name.trim()}
                                   </Badge>
                                 ))}
                               </div>
                             ) : inv.session_id ? (
                               <Badge tone="cyan">
-                                <span className="flex items-center gap-1">
-                                  <Clock className="size-3" />
-                                  {selectedEvent?.sessions?.find((s) => s.id === inv.session_id)?.session_name || 'Phiên được chọn'}
-                                </span>
+                                {selectedEvent?.sessions?.find((s) => s.id === inv.session_id)?.session_name || 'Phiên được chọn'}
                               </Badge>
                             ) : (
                               <span className="text-xs text-muted">Toàn bộ sự kiện</span>
@@ -758,7 +766,7 @@ export function OrganizerStaffManagementPage() {
                                 </span>
                               </Badge>
                             ) : (
-                              <span className="text-xs text-muted">Tất cả cổng</span>
+                              <span className="text-sm text-white whitespace-nowrap">Tất cả cổng</span>
                             )}
                           </td>
                           <td className="px-3.5 py-3">
@@ -913,9 +921,17 @@ export function OrganizerStaffManagementPage() {
           onClose={() => setShowInviteModal(false)}
           onInvited={(invitation) => {
             if (invitation?.email_sent === false) {
-              toast.warning('Đã tạo lời mời trong hệ thống, nhưng email chưa gửi được. Customer vẫn có thể xem trong Thông báo.')
+              toast.warning(isEnglish
+                ? 'Invitation created, but the email could not be delivered.'
+                : 'Đã tạo lời mời trong hệ thống, nhưng email chưa gửi được. Customer vẫn có thể xem trong Thông báo.')
+            } else if (invitation?.is_registered === false) {
+              toast.success(isEnglish
+                ? 'This email does not have an EventHub account yet. An invitation email with registration instructions has been sent.'
+                : 'Email này chưa có tài khoản EventHub. Hệ thống đã gửi email mời kèm hướng dẫn đăng ký cho người nhận.')
             } else {
-              toast.success('Đã gửi lời mời nhân sự qua email và thông báo.')
+              toast.success(isEnglish
+                ? 'Staff invitation sent via email and notification.'
+                : 'Đã gửi lời mời nhân sự qua email và thông báo.')
             }
             setShowInviteModal(false)
             loadData()
@@ -991,18 +1007,22 @@ export function OrganizerStaffManagementPage() {
 function EditStaffModal({ staff, eventId, eventSessions = [], eventGates = [], onGateCreated, onClose, onUpdated }) {
   const { isEnglish } = useLanguage()
   const toast = useToast()
+  const activeSessions = useMemo(
+    () => (Array.isArray(eventSessions) ? eventSessions.filter(isActiveSession) : []),
+    [eventSessions],
+  )
   const initialSessionIds = useMemo(() => {
+    const activeIds = new Set(activeSessions.map((s) => s.id))
+    let rawIds = []
     if (Array.isArray(staff.session_ids) && staff.session_ids.length > 0) {
-      return staff.session_ids
+      rawIds = staff.session_ids
+    } else if (Array.isArray(staff.assigned_sessions) && staff.assigned_sessions.length > 0) {
+      rawIds = staff.assigned_sessions.map((s) => s.id)
+    } else if (staff.session_id) {
+      rawIds = [staff.session_id]
     }
-    if (Array.isArray(staff.assigned_sessions) && staff.assigned_sessions.length > 0) {
-      return staff.assigned_sessions.map((s) => s.id)
-    }
-    if (staff.session_id) {
-      return [staff.session_id]
-    }
-    return []
-  }, [staff])
+    return rawIds.filter((id) => activeIds.has(id))
+  }, [staff, activeSessions])
 
   const initialGateId = useMemo(() => {
     if (staff.gate_id && eventGates.some((g) => g.id === staff.gate_id)) {
@@ -1114,7 +1134,7 @@ function EditStaffModal({ staff, eventId, eventSessions = [], eventGates = [], o
                     {isEnglish ? '(select multiple sessions or entire event)' : '(chọn nhiều phiên hoặc toàn bộ sự kiện)'}
                   </span>
                 </label>
-                {eventSessions.length > 0 && (
+                {activeSessions.length > 0 && (
                   <div className="flex items-center gap-1.5 text-xs">
                     <button
                       type="button"
@@ -1131,36 +1151,38 @@ function EditStaffModal({ staff, eventId, eventSessions = [], eventGates = [], o
                       type="button"
                       onClick={() =>
                         setForm((f) => {
-                          const allSelected = f.session_ids.length === eventSessions.length
+                          const allSelected = f.session_ids.length === activeSessions.length
                           return {
                             ...f,
-                            session_ids: allSelected ? [] : eventSessions.map((s) => s.id),
+                            session_ids: allSelected ? [] : activeSessions.map((s) => s.id),
                           }
                         })
                       }
                       className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                        form.session_ids.length === eventSessions.length && eventSessions.length > 0
+                        form.session_ids.length === activeSessions.length && activeSessions.length > 0
                           ? 'border border-cyan-400 bg-cyan-400/20 text-cyan-300 font-bold'
                           : 'border border-white/10 bg-[#0d172e]/60 text-slate-300 hover:border-cyan-400/40 hover:text-white'
                       }`}
                     >
-                      {form.session_ids.length === eventSessions.length && eventSessions.length > 0
+                      {form.session_ids.length === activeSessions.length && activeSessions.length > 0
                         ? (isEnglish ? 'Deselect all' : 'Bỏ chọn tất cả')
-                        : (isEnglish ? `Select all (${eventSessions.length})` : `Chọn tất cả (${eventSessions.length})`)}
+                        : (isEnglish ? `Select all (${activeSessions.length})` : `Chọn tất cả (${activeSessions.length})`)}
                     </button>
                   </div>
                 )}
               </div>
 
-              {eventSessions.length === 0 ? (
+              {activeSessions.length === 0 ? (
                 <div className="rounded-xl border border-white/10 bg-[#0d172e] px-3.5 py-2.5 text-xs text-slate-400">
-                  {isEnglish
-                    ? 'This event does not have working sessions (applies to the entire event by default).'
-                    : 'Sự kiện này không chia phiên làm việc (mặc định áp dụng cho toàn bộ sự kiện).'}
+                  {eventSessions.length > 0
+                    ? (isEnglish ? 'All sessions of this event have ended.' : 'Tất cả phiên của sự kiện này đã kết thúc.')
+                    : (isEnglish
+                      ? 'This event does not have working sessions (applies to the entire event by default).'
+                      : 'Sự kiện này không chia phiên làm việc (mặc định áp dụng cho toàn bộ sự kiện).')}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-                  {eventSessions.map((sess, idx) => {
+                  {activeSessions.map((sess, idx) => {
                     const isSelected = form.session_ids.includes(sess.id)
                     const timeStr = formatSessionTime(sess.start_time, sess.end_time, isEnglish)
                     return (
@@ -1277,7 +1299,7 @@ function EditStaffModal({ staff, eventId, eventSessions = [], eventGates = [], o
                 </label>
                 <div className="flex flex-wrap gap-1.5">
                   {(isEnglish ? ZONE_SUGGESTIONS_EN : ZONE_SUGGESTIONS_VI).map((suggestion, idx) => {
-                    const isAllOption = idx === (isEnglish ? ZONE_SUGGESTIONS_EN : ZONE_SUGGESTIONS_VI).length - 1
+                    const isAllOption = idx === 0
                     const isSelected = isAllOption
                       ? !form.zone
                       : form.zone === suggestion || form.zone === ZONE_SUGGESTIONS_VI[idx] || form.zone === ZONE_SUGGESTIONS_EN[idx]
@@ -1287,8 +1309,8 @@ function EditStaffModal({ staff, eventId, eventSessions = [], eventGates = [], o
                         type="button"
                         className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
                           isSelected
-                            ? 'border-amber-500 bg-amber-500/20 text-amber-400 font-bold shadow-sm shadow-amber-500/20'
-                            : 'border-white/15 bg-[#0d172e]/60 text-slate-300 hover:border-amber-500/40 hover:text-white'
+                            ? 'border-[#C99A47] bg-[#C99A47]/20 text-[#E6C17A] font-bold shadow-sm shadow-[#C99A47]/20'
+                            : 'border-white/15 bg-[#0d172e]/60 text-slate-300 hover:border-[#C99A47]/50 hover:text-white'
                         }`}
                         onClick={() => setForm((f) => ({ ...f, zone: isAllOption ? '' : suggestion }))}
                       >
@@ -1347,6 +1369,7 @@ function InviteStaffModal({
   })
   const [candidateSearch, setCandidateSearch] = useState('')
   const [candidates, setCandidates] = useState([])
+  const lastPickedEmailRef = useRef('')
   const [saving, setSaving] = useState(false)
   const [quickGateName, setQuickGateName] = useState('')
   const [addingQuickGate, setAddingQuickGate] = useState(false)
@@ -1356,7 +1379,11 @@ function InviteStaffModal({
     () => events.find((ev) => ev.id === form.event_id),
     [events, form.event_id],
   )
-  const eventSessions = currentEvent?.sessions || []
+  const allEventSessions = currentEvent?.sessions || []
+  const eventSessions = useMemo(
+    () => allEventSessions.filter(isActiveSession),
+    [allEventSessions],
+  )
   const eventGates = useMemo(() => {
     const base = Array.isArray(currentEvent?.gates) ? currentEvent.gates : []
     const extra = extraGatesByEvent[form.event_id] || []
@@ -1390,11 +1417,15 @@ function InviteStaffModal({
 
   // Debounced candidate search
   useEffect(() => {
+    const trimmed = candidateSearch.trim()
+    if (!trimmed || trimmed.toLowerCase() === lastPickedEmailRef.current) {
+      setCandidates([])
+      return undefined
+    }
     let active = true
     const search = async () => {
-      if (!candidateSearch.trim()) { setCandidates([]); return }
       try {
-        const rows = await fetchStaffCandidates({ search: candidateSearch.trim() })
+        const rows = await fetchStaffCandidates({ search: trimmed })
         if (active) setCandidates(rows)
       } catch { if (active) setCandidates([]) }
     }
@@ -1403,6 +1434,7 @@ function InviteStaffModal({
   }, [candidateSearch])
 
   const pickCandidate = (candidate) => {
+    lastPickedEmailRef.current = String(candidate.email || '').trim().toLowerCase()
     setForm((f) => ({ ...f, email: candidate.email }))
     setCandidateSearch(candidate.email)
     setCandidates([])
@@ -1469,7 +1501,7 @@ function InviteStaffModal({
             <label className="grid min-w-0 gap-1.5 text-sm font-bold text-white">
               {isEnglish ? 'Event' : 'Sự kiện'}
               <select
-                className="h-10 min-w-0 w-full truncate rounded-xl border border-white/15 bg-[#0d172e] px-3 pr-9 text-sm font-medium text-white shadow-sm outline-none focus:border-primary"
+                className="h-10 min-w-0 w-full truncate rounded-xl border border-white/15 bg-[#0d172e] px-3 pr-9 text-sm font-medium text-white shadow-sm outline-none focus:border-[#C99A47]"
                 title={events.find((ev) => ev.id === form.event_id)?.title || ''}
                 value={form.event_id}
                 onChange={(e) => setForm((f) => ({ ...f, event_id: e.target.value, session_ids: [], gate_id: '' }))}
@@ -1499,10 +1531,10 @@ function InviteStaffModal({
                     <button
                       type="button"
                       onClick={() => setForm((f) => ({ ...f, session_ids: [] }))}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
                         form.session_ids.length === 0
-                          ? 'border border-cyan-400 bg-cyan-400/20 text-cyan-300 font-bold'
-                          : 'border border-white/10 bg-[#0d172e]/60 text-slate-300 hover:border-cyan-400/40 hover:text-white'
+                          ? 'border border-[#C99A47] bg-[#C99A47]/20 text-[#E6C17A] font-bold shadow-sm shadow-[#C99A47]/20'
+                          : 'border border-white/10 bg-[#0d172e]/60 text-slate-300 hover:border-[#C99A47]/50 hover:text-white'
                       }`}
                     >
                       {isEnglish ? 'Entire event' : 'Toàn bộ sự kiện'}
@@ -1518,10 +1550,10 @@ function InviteStaffModal({
                           }
                         })
                       }
-                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
                         form.session_ids.length === eventSessions.length && eventSessions.length > 0
-                          ? 'border border-cyan-400 bg-cyan-400/20 text-cyan-300 font-bold'
-                          : 'border border-white/10 bg-[#0d172e]/60 text-slate-300 hover:border-cyan-400/40 hover:text-white'
+                          ? 'border border-[#C99A47] bg-[#C99A47]/20 text-[#E6C17A] font-bold shadow-sm shadow-[#C99A47]/20'
+                          : 'border border-white/10 bg-[#0d172e]/60 text-slate-300 hover:border-[#C99A47]/50 hover:text-white'
                       }`}
                     >
                       {form.session_ids.length === eventSessions.length && eventSessions.length > 0
@@ -1534,9 +1566,11 @@ function InviteStaffModal({
 
               {eventSessions.length === 0 ? (
                 <div className="rounded-xl border border-white/10 bg-[#0d172e] px-3.5 py-2.5 text-xs text-slate-400">
-                  {isEnglish
-                    ? 'This event does not have working sessions (applies to the entire event by default).'
-                    : 'Sự kiện này không chia phiên làm việc (mặc định áp dụng cho toàn bộ sự kiện).'}
+                  {allEventSessions.length > 0
+                    ? (isEnglish ? 'All sessions of this event have ended.' : 'Tất cả phiên của sự kiện này đã kết thúc.')
+                    : (isEnglish
+                      ? 'This event does not have working sessions (applies to the entire event by default).'
+                      : 'Sự kiện này không chia phiên làm việc (mặc định áp dụng cho toàn bộ sự kiện).')}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
@@ -1558,14 +1592,14 @@ function InviteStaffModal({
                         }}
                         className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
                           isSelected
-                            ? 'border-cyan-400 bg-cyan-500/15 text-white shadow-sm shadow-cyan-500/20'
-                            : 'border-white/10 bg-[#0d172e]/80 text-slate-300 hover:border-white/25 hover:bg-[#0d172e]'
+                            ? 'border-[#C99A47] bg-[#C99A47]/15 text-white shadow-sm shadow-[#C99A47]/20'
+                            : 'border-white/10 bg-[#0d172e]/80 text-slate-300 hover:border-[#C99A47]/40 hover:bg-[#0d172e]'
                         }`}
                       >
                         <div
                           className={`mt-0.5 grid size-4 shrink-0 place-items-center rounded border transition-colors ${
                             isSelected
-                              ? 'border-cyan-400 bg-cyan-400 text-black'
+                              ? 'border-[#E6C17A] bg-gradient-to-br from-[#C99A47] to-[#E6C17A] text-[#0D1B2A]'
                               : 'border-white/30 bg-transparent'
                           }`}
                         >
@@ -1592,15 +1626,16 @@ function InviteStaffModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Email with autocomplete */}
               <label className="grid gap-1.5 text-sm font-bold text-white">
-                {isEnglish ? 'Customer account email' : 'Email tài khoản khách hàng'}
+                {isEnglish ? 'Account email' : 'Email tài khoản'}
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-white/50" />
                   <input
                     type="search"
-                    className="h-10 w-full rounded-xl border border-white/15 bg-[#0d172e] pl-9 pr-3 text-sm font-normal text-white outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 placeholder:text-white/50"
+                    className="h-10 w-full rounded-xl border border-white/15 bg-[#0d172e] pl-9 pr-3 text-sm font-normal text-white outline-none focus:border-[#C99A47] focus:ring-2 focus:ring-[#C99A47]/15 placeholder:text-white/50"
                     placeholder={isEnglish ? 'Find name or email...' : 'Tìm tên hoặc email...'}
                     value={candidateSearch}
                     onChange={(e) => {
+                      lastPickedEmailRef.current = ''
                       setCandidateSearch(e.target.value)
                       setForm((f) => ({ ...f, email: e.target.value }))
                     }}
@@ -1628,13 +1663,23 @@ function InviteStaffModal({
               {/* Role */}
               <label className="grid gap-1.5 text-sm font-bold text-white">
                 {isEnglish ? 'Role' : 'Vai trò'}
-                <input
-                  className="h-10 rounded-xl border border-white/15 bg-[#0d172e] px-3 text-sm text-white outline-none focus:border-primary placeholder:text-white/50"
-                  placeholder={isEnglish ? 'For example: Check-in, Support, Onsite sales...' : 'VD: Check-in, Hỗ trợ khách, Bán vé tại chỗ...'}
+                <select
+                  className="h-10 w-full rounded-xl border border-white/15 bg-[#0d172e] px-3 text-sm font-medium text-white outline-none focus:border-[#C99A47] disabled:opacity-50 cursor-pointer"
                   value={form.staff_role}
                   onChange={(e) => setForm((f) => ({ ...f, staff_role: e.target.value }))}
                   disabled={saving}
-                />
+                >
+                  {STAFF_ROLE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value} className="bg-[#0b1329] text-white">
+                      {isEnglish ? opt.labelEn : opt.labelVi}
+                    </option>
+                  ))}
+                  {form.staff_role && !STAFF_ROLE_OPTIONS.some((opt) => opt.value === form.staff_role) && (
+                    <option value={form.staff_role} className="bg-[#0b1329] text-white">
+                      {form.staff_role}
+                    </option>
+                  )}
+                </select>
               </label>
             </div>
 
@@ -1645,7 +1690,7 @@ function InviteStaffModal({
                 <label className="grid gap-1.5 text-sm font-bold text-white">
                   {isEnglish ? 'Check-in / assignment gate' : 'Cổng check-in / phân công'}
                   <select
-                    className="h-10 w-full rounded-xl border border-white/15 bg-[#0d172e] px-3 text-sm font-medium text-white outline-none focus:border-primary disabled:opacity-50"
+                    className="h-10 w-full rounded-xl border border-white/15 bg-[#0d172e] px-3 text-sm font-medium text-white outline-none focus:border-[#C99A47] disabled:opacity-50"
                     value={form.gate_id}
                     onChange={(e) => setForm((f) => ({ ...f, gate_id: e.target.value }))}
                     disabled={saving || !form.event_id}
@@ -1674,25 +1719,18 @@ function InviteStaffModal({
                     placeholder={isEnglish ? 'Quick add new gate...' : 'Thêm nhanh cổng mới...'}
                     maxLength={100}
                     disabled={saving || addingQuickGate || !form.event_id}
-                    className="h-8 flex-1 min-w-0 rounded-lg border border-white/10 bg-[#0d172e]/70 px-2.5 text-xs text-white outline-none focus:border-primary placeholder:text-slate-400"
+                    className="h-8 flex-1 min-w-0 rounded-lg border border-white/10 bg-[#0d172e]/70 px-2.5 text-xs text-white outline-none focus:border-[#C99A47] placeholder:text-slate-400"
                   />
                   <button
                     type="button"
                     onClick={handleQuickAddGate}
                     disabled={saving || addingQuickGate || !form.event_id || !quickGateName.trim()}
-                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-primary/40 bg-primary/15 px-2.5 text-xs font-bold text-primary hover:bg-primary/25 disabled:opacity-40"
+                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-[#E6C17A]/40 bg-gradient-to-r from-[#C99A47] to-[#E6C17A] px-3 text-xs font-bold text-[#0D1B2A] shadow-sm shadow-[#C99A47]/30 hover:brightness-110 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none"
                   >
-                    {addingQuickGate ? <Loader2 className="size-3 animate-spin" /> : <Plus className="size-3" />}
-                    {isEnglish ? 'Add' : 'Lưu'}
+                    {addingQuickGate && <Loader2 className="size-3 animate-spin" />}
+                    {isEnglish ? 'Save' : 'Lưu'}
                   </button>
                 </div>
-                {eventGates.length === 0 && (
-                  <p className="text-[11px] text-amber-300/90">
-                    {isEnglish
-                      ? 'No gates saved for this event yet. Add one above to select it.'
-                      : 'Sự kiện chưa có cổng nào trong DB. Hãy thêm nhanh ở ô trên.'}
-                  </p>
-                )}
               </div>
 
               {/* Zone column */}
@@ -1700,7 +1738,7 @@ function InviteStaffModal({
                 <label className="grid gap-1.5 text-sm font-bold text-white">
                   {isEnglish ? 'Working area during the event' : 'Khu vực làm việc trong sự kiện'}
                   <input
-                    className="h-10 rounded-xl border border-white/15 bg-[#0d172e] px-3 text-sm text-white outline-none focus:border-primary placeholder:text-white/50"
+                    className="h-10 rounded-xl border border-white/15 bg-[#0d172e] px-3 text-sm text-white outline-none focus:border-[#C99A47] placeholder:text-white/50"
                     placeholder={isEnglish ? 'For example: VIP area, Stand A, GA standing area, 1st floor...' : 'VD: Khu VIP, Khán đài A, Khu đứng GA, Tầng 1...'}
                     value={form.zone}
                     onChange={(e) => setForm((f) => ({ ...f, zone: e.target.value }))}
@@ -1710,7 +1748,7 @@ function InviteStaffModal({
                 {/* Quick suggestions for zone */}
                 <div className="flex flex-wrap gap-1.5">
                   {(isEnglish ? ZONE_SUGGESTIONS_EN : ZONE_SUGGESTIONS_VI).map((suggestion, idx) => {
-                    const isAllOption = idx === (isEnglish ? ZONE_SUGGESTIONS_EN : ZONE_SUGGESTIONS_VI).length - 1
+                    const isAllOption = idx === 0
                     const isSelected = isAllOption
                       ? !form.zone
                       : form.zone === suggestion || form.zone === ZONE_SUGGESTIONS_VI[idx] || form.zone === ZONE_SUGGESTIONS_EN[idx]
@@ -1720,8 +1758,8 @@ function InviteStaffModal({
                         type="button"
                         className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
                           isSelected
-                            ? 'border-amber-500 bg-amber-500/20 text-amber-400 font-bold shadow-sm shadow-amber-500/20'
-                            : 'border-white/15 bg-[#0d172e]/60 text-slate-300 hover:border-amber-500/40 hover:text-white'
+                            ? 'border-[#C99A47] bg-[#C99A47]/20 text-[#E6C17A] font-bold shadow-sm shadow-[#C99A47]/20'
+                            : 'border-white/15 bg-[#0d172e]/60 text-slate-300 hover:border-[#C99A47]/50 hover:text-white'
                         }`}
                         onClick={() => setForm((f) => ({ ...f, zone: isAllOption ? '' : suggestion }))}
                       >
@@ -1736,8 +1774,8 @@ function InviteStaffModal({
 
             <p className="mt-3 text-xs leading-5 text-muted">
               {isEnglish
-                ? 'Customer will receive a notification with the assigned gate and area. Once accepted, they are assigned the STAFF role for this event.'
-                : 'Khách hàng sẽ nhận thông báo kèm cổng và khu vực phân công. Sau khi chấp nhận, họ sẽ được gán vai trò nhân viên cho sự kiện này.'}
+                ? 'Existing accounts receive both an email and in-app notification. Unregistered emails receive an invitation email with account registration instructions. They become STAFF only after accepting.'
+                : 'Email đã có tài khoản sẽ nhận thông báo trên hệ thống và email. Email chưa có tài khoản sẽ nhận email mời kèm hướng dẫn đăng ký và chỉ trở thành nhân viên sau khi chấp nhận lời mời.'}
             </p>
           </div>
 
@@ -1814,18 +1852,10 @@ function QuotaCard({ label, value, sub, warn }) {
 
 function InvitationStatusBadge({ status }) {
   const map = {
-    PENDING: { tone: 'amber', label: 'Đang chờ', icon: Clock },
-    ACCEPTED: { tone: 'green', label: 'Đã chấp nhận', icon: CheckCircle2 },
-    DECLINED: { tone: 'red', label: 'Đã từ chối', icon: MailX },
+    PENDING: { tone: 'amber', label: 'Đang chờ' },
+    ACCEPTED: { tone: 'green', label: 'Đã chấp nhận' },
+    DECLINED: { tone: 'red', label: 'Đã từ chối' },
   }
-  const cfg = map[status] || { tone: 'gray', label: status, icon: MailCheck }
-  const Icon = cfg.icon
-  return (
-    <Badge tone={cfg.tone}>
-      <span className="flex items-center gap-1">
-        <Icon className="size-3" />
-        {cfg.label}
-      </span>
-    </Badge>
-  )
+  const cfg = map[status] || { tone: 'gray', label: status }
+  return <Badge tone={cfg.tone}>{cfg.label}</Badge>
 }

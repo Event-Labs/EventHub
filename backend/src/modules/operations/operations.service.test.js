@@ -1,4 +1,5 @@
 const mockOperationsRepository = {
+  findAnyUserByEmail: jest.fn(),
   findActiveUserByEmail: jest.fn(),
   findEventStaffAssignment: jest.fn(),
   findPendingInvitation: jest.fn(),
@@ -19,10 +20,18 @@ const mockOperationsRepository = {
   getStaffGateCheckInHistory: jest.fn(),
 };
 
+const mockNotificationsService = {
+  notifyStaff: jest.fn().mockResolvedValue(null),
+  notifyOrganizer: jest.fn().mockResolvedValue(null),
+};
+
+const mockSendEmail = jest.fn().mockResolvedValue({ messageId: 'msg-1' });
+
 jest.mock('./operations.repository', () => mockOperationsRepository);
 jest.mock('../auth/auth.repository', () => ({}));
-jest.mock('../notifications/notifications.service', () => ({}));
-jest.mock('../../infrastructure/email/email.service', () => ({ sendEmail: jest.fn() }));
+jest.mock('../notifications/notifications.service', () => mockNotificationsService);
+jest.mock('../notifications/notifications.repository', () => ({}));
+jest.mock('../../infrastructure/email/email.service', () => ({ sendEmail: mockSendEmail }));
 jest.mock('../../core/logger', () => ({
   info: jest.fn(),
   error: jest.fn(),
@@ -30,6 +39,7 @@ jest.mock('../../core/logger', () => ({
 }));
 
 const operationsService = require('./operations.service');
+const { resolveEmailClientBaseUrl, buildStaffInvitationEmail } = require('./staffInvitationEmail.template');
 
 describe('operationsService', () => {
   afterEach(() => {
@@ -355,6 +365,82 @@ describe('operationsService', () => {
         limit: 50,
         result: 'ALL',
       });
+    });
+  });
+
+  describe('unregistered & registered staff invitations (Case 1 & Case 2)', () => {
+    it('Case 2: creates a PENDING invitation without user_id and sends registration-guide email when email has no account', async () => {
+      const organizer = { id: 'organizer-1', user_id: 'owner-1', organization_name: 'Garden Art' };
+      const event = {
+        id: 'event-1',
+        title: 'Workshop Túi thảo mộc healing',
+        organizer_user_id: 'owner-1',
+        start_time: '2026-12-01T07:00:00.000Z',
+        end_time: '2026-12-01T10:00:00.000Z',
+        checkin_start_time: '2026-12-01T06:30:00.000Z',
+        venue_name: 'Garden Art',
+        city: 'TP.HCM',
+      };
+      const createdInvite = {
+        id: 'invitation-new-1',
+        event_id: 'event-1',
+        invited_user_id: null,
+        invited_email: 'newbie@example.com',
+        staff_role: 'Check-in',
+        status: 'PENDING',
+        is_registered: false,
+        expires_at: '2026-12-08T07:00:00.000Z',
+      };
+
+      jest.spyOn(operationsService, 'getOrganizerContext').mockResolvedValue(organizer);
+      jest.spyOn(operationsService, 'resolveOrganizerEvent').mockResolvedValue(event);
+      jest.spyOn(operationsService, 'assertEventStaffManageable').mockImplementation();
+      jest.spyOn(operationsService, 'assertStaffQuotaAvailable').mockResolvedValue({ remaining_slots: 3 });
+
+      mockOperationsRepository.findAnyUserByEmail.mockResolvedValue(null);
+      mockOperationsRepository.findPendingInvitation.mockResolvedValue(null);
+      mockOperationsRepository.createStaffInvitation.mockResolvedValue(createdInvite);
+      mockSendEmail.mockResolvedValue({ messageId: 'msg-unreg' });
+
+      const result = await operationsService.inviteStaff(
+        'owner-1',
+        { event_id: 'event-1', email: 'Newbie@Example.com', staff_role: 'Check-in' },
+        { clientOrigin: 'https://eventhub.id.vn' },
+      );
+
+      expect(result).toMatchObject({
+        id: 'invitation-new-1',
+        is_registered: false,
+        email_sent: true,
+      });
+      expect(mockOperationsRepository.createStaffInvitation).toHaveBeenCalledWith(expect.objectContaining({
+        invitedUserId: null,
+        email: 'newbie@example.com',
+        isRegistered: false,
+      }));
+      expect(mockNotificationsService.notifyStaff).not.toHaveBeenCalled();
+      expect(mockSendEmail).toHaveBeenCalledWith(expect.objectContaining({
+        email: 'newbie@example.com',
+        html: expect.stringContaining('https://eventhub.id.vn/register?email=newbie%40example.com'),
+      }));
+    });
+
+    it('resolves localhost links when invoked from localhost and https://eventhub.id.vn/ in production', () => {
+      expect(resolveEmailClientBaseUrl('http://localhost:5173')).toBe('http://localhost:5173');
+      expect(resolveEmailClientBaseUrl('https://eventhub.id.vn/organizer/staff-management')).toBe('https://eventhub.id.vn');
+      expect(resolveEmailClientBaseUrl('https://www.eventhub.id.vn')).toBe('https://eventhub.id.vn');
+
+      const localMail = buildStaffInvitationEmail({
+        isRegistered: true,
+        email: 'user@example.com',
+        event: { title: 'Test Event', start_time: '2026-12-01T07:00:00Z', end_time: '2026-12-01T10:00:00Z' },
+        organizer: { organization_name: 'Org' },
+        invitedUser: { full_name: 'Nguyen Van A', email: 'user@example.com' },
+        invitation: { staff_role: 'Staff', expires_at: '2026-12-08T07:00:00Z' },
+        clientOrigin: 'http://localhost:5173',
+      });
+      expect(localMail.html).toContain('http://localhost:5173/notifications');
+      expect(localMail.message).toContain('QUYỀN LỢI VÀ NHIỆM VỤ');
     });
   });
 });

@@ -50,7 +50,8 @@ class AuthController {
     register = async (req, res, next) => {
         try {
             const validatedData = registerSchema.parse(req.body);
-            const user = await authService.register(validatedData);
+            const clientOrigin = req.headers.origin || req.headers.referer || null;
+            const user = await authService.register(validatedData, { clientOrigin });
             res.status(201).json(ApiResponse.success(user, 'User registered. Please check email for verification.'));
         } catch (err) {
             next(err);

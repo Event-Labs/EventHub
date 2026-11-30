@@ -14,6 +14,7 @@ function getConfiguredOrigins() {
     const origins = new Set();
     const candidates = [
         process.env.CLIENT_URL,
+        process.env.APP_URL,
         ...(process.env.CORS_ALLOWED_ORIGINS ? process.env.CORS_ALLOWED_ORIGINS.split(',') : []),
     ];
     for (const raw of candidates) {

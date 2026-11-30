@@ -372,11 +372,13 @@ export function NotificationsPage() {
           const isOrganizerRejected = isOrganizerRejectedNotification(notification)
           const isOrganizerApproved = isOrganizerApprovedNotification(notification)
           const isCustomerCancelOrRefund = !isInvitation && isCustomerCancellationOrRefundNotification(notification)
-          const primaryAction = isCustomerCancelOrRefund
-            ? { to: '/my-tickets', label: isEnglish ? 'My Tickets' : 'Vé của tôi' }
-            : eventPath
-              ? { to: eventPath, label: isEnglish ? 'View Event' : 'Xem sự kiện' }
-              : null
+          const primaryAction = isInvitation
+            ? null
+            : isCustomerCancelOrRefund
+              ? { to: '/my-tickets', label: isEnglish ? 'My Tickets' : 'Vé của tôi' }
+              : eventPath
+                ? { to: eventPath, label: isEnglish ? 'View Event' : 'Xem sự kiện' }
+                : null
 
           return (
             <article
@@ -391,12 +393,7 @@ export function NotificationsPage() {
             >
               {!notification.is_read && <span className="absolute left-0 top-0 h-full w-1 bg-primary" />}
               <div className="flex gap-3 sm:gap-4">
-                <span className={cn(
-                  'grid size-11 shrink-0 place-items-center rounded-xl border sm:size-12',
-                  isInvitation
-                    ? 'border-ai/25 bg-ai/10 text-ai'
-                    : 'border-primary/25 bg-primary/10 text-primary',
-                )}>
+                <span className="mt-0.5 shrink-0 text-[#E6C17A]">
                   <Icon className="size-5" />
                 </span>
                 <div className="min-w-0 flex-1">
@@ -475,7 +472,7 @@ export function NotificationsPage() {
                         <button
                           type="button"
                           onClick={() => acceptInvitationMutation.mutate(notification.id)}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-success px-4 text-sm font-extrabold text-[#061225] transition hover:brightness-110 disabled:opacity-60 cursor-pointer shadow-md shadow-success/20"
+                          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] px-4 text-sm font-extrabold text-[#0D1B2A] shadow-md shadow-[#C99A47]/20 transition-all hover:brightness-110 active:scale-95 disabled:opacity-60 cursor-pointer"
                           disabled={acceptInvitationMutation.isPending || declineInvitationMutation.isPending}
                         >
                           <Check className="size-4" /> {isEnglish ? 'Accept Invitation' : 'Đồng ý lời mời'}
@@ -493,7 +490,7 @@ export function NotificationsPage() {
                     {canOpenStaffPortal && (
                       <Link
                         to={acceptInvitationMutation.data?.staff_portal_url || '/staff'}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-primary px-4 text-sm font-extrabold text-[#081126] transition hover:brightness-110"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] px-4 text-sm font-extrabold text-[#0D1B2A] shadow-md shadow-[#C99A47]/20 transition-all hover:brightness-110 active:scale-95"
                       >
                         <UserRoundCheck className="size-4" /> {isEnglish ? 'Open Staff Portal' : 'Mở trang nhân sự'}
                       </Link>
@@ -508,16 +505,6 @@ export function NotificationsPage() {
                       </button>
                     )}
                   </div>
-                  {acceptedInvitationId === notification.id && acceptInvitationMutation.isSuccess && (
-                    <div className="mt-4 rounded-xl border border-success/25 bg-success/[0.07] px-4 py-3 text-sm">
-                      <p className="font-semibold text-primary">
-                        {acceptInvitationMutation.data?.message || (isEnglish ? 'You accepted the invitation successfully.' : 'Bạn đã nhận lời mời thành công.')}
-                      </p>
-                      <p className="mt-1 text-muted">
-                        {isEnglish ? 'You can open the staff portal to view your assigned event and use check-in tools.' : 'Bạn có thể mở cổng nhân sự để xem sự kiện được giao và sử dụng công cụ check-in.'}
-                      </p>
-                    </div>
-                  )}
                 </div>
               </div>
             </article>

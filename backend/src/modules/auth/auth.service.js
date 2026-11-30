@@ -7,6 +7,7 @@ const ErrorCodes = require('../../core/errors/errorCodes');
 const logger = require('../../core/logger');
 const { sendEmail } = require('../../infrastructure/email/email.service');
 const { OAuth2Client } = require('google-auth-library');
+const { resolveEmailClientBaseUrl } = require('../operations/staffInvitationEmail.template');
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const ADMIN_LOGIN_OTP_KEY = 'admin_login_otp';
@@ -244,7 +245,20 @@ class AuthService {
     }
 
     // --- CORE LOGIC ---
-    async register(userData) {
+    async claimWaitingStaffInvitations(user) {
+        if (!user?.id || !user?.email) return [];
+        try {
+            const operationsRepository = require('../operations/operations.repository');
+            if (typeof operationsRepository.claimPendingInvitationsForUser === 'function') {
+                return await operationsRepository.claimPendingInvitationsForUser(user.id, user.email);
+            }
+        } catch (err) {
+            logger.warn(`Failed to claim pending staff invitations for ${user.email}:`, err);
+        }
+        return [];
+    }
+
+    async register(userData, options = {}) {
         const existingUser = await authRepository.findUserByEmail(userData.email);
         if (existingUser) {
             throw new AppError('Email này đã được sử dụng', 400, ErrorCodes.AUTH_EMAIL_ALREADY_EXISTS);
@@ -257,14 +271,16 @@ class AuthService {
         const tokenHash = this.hashToken(rawToken);
         const expiresAt = new Date(Date.now() + (parseInt(process.env.EMAIL_VERIFY_EXPIRES_IN) * 1000));
 
-        // Save pending user configuration to Redis
+        // Strip plaintext password before saving pending user configuration to Redis
+        const { password: _rawPassword, ...safePendingUser } = userData;
         await authRepository.savePendingUser(tokenHash, {
-            ...userData,
+            ...safePendingUser,
             password_hash
         }, expiresAt);
 
         // Send email
-        const verifyUrl = `${process.env.CLIENT_URL}/verify-email?token=${rawToken}`;
+        const clientBaseUrl = resolveEmailClientBaseUrl(options.clientOrigin || null);
+        const verifyUrl = `${clientBaseUrl}/verify-email?token=${rawToken}`;
         const mobileAppUrl = `eventhub://verify-email?token=${rawToken}`;
         await sendEmail({
             email: userData.email,
@@ -375,6 +391,10 @@ class AuthService {
 
             const { email, name, sub: google_id, email_verified, picture } = payload;
 
+            if (email_verified === false) {
+                throw new AppError('Tài khoản email Google chưa được xác thực', 403, ErrorCodes.AUTH_EMAIL_NOT_VERIFIED);
+            }
+
             let user = await authRepository.findUserByEmail(email);
 
             if (!user) {
@@ -389,6 +409,9 @@ class AuthService {
                     avatar_url: picture || null,
                 });
                 await authRepository.assignRole(user.id, 'CUSTOMER');
+                if (email_verified) {
+                    await this.claimWaitingStaffInvitations(user);
+                }
             } else {
                 if (user.status === 'LOCKED') {
                     if (user.locked_until && new Date(user.locked_until) < new Date()) {
@@ -576,6 +599,9 @@ class AuthService {
 
         // Assign the default role
         await authRepository.assignRole(user.id, 'CUSTOMER');
+
+        // Link any waiting staff invitations for this verified email (without auto-assigning STAFF role)
+        await this.claimWaitingStaffInvitations(user);
 
         // Clean up Redis
         await authRepository.deletePendingUser(hash);

@@ -1,6 +1,6 @@
 import { Eye, Lock, Mail, Phone, User } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { authService } from '@/services/auth.service.js'
 import { AuthLogo, AuthShell, Field } from './LoginPage.jsx'
 import { GoogleLogin } from '@react-oauth/google'
@@ -13,13 +13,14 @@ export function RegisterPage() {
     const { isEnglish, language } = useLanguage()
     const toast = useToast()
     const navigate = useNavigate()
-    const [form, setForm] = useState({
+    const [searchParams] = useSearchParams()
+    const [form, setForm] = useState(() => ({
         full_name: '',
-        email: '',
+        email: searchParams.get('email') || '',
         phone: '',
         password: '',
         confirmPassword: '',
-    })
+    }))
     const [error, setError] = useState('')
     const [success, setSuccess] = useState(false)
     const [loading, setLoading] = useState(false)

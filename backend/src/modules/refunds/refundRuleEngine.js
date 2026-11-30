@@ -66,7 +66,7 @@ class RefundRuleEngine {
     }
 
     // 2. Ownership verification (BR-17)
-    if (order.user_id && order.user_id !== customerId && ticket?.customer_id !== customerId) {
+    if (!order.user_id || (order.user_id !== customerId && ticket?.customer_id !== customerId)) {
       return {
         eligible: false,
         reason: 'Vé hoặc đơn hàng không thuộc quyền sở hữu của bạn.',

@@ -120,7 +120,7 @@ class RefundsRepository {
       JOIN event_sessions es ON es.id = tt.event_session_id
       JOIN events e ON e.id = es.event_id
       JOIN organizers org ON org.id = e.organizer_id
-      WHERE (o.user_id = $1 OR t.id = $3)
+      WHERE o.user_id = $1
         AND ($2::uuid IS NULL OR o.id = $2)
         AND ($3::uuid IS NULL OR t.id = $3)
       ${lockClause}

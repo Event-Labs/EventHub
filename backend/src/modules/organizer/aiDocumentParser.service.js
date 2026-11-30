@@ -674,11 +674,13 @@ ${categoriesPrompt || 'Chưa có danh mục cụ thể, hãy để trống categ
         ? `${truncatedText}\n\nLưu ý thêm từ Ban tổ chức: ${userNote}`
         : truncatedText;
     };
-    const callOllamaModel = async (modelName) => {
+    const callOllamaModel = async (modelName, overrideOpts = {}) => {
       const effectivePrompt = buildModelPrompt(modelName);
       const isLocalQ4 = /(?:-q4|q4_k_m)/i.test(String(modelName || ''));
-      const effectiveCtx = isFinetunedExtractor(modelName) ? (isLocalQ4 ? 4096 : 6144) : 4096;
-      logger.info(`[AiDocumentParser] Đang gọi Ollama model: ${modelName} (Timeout: ${TIMEOUT_MS}ms, maxTokens: ${maxTokens}, num_ctx: ${effectiveCtx}, finetunedPrompt=${isFinetunedExtractor(modelName)})`);
+      const defaultCtx = isFinetunedExtractor(modelName) ? (isLocalQ4 ? 4096 : 6144) : 4096;
+      const effectiveCtx = overrideOpts.num_ctx ?? defaultCtx;
+      const effectiveBatch = overrideOpts.num_batch ?? (isLocalQ4 ? 512 : undefined);
+      logger.info(`[AiDocumentParser] Đang gọi Ollama model: ${modelName} (Timeout: ${TIMEOUT_MS}ms, maxTokens: ${maxTokens}, num_ctx: ${effectiveCtx}${effectiveBatch ? `, num_batch: ${effectiveBatch}` : ''}, finetunedPrompt=${isFinetunedExtractor(modelName)})`);
       const raw = await Promise.race([
         ollamaClient.generate(effectivePrompt, {
           model: modelName,
@@ -687,6 +689,8 @@ ${categoriesPrompt || 'Chưa có danh mục cụ thể, hãy để trống categ
           temperature: isFinetunedExtractor(modelName) ? 0.0 : 0.1,
           max_tokens: maxTokens,
           num_ctx: effectiveCtx,
+          ...(effectiveBatch ? { num_batch: effectiveBatch } : {}),
+          ...(overrideOpts.num_gpu !== undefined ? { num_gpu: overrideOpts.num_gpu } : {}),
         }),
         new Promise((_, reject) =>
           setTimeout(() => reject(new Error(`Ollama extraction timeout sau ${TIMEOUT_MS / 1000}s`)), TIMEOUT_MS)
@@ -701,9 +705,27 @@ ${categoriesPrompt || 'Chưa có danh mục cụ thể, hãy để trống categ
       return parsed;
     };
 
+    const callWithOomRetry = async (modelName) => {
+      try {
+        return await callOllamaModel(modelName);
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        if (/failed to allocate buffer|out of memory|cudaMalloc failed/i.test(String(err?.message || ''))) {
+          const isCudaOom = /cudaMalloc|CUDA0/i.test(String(err?.message || ''));
+          logger.warn(`[AiDocumentParser] ${modelName} thiếu RAM/VRAM (${err.message}). Thử lại với cấu hình tiết kiệm bộ nhớ...`);
+          return await callOllamaModel(modelName, {
+            num_ctx: 2048,
+            num_batch: 128,
+            ...(isCudaOom ? { num_gpu: 23 } : {}),
+          });
+        }
+        throw err;
+      }
+    };
+
     // 2. Gọi mô hình PRIMARY_MODEL
     try {
-      parsedData = await callOllamaModel(PRIMARY_MODEL);
+      parsedData = await callWithOomRetry(PRIMARY_MODEL);
       if (parsedData && parsedData.title) {
         logger.info(`[AiDocumentParser] Trích xuất thành công bằng ${PRIMARY_MODEL}`);
       } else {
@@ -718,7 +740,7 @@ ${categoriesPrompt || 'Chưa có danh mục cụ thể, hãy để trống categ
       if (FALLBACK_MODEL && FALLBACK_MODEL !== PRIMARY_MODEL) {
         try {
           logger.info(`[AiDocumentParser] Thử chuyển sang mô hình dự phòng: ${FALLBACK_MODEL}`);
-          parsedData = await callOllamaModel(FALLBACK_MODEL);
+          parsedData = await callWithOomRetry(FALLBACK_MODEL);
           if (parsedData && parsedData.title) {
             usedModel = FALLBACK_MODEL;
             warnings.push(`Đang sử dụng mô hình dự phòng (${FALLBACK_MODEL}).`);
