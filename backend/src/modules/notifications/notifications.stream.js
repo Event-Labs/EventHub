@@ -12,21 +12,39 @@ function addClient(userId, res) {
   });
 }
 
+function writeEvent(res, chunk) {
+  try {
+    if (res.writableEnded || res.destroyed) return false;
+    res.write(chunk);
+    res.flush?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function sendToUser(userId, eventName, payload) {
-  const current = clients.get(String(userId));
+  const key = String(userId);
+  const current = clients.get(key);
   if (!current) return;
 
   const message = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const res of current) {
-    res.write(message);
+    if (!writeEvent(res, message)) {
+      current.delete(res);
+    }
   }
+  if (current.size === 0) clients.delete(key);
 }
 
 function heartbeat() {
-  for (const current of clients.values()) {
+  for (const [key, current] of clients.entries()) {
     for (const res of current) {
-      res.write('event: ping\ndata: {}\n\n');
+      if (!writeEvent(res, 'event: ping\ndata: {}\n\n')) {
+        current.delete(res);
+      }
     }
+    if (current.size === 0) clients.delete(key);
   }
 }
 

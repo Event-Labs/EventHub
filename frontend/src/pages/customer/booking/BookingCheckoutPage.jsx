@@ -1,10 +1,10 @@
 import { isAuthenticated as hasAuthSession } from '@/lib/auth.js'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { SectionHeader } from '@/components/SectionHeader.jsx'
 import { checkoutOrder } from '@/services/orders.js'
-import { getProfile } from '@/services/user.service.js'
+import { getProfile, syncSavedPhoneAfterPurchase } from '@/services/user.service.js'
 import { getApiMessage } from '@/lib/messages.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
@@ -18,6 +18,7 @@ function formatPrice(value, isEnglish = false) {
 
 export function BookingCheckoutPage() {
   const { isEnglish } = useLanguage()
+  const queryClient = useQueryClient()
   const toast = useToast()
   const navigate = useNavigate()
   const location = useLocation()
@@ -61,6 +62,7 @@ export function BookingCheckoutPage() {
     mutationFn: checkoutOrder,
     onSuccess: (data) => {
       if (data.is_completed || data.order?.status === 'CONFIRMED' || !data.requires_payment) {
+        syncSavedPhoneAfterPurchase(queryClient, buyerPhone)
         toast.success(isEnglish ? 'Booking successful! Your tickets are ready.' : 'Đặt vé thành công! Vé của bạn đã sẵn sàng.');
         navigate('/my-tickets', { replace: true });
         return;

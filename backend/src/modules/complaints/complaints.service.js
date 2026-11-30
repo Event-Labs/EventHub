@@ -248,13 +248,20 @@ class ComplaintsService {
               </p>
             </div>
           `;
-          await sendEmail({
-            email: targetEmail,
-            subject: emailSubject,
-            message: `Phản hồi khiếu nại #${existing.id.slice(0, 8)}: ${statusLabel}\n\nNội dung phản hồi: ${adminNote || 'Đã xử lý'}`,
-            html: emailHtml,
+          setImmediate(() => {
+            sendEmail({
+              email: targetEmail,
+              subject: emailSubject,
+              message: `Phản hồi khiếu nại #${existing.id.slice(0, 8)}: ${statusLabel}\n\nNội dung phản hồi: ${adminNote || 'Đã xử lý'}`,
+              html: emailHtml,
+            })
+              .then(() => {
+                logger.info(`[ComplaintsService] Sent resolution email to ${targetEmail} for complaint #${existing.id}`);
+              })
+              .catch((mailErr) => {
+                logger.warn(`[ComplaintsService] Failed to send complaint resolution email: ${mailErr.message}`);
+              });
           });
-          logger.info(`[ComplaintsService] Sent resolution email to ${targetEmail} for complaint #${existing.id}`);
         } catch (mailErr) {
           logger.warn(`[ComplaintsService] Failed to send complaint resolution email: ${mailErr.message}`);
         }

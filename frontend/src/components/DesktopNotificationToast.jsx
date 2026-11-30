@@ -121,9 +121,9 @@ function resolveNotificationPageUrl(notification) {
 
 function DesktopToastItem({ notification, onDismiss, onNavigate, isEnglish }) {
   const [hovered, setHovered] = useState(false)
-  const [progress, setProgress] = useState(100)
   const DURATION = 8500 // 8.5 seconds
-  const startTimeRef = useRef(Date.now())
+  const progressBarRef = useRef(null)
+  const startTimeRef = useRef(0)
   const remainingTimeRef = useRef(DURATION)
 
   const roleInfo = getRoleBadge(notification.target_role)
@@ -131,32 +131,44 @@ function DesktopToastItem({ notification, onDismiss, onNavigate, isEnglish }) {
   const previewText = display.preview || stripNotificationHtml(display.content || '')
 
   useEffect(() => {
-    let animId
-    const step = () => {
-      if (!hovered) {
-        const elapsed = Date.now() - startTimeRef.current
-        const remaining = Math.max(0, remainingTimeRef.current - elapsed)
-        const pct = (remaining / DURATION) * 100
-        setProgress(pct)
+    remainingTimeRef.current = DURATION
+    if (progressBarRef.current) {
+      progressBarRef.current.style.transform = 'scaleX(1)'
+    }
+  }, [notification.id])
 
-        if (remaining <= 0) {
-          onDismiss(notification.id)
-          return
-        }
+  useEffect(() => {
+    if (hovered) return undefined
+
+    let animId = 0
+    startTimeRef.current = performance.now()
+
+    const step = (now) => {
+      const elapsed = Math.max(0, now - startTimeRef.current)
+      const remaining = Math.max(0, remainingTimeRef.current - elapsed)
+      const ratio = remaining / DURATION
+
+      if (progressBarRef.current) {
+        progressBarRef.current.style.transform = `scaleX(${ratio})`
       }
-      animId = requestAnimationFrame(step)
+
+      if (remaining <= 0) {
+        onDismiss(notification.id)
+        return
+      }
+
+      animId = window.requestAnimationFrame(step)
     }
 
-    if (!hovered) {
-      startTimeRef.current = Date.now()
-      animId = requestAnimationFrame(step)
-    }
+    animId = window.requestAnimationFrame(step)
 
-    return () => cancelAnimationFrame(animId)
+    return () => {
+      if (animId) window.cancelAnimationFrame(animId)
+    }
   }, [hovered, notification.id, onDismiss])
 
   const handleMouseEnter = () => {
-    const elapsed = Date.now() - startTimeRef.current
+    const elapsed = Math.max(0, performance.now() - startTimeRef.current)
     remainingTimeRef.current = Math.max(0, remainingTimeRef.current - elapsed)
     setHovered(true)
   }
@@ -226,8 +238,9 @@ function DesktopToastItem({ notification, onDismiss, onNavigate, isEnglish }) {
       {/* Countdown Progress Bar */}
       <div className="h-1 w-full bg-white/[0.06] overflow-hidden">
         <div
-          className="h-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] transition-all ease-linear"
-          style={{ width: `${progress}%` }}
+          ref={progressBarRef}
+          className="h-full w-full origin-left bg-gradient-to-r from-[#C99A47] to-[#E6C17A] will-change-transform"
+          style={{ transform: 'scaleX(1)' }}
         />
       </div>
     </div>
