@@ -62,12 +62,17 @@ class NotificationsController {
       }
 
       const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
+      req.setTimeout?.(0);
+      res.setTimeout?.(0);
       res.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
       });
-      res.write('event: connected\ndata: {}\n\n');
+      res.flushHeaders?.();
+      res.write('retry: 2000\nevent: connected\ndata: {}\n\n');
+      res.flush?.();
       notificationStream.addClient(decoded.sub, res);
     } catch (error) {
       next(error);

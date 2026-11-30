@@ -245,10 +245,8 @@ class OrdersService {
             return confirmed;
           }
 
-          // Fire and forget email confirmation
-          paymentsService.sendTicketConfirmation(confirmed.order.id).catch((err) => {
-            logger.error(`[ZERO_CHECKOUT_EMAIL_ERROR] orderId=${confirmed.order.id}`, err);
-          });
+          // Dispatch in-app notifications immediately and queue confirmation email in background
+          await paymentsService.notifyAndQueueTicketConfirmation(confirmed.order.id);
 
           return {
             order: {

@@ -96,6 +96,15 @@ function sanitizePublicRefundPolicy(refundPolicy) {
   return publicPolicy;
 }
 
+function resolveStandingAreaColor(ticketType) {
+  if (ticketType.color) return ticketType.color;
+  const areas = Array.isArray(ticketType.standing_areas) ? ticketType.standing_areas : null;
+  if (!areas || !ticketType.name) return null;
+  const targetName = String(ticketType.name).trim().toLowerCase();
+  const matched = areas.find((area) => String(area?.name || '').trim().toLowerCase() === targetName);
+  return matched?.color || null;
+}
+
 function mapDetail(row) {
   return {
     ...mapCard(row),
@@ -114,8 +123,9 @@ function mapDetail(row) {
           .map((venue) => [venue.id, venue]),
       ).values(),
     ),
-    ticket_types: (row.ticket_types || []).map((ticketType) => ({
+    ticket_types: (row.ticket_types || []).map(({ standing_areas, ...ticketType }) => ({
       ...ticketType,
+      color: resolveStandingAreaColor({ ...ticketType, standing_areas }),
       price: toNumber(ticketType.price),
       quantity: Number(ticketType.quantity || 0),
       sold_quantity: Number(ticketType.sold_quantity || 0),

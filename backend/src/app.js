@@ -9,6 +9,7 @@ const express = require('express');
 const path = require('path');
 const cookieParser = require('cookie-parser');
 const securityMiddlewares = require('./middlewares/security.middleware');
+const gzipMiddleware = require('./middlewares/compression.middleware');
 const errorMiddleware = require('./middlewares/error.middleware');
 const authRoutes = require('./modules/auth/auth.routes');
 const adminEventCategoryRoutes = require('./modules/admin/eventCategories.routes');
@@ -56,6 +57,9 @@ app.set('trust proxy', 1);
 
 // Security Middlewares
 securityMiddlewares(app);
+
+// Compress large JSON payloads (skips SSE streams automatically)
+app.use(gzipMiddleware);
 
 // JSON and URL parsing
 app.use(express.json({ limit: '10mb' }));

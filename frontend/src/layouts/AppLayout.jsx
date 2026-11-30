@@ -4,10 +4,10 @@ import { Outlet, NavLink, Link, Navigate, useLocation, useNavigate } from 'react
 import { Bell, CheckCheck, Compass, Heart, Home, Ticket, User } from 'lucide-react'
 import {
   fetchNotifications,
-  getNotificationStreamUrl,
   markAllNotificationsRead,
   markNotificationRead,
 } from '@/services/notifications.js'
+import { useNotificationStream } from '@/hooks/useNotificationStream.js'
 import { fetchAssignedStaffEvents } from '@/services/operations.js'
 import { clearAuthSession, getAuthToken, getStoredUser, getStoredUserKey, getUserRoles, isAdminUser, isAuthenticated, updateStoredUser } from '@/lib/auth.js'
 import { formatNotificationDisplay, stripNotificationHtml } from '@/lib/notifications.js'
@@ -285,44 +285,10 @@ export function AppLayout() {
     }
   }, [activeNavPath])
 
-  useEffect(() => {
-    if (!loggedIn) return undefined
-
-    const token = getAuthToken()
-    if (!token) return undefined
-
-    const source = new EventSource(getNotificationStreamUrl(token))
-    const handleNotification = (event) => {
-      queryClient.invalidateQueries({ queryKey: ['notifications'] })
-      queryClient.invalidateQueries({ queryKey: ['notifications-unread-count'] })
-
-      try {
-        const data = JSON.parse(event.data)
-        if (data?.title) {
-          window.dispatchEvent(
-            new CustomEvent('eventhub:desktop-notification', {
-              detail: data,
-            }),
-          )
-        }
-      } catch {
-        // ignore JSON parse error
-      }
-    }
-
-    const refreshNotifications = () => {
-      queryClient.invalidateQueries({ queryKey: ['notifications'] })
-      queryClient.invalidateQueries({ queryKey: ['notifications-unread-count'] })
-    }
-
-    source.addEventListener('notification', handleNotification)
-    source.addEventListener('unread_count', refreshNotifications)
-    source.onerror = () => {
-      source.close()
-    }
-
-    return () => source.close()
-  }, [loggedIn, queryClient])
+  useNotificationStream({
+    enabled: loggedIn,
+    token: loggedIn ? getAuthToken() : null,
+  })
 
   const notifications = notificationsQuery.data?.items || []
   const navNotifications = dedupeNavNotifications(notifications).slice(0, 5)
