@@ -61,16 +61,19 @@ class OrganizerSubscriptionsService {
 
     const platformChannel = subPaymentRepository.getPlatformChannel();
 
-    // ── Free plan or PayOS not configured → activate immediately ──────────
-    if (!platformChannel || Number(plan.price) === 0) {
-      const reason = !platformChannel ? 'no platform channel' : 'free plan';
-      require('../../core/logger').info(`[Subscriptions] Direct activation (${reason}) for plan ${plan.name}`);
+    // ── Free plan → activate immediately; paid plans require PayOS ──────────
+    if (Number(plan.price) === 0) {
+      require('../../core/logger').info(`[Subscriptions] Direct activation (free plan) for plan ${plan.name}`);
       const newSub = await organizerSubscriptionsRepository.replaceActiveSubscription(
         userId,
         subscriptionId,
         plan.duration_days || 30,
       );
       return { requires_payment: false, subscription: newSub };
+    }
+
+    if (!platformChannel) {
+      throw new AppError('Cổng thanh toán gói dịch vụ hiện chưa sẵn sàng.', 503, ErrorCodes.INTERNAL_SERVER_ERROR);
     }
 
     // ── Paid plan with PayOS ───────────────────────────────────────────────
@@ -202,6 +205,10 @@ class OrganizerSubscriptionsService {
     const statusCode = data.code || payload.code;
     if (statusCode && statusCode !== '00') return { ok: true, ignored: true };
 
+    if (Number(data.amount || 0) < Number(record.amount || 0)) {
+      throw new AppError('Số tiền thanh toán PayOS không khớp với giá trị gói.', 400, ErrorCodes.INVALID_INPUT);
+    }
+
     if (record.status !== 'PENDING') return { ok: true, already_processed: true };
 
     // Find userId from organizer_id
@@ -222,17 +229,29 @@ class OrganizerSubscriptionsService {
       return { status: 'PAID', payment: record, current_plan: current };
     }
 
-    const plan = await subscriptionsRepository.findById(record.subscription_id);
-    const newSub = await organizerSubscriptionsRepository.replaceActiveSubscription(
-      userId,
-      record.subscription_id,
-      plan?.duration_days || 30,
-    );
+    const claimed = await subPaymentRepository.claimPendingForActivation(record.id);
+    if (!claimed) {
+      const latest = await subPaymentRepository.findById(record.id);
+      const current = await this.getCurrentPlan(userId);
+      return { status: latest?.status || 'PAID', payment: latest || record, current_plan: current };
+    }
 
-    const updated = await subPaymentRepository.markPaid(record.id, newSub.id);
-    const current  = await this.getCurrentPlan(userId);
+    try {
+      const plan = await subscriptionsRepository.findById(record.subscription_id);
+      const newSub = await organizerSubscriptionsRepository.replaceActiveSubscription(
+        userId,
+        record.subscription_id,
+        plan?.duration_days || 30,
+      );
 
-    return { status: 'PAID', payment: updated, current_plan: current };
+      const updated = await subPaymentRepository.markPaid(record.id, newSub.id);
+      const current = await this.getCurrentPlan(userId);
+
+      return { status: 'PAID', payment: updated, current_plan: current };
+    } catch (err) {
+      await subPaymentRepository.revertClaimToPending(record.id).catch(() => {});
+      throw err;
+    }
   }
 }
 

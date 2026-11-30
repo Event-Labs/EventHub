@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const ApiResponse = require('../../core/response/ApiResponse');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
+const authRepository = require('../auth/auth.repository');
 const notificationsService = require('./notifications.service');
 const notificationStream = require('./notifications.stream');
 const {

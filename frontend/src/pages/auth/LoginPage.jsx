@@ -167,6 +167,12 @@ export function LoginPage() {
     setLoading(true)
     try {
       const res = await authService.googleLogin(credentialResponse.credential, rememberLogin)
+      if (res.data?.requiresTwoFactor) {
+        setOtpStep(res.data)
+        setOtp('')
+        toast.success(`Mã OTP đã được gửi đến ${res.data.email || 'email tài khoản'}.`)
+        return
+      }
       const { accessToken, user } = res.data
       setAuthSession({ accessToken, user, remember: rememberLogin, email: user?.email })
       toast.success('Đăng nhập Google thành công.')

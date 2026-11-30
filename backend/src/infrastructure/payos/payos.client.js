@@ -21,7 +21,10 @@ function createSignature(data, checksumKey) {
 
 function verifyWebhookData(data, signature, checksumKey) {
   if (!data || !signature || !checksumKey) return false;
-  return createSignature(data, checksumKey) === signature;
+  const expected = createSignature(data, checksumKey);
+  const a = Buffer.from(String(expected));
+  const b = Buffer.from(String(signature));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 async function createPaymentLink({ channel, order, items, returnUrl, cancelUrl }) {

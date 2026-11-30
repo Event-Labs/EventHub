@@ -46,9 +46,9 @@ export function QRCodeImage({
         }
       })
       .catch((err) => {
-        console.error('Failed to generate local QR code, falling back to external API:', err)
+        console.error('Failed to generate local QR code:', err)
         if (isMounted) {
-          setDataUrl(`https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=2&data=${encodeURIComponent(text)}`)
+          setDataUrl('')
           setIsGenerating(false)
         }
       })

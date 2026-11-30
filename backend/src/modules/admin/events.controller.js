@@ -2,7 +2,7 @@ const ApiResponse = require('../../core/response/ApiResponse');
 const eventsAdminService = require('./events.service');
 const eventBusinessRulesService = require('../events/eventBusinessRules.service');
 const { fetchDocumentContent } = require('../../common/utils/htmlImageParser.util');
-const { isSafeExternalHttpUrl } = require('../../core/security/htmlSanitizer');
+const { isSafeExternalHttpUrl, safeFetchExternal } = require('../../core/security/htmlSanitizer');
 const {
   eventIdSchema,
   reviewEventSchema,
@@ -292,21 +292,16 @@ class EventsAdminController {
         return res.status(400).send('Invalid document URL');
       }
 
-      const remoteResp = await fetch(url, {
-        headers: { 'User-Agent': 'EventHub-DocumentPreview/1.0' },
-        redirect: 'follow',
-      });
+      const { response: remoteResp, buffer } = await safeFetchExternal(
+        url,
+        { headers: { 'User-Agent': 'EventHub-DocumentPreview/1.0' } },
+        { maxBytes: 25 * 1024 * 1024, maxRedirects: 3 },
+      );
 
-      if (remoteResp.url && !isSafeExternalHttpUrl(remoteResp.url)) {
-        return res.status(400).send('Invalid document URL');
-      }
-
-      if (!remoteResp.ok) {
+      if (!remoteResp.ok || !buffer) {
         return res.status(remoteResp.status).send('Cannot fetch document from storage');
       }
 
-      const arrayBuffer = await remoteResp.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
       const magic = buffer.subarray(0, 5).toString('latin1');
       const lowerUrl = url.toLowerCase();
 
@@ -348,7 +343,7 @@ class EventsAdminController {
   extractDocumentText = async (req, res, next) => {
     try {
       const { url } = req.query;
-      if (!url || typeof url !== 'string' || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      if (!isSafeExternalHttpUrl(url)) {
         return res.status(400).json(ApiResponse.error('Invalid document URL', 400));
       }
 

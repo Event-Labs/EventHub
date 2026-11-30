@@ -395,7 +395,7 @@ export function OrganizerEventDetailPage() {
                 })
                 toast.success('Đã gửi yêu cầu hủy sự kiện tới Quản trị viên để xét duyệt.')
             } else {
-                await cancelOrganizerEvent(cancelTarget.id, payload.reason)
+                await cancelOrganizerEvent(cancelTarget.id, { reason: payload.reason })
                 toast.success(`Đã hủy sự kiện "${cancelTarget.title}".`)
             }
             setCancelTarget(null)
