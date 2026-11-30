@@ -17,21 +17,36 @@ const securityMiddlewares = (app) => {
 
     app.use(cors({
         origin: function (origin, callback) {
-            // Cho phép requests không có origin (curl, mobile app, postman)
+            // Cho phép requests không có origin (curl, mobile app, server-to-server)
             if (!origin) return callback(null, true);
 
-            // Cho phép tất cả preview/production của vercel (*.vercel.app), localhost, domain eventhub.id.vn và CLIENT_URL
+            const normalizedOrigin = String(origin).trim().replace(/\/$/, '');
+            const clientUrl = String(process.env.CLIENT_URL || '').trim().replace(/\/$/, '');
+            const appUrl = String(process.env.APP_URL || '').trim().replace(/\/$/, '');
+            const extraOrigins = String(process.env.CORS_ALLOWED_ORIGINS || '')
+                .split(',')
+                .map((o) => o.trim().replace(/\/$/, ''))
+                .filter(Boolean);
+
+            const isOfficialDomain =
+                normalizedOrigin === 'https://eventhub.id.vn' ||
+                /^https:\/\/([a-zA-Z0-9-]+\.)+eventhub\.id\.vn$/.test(normalizedOrigin);
+
+            const isLocalhost =
+                process.env.NODE_ENV !== 'production' &&
+                /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalizedOrigin);
+
             if (
-                origin.includes('localhost') ||
-                origin.includes('127.0.0.1') ||
-                origin.endsWith('.vercel.app') ||
-                origin.endsWith('.eventhub.id.vn') ||
-                origin === process.env.CLIENT_URL
+                normalizedOrigin === clientUrl ||
+                normalizedOrigin === appUrl ||
+                extraOrigins.includes(normalizedOrigin) ||
+                isOfficialDomain ||
+                isLocalhost
             ) {
                 return callback(null, true);
             }
 
-            return callback(null, true);
+            return callback(null, false);
         },
         credentials: true,
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],

@@ -503,17 +503,17 @@ class OperationsRepository {
   }
 
   async findStaffUsers(search = '') {
-    const params = [];
-    let searchClause = '';
-
-    if (search) {
-      params.push(`%${search}%`);
-      searchClause = `AND (u.full_name ILIKE $${params.length} OR u.email ILIKE $${params.length})`;
+    const trimmed = String(search || '').trim();
+    if (trimmed.length < 3) {
+      return [];
     }
+
+    const params = [`%${trimmed}%`];
+    const searchClause = `AND (u.full_name ILIKE $1 OR u.email ILIKE $1)`;
 
     const { rows } = await db.query(
       `
-      SELECT DISTINCT u.id, u.full_name, u.email, u.phone, u.avatar_url, u.status
+      SELECT DISTINCT u.id, u.full_name, u.email, u.avatar_url, u.status
       FROM users u
       JOIN user_roles ur ON ur.user_id = u.id
       JOIN roles r      ON r.id = ur.role_id
@@ -522,7 +522,7 @@ class OperationsRepository {
         AND u.status = 'ACTIVE'
         ${searchClause}
       ORDER BY u.full_name ASC
-      LIMIT 100
+      LIMIT 10
       `,
       params,
     );

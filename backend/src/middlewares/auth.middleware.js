@@ -6,12 +6,16 @@ const authRepository = require('../modules/auth/auth.repository');
 const protect = async (req, res, next) => {
     let token;
 
+    const isStreamRoute =
+        req.path?.endsWith('/stream') ||
+        req.originalUrl?.includes('/stream');
+
     if (
         req.headers.authorization &&
         req.headers.authorization.toLowerCase().startsWith('bearer')
     ) {
         token = req.headers.authorization.split(' ')[1];
-    } else if (req.query && typeof req.query.token === 'string') {
+    } else if (isStreamRoute && req.query && typeof req.query.token === 'string') {
         token = req.query.token;
     }
 
@@ -45,6 +49,19 @@ const protect = async (req, res, next) => {
                 lockedUntil: user?.locked_until ? new Date(user.locked_until).toISOString() : null,
                 isPermanentLock: isPermanent
             }));
+        }
+
+        const normalizedStatus = String(user.status || 'ACTIVE').toUpperCase();
+        if (['INACTIVE', 'BLOCKED', 'SUSPENDED', 'DISABLED'].includes(normalizedStatus)) {
+            return next(new AppError('Account is inactive or suspended', 403, ErrorCodes.AUTH_FORBIDDEN));
+        }
+
+        // Invalidate access tokens issued before the most recent password change/reset
+        if (user.password_changed_at && decoded.iat) {
+            const changedAtSec = Math.floor(new Date(user.password_changed_at).getTime() / 1000);
+            if (!Number.isNaN(changedAtSec) && decoded.iat + 2 < changedAtSec) {
+                return next(new AppError('Token expired', 401, ErrorCodes.AUTH_EXPIRED_TOKEN));
+            }
         }
         
         req.user = decoded; // { sub: userId, roles, jti }
