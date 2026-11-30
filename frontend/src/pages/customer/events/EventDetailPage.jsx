@@ -119,6 +119,29 @@ function isPastTime(value, now) {
   return value ? new Date(value).getTime() <= now : false
 }
 
+function findCachedEventPreview(queryClient, identifier, locationPreview) {
+  if (locationPreview && (String(locationPreview.id) === String(identifier) || String(locationPreview.slug) === String(identifier))) {
+    return locationPreview
+  }
+
+  const candidateQueries = [
+    ...queryClient.getQueriesData({ queryKey: ['events'] }),
+    ...queryClient.getQueriesData({ queryKey: ['home-featured-events'] }),
+    ...queryClient.getQueriesData({ queryKey: ['favorite-events'] }),
+  ]
+
+  for (const [, data] of candidateQueries) {
+    const items = Array.isArray(data) ? data : data?.items
+    if (!Array.isArray(items)) continue
+    const match = items.find(
+      (item) => item && (String(item.id) === String(identifier) || String(item.slug) === String(identifier)),
+    )
+    if (match) return match
+  }
+
+  return undefined
+}
+
 function latestSessionEndTime(sessions = []) {
   return sessions.reduce((latest, session) => {
     const end = session?.end_time ? new Date(session.end_time).getTime() : null
@@ -167,12 +190,13 @@ export function EventDetailPage() {
   const eventQuery = useQuery({
     queryKey: ['event-detail', eventId],
     queryFn: () => fetchEventDetail(eventId),
+    placeholderData: () => findCachedEventPreview(queryClient, eventId, location.state?.eventPreview),
     staleTime: 30 * 1000,
     refetchInterval: 30_000,
   })
 
   useEffect(() => {
-    const timer = window.setInterval(() => setCurrentTime(Date.now()), 1_000)
+    const timer = window.setInterval(() => setCurrentTime(Date.now()), 15_000)
     return () => window.clearInterval(timer)
   }, [])
 
@@ -275,40 +299,54 @@ export function EventDetailPage() {
   const [activeServerHold, setActiveServerHold] = useState(null)
   const [holdCountdown, setHoldCountdown] = useState(0)
 
+  const activeHoldContextRef = useRef({ event: null, isPaused: false, selectedSessionId: null, selectedSessionTickets: [] })
+  useEffect(() => {
+    activeHoldContextRef.current = { event, isPaused, selectedSessionId, selectedSessionTickets }
+  }, [event, isPaused, selectedSessionId, selectedSessionTickets])
+
   useEffect(() => {
     let isMounted = true
     const checkServerHold = async () => {
       const token = getAuthToken()
-      if (!token || !event?.id) return
+      const currentEvent = activeHoldContextRef.current.event
+      if (!token || !currentEvent?.id) return
       try {
-        const res = await fetchActiveHold(event.id)
-        if (isMounted && res?.hasActiveHold && res.hold) {
+        const res = await fetchActiveHold(currentEvent.id)
+        if (!isMounted) return
+        if (res?.hasActiveHold && res.hold) {
+          const {
+            event: latestEvent,
+            isPaused: latestPaused,
+            selectedSessionId: currentSelectedSessionId,
+            selectedSessionTickets: latestSessionTickets,
+          } = activeHoldContextRef.current
           setActiveServerHold(res.hold)
           setHoldCountdown(res.hold.remainingSeconds || 0)
-          if (res.hold.eventSessionId && !selectedSessionId) {
+          if (res.hold.eventSessionId && !currentSelectedSessionId) {
             setSelectedSessionId(res.hold.eventSessionId)
           }
+          const latestFirstVenue = latestEvent?.venues?.[0]
           // Sync server hold with local draft so ActiveHoldFloatingBar is guaranteed to display
-          const currentDraft = readBookingDraft(event.id)
-          const matchedSession = event.sessions?.find((s) => String(s.id) === String(res.hold.eventSessionId)) || event.sessions?.[0]
+          const currentDraft = readBookingDraft(latestEvent.id)
+          const matchedSession = latestEvent.sessions?.find((s) => String(s.id) === String(res.hold.eventSessionId)) || latestEvent.sessions?.[0]
           const restoredCart = {
             ...(currentDraft || {}),
-            eventId: event.id,
-            eventTitle: event.title,
-            eventSlug: event.slug,
-            eventStartTime: event.start_time,
-            eventEndTime: event.end_time,
-            salesStatus: event.sales_status,
-            sales_status: event.sales_status,
-            isPaused: isPaused,
-            is_paused: isPaused,
-            venueSummary: event.venue?.summary || venueSummary(firstVenue),
+            eventId: latestEvent.id,
+            eventTitle: latestEvent.title,
+            eventSlug: latestEvent.slug,
+            eventStartTime: latestEvent.start_time,
+            eventEndTime: latestEvent.end_time,
+            salesStatus: latestEvent.sales_status,
+            sales_status: latestEvent.sales_status,
+            isPaused: latestPaused,
+            is_paused: latestPaused,
+            venueSummary: latestEvent.venue?.summary || venueSummary(latestFirstVenue),
             selectedSession: matchedSession,
-            availableTicketTypes: selectedSessionTickets,
-            seatingRules: event.seating_rules || {},
-            additionalTerms: event.additional_terms || '',
-            refundPolicy: event.refund_policy || null,
-            requireAttendeeInfo: Boolean(event.require_attendee_info),
+            availableTicketTypes: latestSessionTickets,
+            seatingRules: latestEvent.seating_rules || {},
+            additionalTerms: latestEvent.additional_terms || '',
+            refundPolicy: latestEvent.refund_policy || null,
+            requireAttendeeInfo: Boolean(latestEvent.require_attendee_info),
             items: res.hold.items || currentDraft?.items || [],
             selectedSeatIds: res.hold.selectedSeatIds || currentDraft?.selectedSeatIds || [],
             holdId: res.hold.id,
@@ -318,7 +356,7 @@ export function EventDetailPage() {
             currentStep: res.hold.orderId ? 4 : (res.hold.selectedSeatIds?.length > 0 || res.hold.items?.length > 0) ? 2 : 1,
           }
           saveBookingDraft(restoredCart)
-        } else if (isMounted) {
+        } else {
           setActiveServerHold(null)
         }
       } catch {
@@ -327,7 +365,7 @@ export function EventDetailPage() {
     }
     checkServerHold()
     return () => { isMounted = false }
-  }, [event?.id, event?.title, event?.slug, isPaused, selectedSessionTickets])
+  }, [event?.id])
 
   useEffect(() => {
     if (!activeServerHold?.expiresAt) return
@@ -448,6 +486,7 @@ export function EventDetailPage() {
 
   const rawOverview = event?.description || event?.short_description || (isEnglish ? 'Detailed information will be updated soon.' : 'Thông tin chi tiết đang được cập nhật.')
   const overview = useMemo(() => formatOverviewHtml(rawOverview, isEnglish), [rawOverview, isEnglish])
+  const sanitizedOverview = useMemo(() => sanitizeHtml(overview), [overview])
 
   useEffect(() => {
     const el = overviewContentRef.current
@@ -464,12 +503,25 @@ export function EventDetailPage() {
       observer.observe(el)
       return () => observer.disconnect()
     }
-  }, [overview])
+  }, [sanitizedOverview])
 
-  if (eventQuery.isLoading) {
+  if (eventQuery.isLoading && !event) {
     return (
-      <div className="pt-24 pb-12">
-        <StatePanel message={isEnglish ? 'Loading event details...' : 'Đang tải chi tiết sự kiện...'} />
+      <div className="overflow-x-hidden animate-pulse">
+        <div className="min-h-[420px] sm:min-h-[520px] bg-slate-900/70 border-b border-white/5 flex items-end">
+          <div className="mx-auto w-full max-w-7xl px-4 pb-12 sm:px-6 lg:px-8 space-y-4">
+            <div className="h-6 w-28 rounded-full bg-white/10" />
+            <div className="h-10 w-3/4 max-w-2xl rounded-xl bg-white/10" />
+            <div className="h-5 w-1/2 max-w-xl rounded-lg bg-white/10" />
+          </div>
+        </div>
+        <div className="mx-auto grid w-full max-w-7xl gap-10 px-4 py-12 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,380px)] lg:px-8">
+          <div className="space-y-8">
+            <div className="h-56 rounded-[24px] border border-white/5 bg-slate-900/50" />
+            <div className="h-64 rounded-[24px] border border-white/5 bg-slate-900/50" />
+          </div>
+          <div className="h-72 rounded-[24px] border border-white/5 bg-slate-900/50" />
+        </div>
       </div>
     )
   }
@@ -646,7 +698,7 @@ export function EventDetailPage() {
                 <div
                   ref={overviewContentRef}
                   className="block max-w-full text-sm sm:text-base leading-relaxed text-slate-300 font-normal ql-editor ql-content description-html p-0 !max-h-none [&_*]:max-w-full [&_table]:block [&_table]:overflow-x-auto [word-break:normal] [overflow-wrap:break-word] hyphens-none"
-                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(overview) }}
+                  dangerouslySetInnerHTML={{ __html: sanitizedOverview }}
                 />
 
                 {/* Lớp phủ mờ mờ ở chân nội dung ngay phía trên mũi tên */}
@@ -815,6 +867,11 @@ export function EventDetailPage() {
                     </div>
                   )
                 })
+              ) : eventQuery.isPlaceholderData ? (
+                <div className="space-y-3 animate-pulse">
+                  <div className="h-20 rounded-[16px] bg-slate-900/50 border border-white/5" />
+                  <div className="h-20 rounded-[16px] bg-slate-900/50 border border-white/5" />
+                </div>
               ) : (
                 <StatePanel message={isEnglish ? 'Showtimes are being updated.' : 'Lịch diễn đang được cập nhật.'} compact />
               )}
@@ -855,6 +912,8 @@ export function EventDetailPage() {
                     </div>
                   )
                 })
+              ) : eventQuery.isPlaceholderData ? (
+                <div className="h-64 rounded-[24px] border border-white/5 bg-slate-900/50 animate-pulse" />
               ) : (
                 <StatePanel message={isEnglish ? 'Venue is being updated.' : 'Địa điểm đang được cập nhật.'} compact />
               )}

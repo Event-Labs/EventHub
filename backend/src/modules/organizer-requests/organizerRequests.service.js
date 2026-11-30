@@ -576,15 +576,30 @@ class OrganizerRequestsService {
         reviewedRequest.request_type === 'ORGANIZATION' &&
         organizationPassword
       ) {
-        await sendEmail({
-          email: reviewedRequest.business_email,
-          subject: 'Tài khoản Organizer EventHub đã được cấp',
-          message:
-            `Yêu cầu Organizer của bạn đã được duyệt.\n` +
-            `Email đăng nhập: ${reviewedRequest.business_email}\n` +
-            `Mật khẩu tạm thời: ${organizationPassword}\n` +
-            `Vui lòng đăng nhập và đổi mật khẩu sớm nhất có thể.`,
-          html: `
+        if (applicantUserId) {
+          await notificationsService.createAndDispatch({
+            userId: applicantUserId,
+            title: 'Hồ sơ Organizer đã được duyệt',
+            content: `Hồ sơ đăng ký của tổ chức "${reviewedRequest.organization_name}" đã được phê duyệt. Thông tin tài khoản đã được gửi đến email ${reviewedRequest.business_email}.`,
+            type: 'SYSTEM',
+            targetRole: 'ORGANIZER',
+            metadata: {
+              action_url: '/organizer',
+            },
+          });
+        }
+
+        // Send account credentials email in background so approval & notification complete immediately.
+        setImmediate(() => {
+          sendEmail({
+            email: reviewedRequest.business_email,
+            subject: 'Tài khoản Organizer EventHub đã được cấp',
+            message:
+              `Yêu cầu Organizer của bạn đã được duyệt.\n` +
+              `Email đăng nhập: ${reviewedRequest.business_email}\n` +
+              `Mật khẩu tạm thời: ${organizationPassword}\n` +
+              `Vui lòng đăng nhập và đổi mật khẩu sớm nhất có thể.`,
+            html: `
             <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b; line-height: 1.6;">
               <h2 style="color: #0284c7;">🎉 Tài khoản Organizer của bạn đã sẵn sàng</h2>
               <p>Xin chào <strong>${reviewedRequest.organization_name}</strong>,</p>
@@ -600,20 +615,8 @@ class OrganizerRequestsService {
               <p style="margin-top: 30px; font-size: 13px; color: #64748b;">Trân trọng,<br />Đội ngũ EventHub</p>
             </div>
           `,
+          }).catch((err) => logger.warn(`[ORGANIZER_ACCOUNT_EMAIL_FAIL] ${err.message}`));
         });
-
-        if (applicantUserId) {
-          await notificationsService.createAndDispatch({
-            userId: applicantUserId,
-            title: 'Hồ sơ Organizer đã được duyệt',
-            content: `Hồ sơ đăng ký của tổ chức "${reviewedRequest.organization_name}" đã được phê duyệt. Thông tin tài khoản đã được gửi đến email ${reviewedRequest.business_email}.`,
-            type: 'SYSTEM',
-            targetRole: 'ORGANIZER',
-            metadata: {
-              action_url: '/organizer',
-            },
-          });
-        }
       } else {
         // Individual organizer approval
         if (applicantUserId) {

@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
   AlertTriangle,
@@ -22,7 +22,7 @@ import { createPortal } from 'react-dom'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { cancelOrder, checkoutOrder, fetchOrderStatus } from '@/services/orders.js'
 import { checkTicketAvailability, fetchEventDetail, fetchSessionSeats, holdSeats, releaseSeatHolds, fetchActiveHold, cancelActiveHold } from '@/services/events.js'
-import { getProfile } from '@/services/user.service.js'
+import { getProfile, syncSavedPhoneAfterPurchase } from '@/services/user.service.js'
 import promotionService from '@/services/promotions.js'
 import { getApiMessage } from '@/lib/messages.js'
 import { QRCodeImage } from '@/components/QRCodeImage.jsx'
@@ -1593,6 +1593,7 @@ export function BookingAttendeesPage() {
 
 export function BookingReviewPage() {
   const { isEnglish, t } = useLanguage()
+  const queryClient = useQueryClient()
   const location = useLocation()
   const navigate = useNavigate()
   const toast = useToast()
@@ -1929,6 +1930,7 @@ export function BookingReviewPage() {
       }, { idempotencyKey })
 
       if (checkoutData.is_completed || checkoutData.order?.status === 'CONFIRMED' || !checkoutData.requires_payment || isZeroPayable) {
+        syncSavedPhoneAfterPurchase(queryClient, nextCart.buyer?.phone)
         toast.success(isEnglish ? 'Booking successful! Your tickets are ready.' : 'Đặt vé thành công! Vé của bạn đã sẵn sàng.')
         clearBookingDraft(nextCart.eventId)
         navigate('/my-tickets', { replace: true })
@@ -2211,6 +2213,7 @@ export function BookingReviewPage() {
 
 export function BookingPaymentPage() {
   const { isEnglish, t } = useLanguage()
+  const queryClient = useQueryClient()
   const toast = useToast()
   const location = useLocation()
   const navigate = useNavigate()
@@ -2265,6 +2268,7 @@ export function BookingPaymentPage() {
     },
     onSuccess: (data) => {
       if (data.is_completed || data.order?.status === 'CONFIRMED' || !data.requires_payment) {
+        syncSavedPhoneAfterPurchase(queryClient, cart?.buyer?.phone)
         toast.success('Đặt vé thành công! Vé của bạn đã sẵn sàng.')
         clearBookingDraft()
         navigate('/my-tickets', { replace: true })
@@ -2336,11 +2340,12 @@ export function BookingPaymentPage() {
     const status = order?.status
     if ((status === 'PAID' || status === 'CONFIRMED') && !paymentSuccessHandledRef.current) {
       paymentSuccessHandledRef.current = true
+      syncSavedPhoneAfterPurchase(queryClient, order?.buyer_phone || cart?.buyer?.phone)
       clearBookingDraft()
       toast.success('Thanh toán thành công. Vé của bạn đã sẵn sàng!')
       navigate('/my-tickets', { replace: true })
     }
-  }, [navigate, order?.status, toast])
+  }, [navigate, queryClient, order?.status, order?.buyer_phone, cart?.buyer?.phone, toast])
 
   // Handle order status expired or order countdown expired
   useEffect(() => {
