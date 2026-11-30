@@ -553,7 +553,9 @@ function switchToFallback(reason = '') {
       logger.warn(`[Redis] Using In-Memory Redis Engine fallback: ${reason}`);
     }
     if (rawClient) {
-      rawClient.disconnect().catch(() => {});
+      try {
+        Promise.resolve(rawClient.disconnect()).catch(() => {});
+      } catch (_) {}
     }
   }
 }

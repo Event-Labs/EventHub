@@ -8,10 +8,14 @@ const protect = async (req, res, next) => {
 
     if (
         req.headers.authorization &&
-        req.headers.authorization.toLowerCase().startsWith('bearer')
+        req.headers.authorization.toLowerCase().startsWith('bearer ')
     ) {
         token = req.headers.authorization.split(' ')[1];
-    } else if (req.query && typeof req.query.token === 'string') {
+    } else if (
+        req.query &&
+        typeof req.query.token === 'string' &&
+        /(?:\/stream|\/download|\/document-preview)(?:\?|$)/i.test(req.originalUrl || req.path || '')
+    ) {
         token = req.query.token;
     }
 
@@ -45,6 +49,14 @@ const protect = async (req, res, next) => {
                 lockedUntil: user?.locked_until ? new Date(user.locked_until).toISOString() : null,
                 isPermanentLock: isPermanent
             }));
+        }
+
+        if (user.password_changed_at && decoded.iat) {
+            const changedMs = new Date(user.password_changed_at).getTime();
+            const issuedMs = (Number(decoded.iat) + 1) * 1000;
+            if (Number.isFinite(changedMs) && issuedMs < changedMs) {
+                return next(new AppError('Session invalidated due to password change', 401, ErrorCodes.AUTH_INVALID_TOKEN));
+            }
         }
         
         req.user = decoded; // { sub: userId, roles, jti }

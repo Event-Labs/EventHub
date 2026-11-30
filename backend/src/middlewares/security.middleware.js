@@ -2,6 +2,57 @@ const helmet = require('helmet');
 const cors = require('cors');
 const hpp = require('hpp');
 
+function parseOriginUrl(origin) {
+    try {
+        return new URL(origin);
+    } catch {
+        return null;
+    }
+}
+
+function getConfiguredOrigins() {
+    const origins = new Set();
+    const candidates = [
+        process.env.CLIENT_URL,
+        ...(process.env.CORS_ALLOWED_ORIGINS ? process.env.CORS_ALLOWED_ORIGINS.split(',') : []),
+    ];
+    for (const raw of candidates) {
+        if (!raw || typeof raw !== 'string') continue;
+        const parsed = parseOriginUrl(raw.trim());
+        if (parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
+            origins.add(parsed.origin);
+        }
+    }
+    return origins;
+}
+
+function isAllowedCorsOrigin(origin) {
+    const parsed = parseOriginUrl(origin);
+    if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+        return false;
+    }
+
+    if (getConfiguredOrigins().has(parsed.origin)) {
+        return true;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+        return true;
+    }
+
+    if (parsed.protocol === 'https:') {
+        if (host === 'eventhub.id.vn' || host.endsWith('.eventhub.id.vn')) {
+            return true;
+        }
+        if (/^(?:eventhub|event-hub)(?:-[a-z0-9-]+)*\.vercel\.app$/i.test(host)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 const securityMiddlewares = (app) => {
     // Tắt CORP của helmet để không chặn resources cross-origin; chặn tuyệt đối clickjacking
     app.use(helmet({
@@ -17,21 +68,14 @@ const securityMiddlewares = (app) => {
 
     app.use(cors({
         origin: function (origin, callback) {
-            // Cho phép requests không có origin (curl, mobile app, postman)
+            // Cho phép requests không có Origin (mobile app, curl, server-to-server)
             if (!origin) return callback(null, true);
 
-            // Cho phép tất cả preview/production của vercel (*.vercel.app), localhost, domain eventhub.id.vn và CLIENT_URL
-            if (
-                origin.includes('localhost') ||
-                origin.includes('127.0.0.1') ||
-                origin.endsWith('.vercel.app') ||
-                origin.endsWith('.eventhub.id.vn') ||
-                origin === process.env.CLIENT_URL
-            ) {
+            if (isAllowedCorsOrigin(origin)) {
                 return callback(null, true);
             }
 
-            return callback(null, true);
+            return callback(null, false);
         },
         credentials: true,
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],

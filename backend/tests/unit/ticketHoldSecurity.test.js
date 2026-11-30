@@ -376,14 +376,14 @@ describe('EventHub Ticket Hold Security & Inventory Protection', () => {
       expect(firstCheck.isCached).toBe(false);
 
       const fakeResponse = { holdId: 'fake-hold-id', success: true };
-      await idempotencyService.saveResponse(testKey, firstCheck.requestHash, fakeResponse, 200);
+      await idempotencyService.saveResponse(testKey, firstCheck.requestHash, fakeResponse, 200, firstCheck.lockToken, testUserId1);
 
       // Second request with same key and payload
       const secondCheck = await idempotencyService.lockOrGetCached(testKey, testUserId1, 'POST', '/events/hold', payload);
       expect(secondCheck.isCached).toBe(true);
       expect(secondCheck.response.data).toEqual(fakeResponse);
 
-      await idempotencyService.clearLock(testKey);
+      await idempotencyService.clearLock(testKey, null, testUserId1);
     });
 
     it('should throw 400 Bad Request if same Idempotency-Key is reused with different payload', async () => {
@@ -392,14 +392,14 @@ describe('EventHub Ticket Hold Security & Inventory Protection', () => {
       const payloadB = { action: 'hold', items: [2] };
 
       const checkA = await idempotencyService.lockOrGetCached(testKey, testUserId1, 'POST', '/events/hold', payloadA);
-      await idempotencyService.saveResponse(testKey, checkA.requestHash, { ok: true });
+      await idempotencyService.saveResponse(testKey, checkA.requestHash, { ok: true }, 200, checkA.lockToken, testUserId1);
 
       // Request with different payload
       await expect(
         idempotencyService.lockOrGetCached(testKey, testUserId1, 'POST', '/events/hold', payloadB),
       ).rejects.toThrow(/Idempotency-Key đã được sử dụng với nội dung yêu cầu khác/i);
 
-      await idempotencyService.clearLock(testKey);
+      await idempotencyService.clearLock(testKey, null, testUserId1);
     });
   });
 

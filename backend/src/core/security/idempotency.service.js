@@ -28,6 +28,10 @@ const SAFE_UNLOCK_LUA = `
 `;
 
 class IdempotencyService {
+  getRedisKey(key, userId = null) {
+    return `idempotency:${userId || 'anonymous'}:${key}`;
+  }
+
   /**
    * Check if idempotency key has been used or is in flight
    * Returns cached response if available, or acquires lock with a unique lockToken.
@@ -35,7 +39,7 @@ class IdempotencyService {
   async lockOrGetCached(key, userId, method, path, body) {
     if (!key) return null;
 
-    const redisKey = `idempotency:${key}`;
+    const redisKey = this.getRedisKey(key, userId);
     const requestHash = computeRequestHash(userId, method, path, body);
     const lockToken = crypto.randomUUID();
 
@@ -112,9 +116,9 @@ class IdempotencyService {
   /**
    * Save completed response for idempotency key
    */
-  async saveResponse(key, requestHash, responseData, statusCode = 200, lockToken = null) {
+  async saveResponse(key, requestHash, responseData, statusCode = 200, lockToken = null, userId = null) {
     if (!key) return;
-    const redisKey = `idempotency:${key}`;
+    const redisKey = this.getRedisKey(key, userId);
     try {
       const completedData = JSON.stringify({
         status: 'COMPLETED',
@@ -136,9 +140,9 @@ class IdempotencyService {
    * Clear in-progress lock safely, verifying lock ownership token.
    * Prevents a slow request from deleting a newly acquired lock of a subsequent request.
    */
-  async clearLock(key, lockToken = null) {
+  async clearLock(key, lockToken = null, userId = null) {
     if (!key) return;
-    const redisKey = `idempotency:${key}`;
+    const redisKey = this.getRedisKey(key, userId);
     try {
       if (lockToken) {
         try {
