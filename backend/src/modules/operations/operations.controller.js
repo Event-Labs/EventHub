@@ -37,7 +37,8 @@ class OperationsController {
   inviteStaff = async (req, res, next) => {
     try {
       const payload = inviteStaffSchema.parse(req.body);
-      const data = await operationsService.inviteStaff(req.user.sub, payload);
+      const clientOrigin = req.headers.origin || req.headers.referer || null;
+      const data = await operationsService.inviteStaff(req.user.sub, payload, { clientOrigin });
       res.status(201).json(ApiResponse.success(data, 'Staff invitation sent successfully'));
     } catch (error) {
       next(error);
