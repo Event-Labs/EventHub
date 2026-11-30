@@ -10,6 +10,32 @@ const organizerRequestsRepository = require('./organizerRequests.repository');
 const notificationsService = require('../notifications/notifications.service');
 
 const BUSINESS_EMAIL_VERIFY_PREFIX = 'organizer_business_email_verify:';
+const ORGANIZER_PROFILE_ACCESS_KEY = 'organizer_profile_sensitive_access';
+const SENSITIVE_REQUEST_FIELDS = [
+  'tax_code',
+  'legal_document_url',
+  'business_license_url',
+  'legal_representative_name',
+  'legal_representative_position',
+  'legal_representative_id_url',
+  'authorization_letter_url',
+  'individual_full_name',
+  'individual_identity_number',
+  'individual_id_front_url',
+  'individual_id_back_url',
+  'individual_selfie_url',
+  'individual_tax_code',
+  'kyc_ocr_data',
+];
+
+function redactSensitiveRequestFields(record) {
+  if (!record) return record;
+  const safe = { ...record };
+  SENSITIVE_REQUEST_FIELDS.forEach((field) => {
+    if (field in safe) safe[field] = null;
+  });
+  return safe;
+}
 
 function normalizePhone(phone) {
   if (!phone) return phone;
@@ -375,14 +401,46 @@ class OrganizerRequestsService {
     await redisClient.del(key);
   }
 
-  async getMyRequest(userId) {
-    const row = await organizerRequestsRepository.findLatestByUserId(userId);
-    return mapRequest(row);
+  async hasSensitiveProfileAccess(userId, accessToken) {
+    if (!accessToken) return false;
+    const access = await authRepository.getOtpChallenge(ORGANIZER_PROFILE_ACCESS_KEY, accessToken);
+    if (!access || access.userId !== userId || new Date(access.expiresAt).getTime() <= Date.now()) {
+      return false;
+    }
+    return true;
   }
 
-  async getMyRequests(userId) {
+  async getMyRequest(userId, sensitiveAccessToken = null) {
+    const row = await organizerRequestsRepository.findLatestByUserId(userId);
+    const mapped = mapRequest(row);
+    if (!mapped) return null;
+
+    const roles = await authRepository.findUserRoles(userId);
+    const isOrganizer = roles.includes('ORGANIZER');
+    if (mapped.status === 'APPROVED' || isOrganizer) {
+      const unlocked = await this.hasSensitiveProfileAccess(userId, sensitiveAccessToken);
+      if (!unlocked) {
+        return redactSensitiveRequestFields(mapped);
+      }
+    }
+    return mapped;
+  }
+
+  async getMyRequests(userId, sensitiveAccessToken = null) {
     const rows = await organizerRequestsRepository.findAllByUserId(userId);
-    return rows.map(mapRequest);
+    const mappedList = rows.map(mapRequest);
+    if (!mappedList.length) return [];
+
+    const roles = await authRepository.findUserRoles(userId);
+    const isOrganizer = roles.includes('ORGANIZER');
+    const unlocked = await this.hasSensitiveProfileAccess(userId, sensitiveAccessToken);
+
+    return mappedList.map((item) => {
+      if (!unlocked && (item.status === 'APPROVED' || isOrganizer)) {
+        return redactSensitiveRequestFields(item);
+      }
+      return item;
+    });
   }
 
   async listRequests(filters) {

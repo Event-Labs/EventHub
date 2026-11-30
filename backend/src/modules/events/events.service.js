@@ -86,6 +86,14 @@ function mapCard(row) {
   };
 }
 
+function sanitizePublicRefundPolicy(refundPolicy) {
+  if (!refundPolicy) return null;
+  const parsed = typeof refundPolicy === 'string' ? JSON.parse(refundPolicy) : refundPolicy;
+  if (!parsed || typeof parsed !== 'object') return null;
+  const { permit_files, permits, ...publicPolicy } = parsed;
+  return publicPolicy;
+}
+
 function mapDetail(row) {
   return {
     ...mapCard(row),
@@ -93,7 +101,7 @@ function mapDetail(row) {
     additional_terms: row.additional_terms || null,
     seating_rules: normalizeRules(row.seating_rules),
     require_attendee_info: Boolean(row.require_attendee_info),
-    refund_policy: row.refund_policy || null,
+    refund_policy: sanitizePublicRefundPolicy(row.refund_policy),
     organizer: row.organizer,
     sessions: row.sessions || [],
     venues: Array.from(

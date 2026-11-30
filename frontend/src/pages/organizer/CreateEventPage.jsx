@@ -5027,10 +5027,10 @@ export function CreateEventPage() {
     }
   }
 
-  const syncZoneAssignments = async () => {
-    if (!eventId) return
+  const syncZoneAssignments = async (targetEventId = eventId) => {
+    if (!targetEventId) return
     try {
-      const refreshed = await fetchOrganizerEvent(eventId)
+      const refreshed = await fetchOrganizerEvent(targetEventId)
       for (const s of formData.sessions) {
         if (s.seating_type !== 'ASSIGNED' || !s.seat_map_id) continue
         const refreshedSession = refreshed.sessions?.find((rs) => String(rs.id) === String(s.id))
@@ -5048,7 +5048,7 @@ export function CreateEventPage() {
           })
           .filter(Boolean)
         if (assignments.length || (s.disabled_seat_ids && s.disabled_seat_ids.length > 0)) {
-          await assignZones(eventId, refreshedSession.id, {
+          await assignZones(targetEventId, refreshedSession.id, {
             assignments,
             disabled_seat_ids: s.disabled_seat_ids || [],
           })
@@ -5161,6 +5161,33 @@ export function CreateEventPage() {
 
     setLoading(true)
     try {
+      let activeEventId = eventId
+      if (!activeEventId && currentStep > 1) {
+        const step1Msg = validateStep(1)
+        if (step1Msg) {
+          setError(step1Msg)
+          toast.error(step1Msg)
+          setCurrentStep(1)
+          return
+        }
+        const created = await createOrganizerEvent({
+          title: formData.title,
+          category_id: formData.category_id,
+          tags: formData.tags,
+          format: formData.format,
+          visibility: formData.visibility,
+          short_description: formData.short_description,
+          description: formData.description,
+          thumbnail_url: formData.thumbnail_url,
+          banner_url: formData.banner_url,
+          refund_policy: formData.refund_policy,
+          additional_terms: formData.additional_terms,
+          require_attendee_info: formData.require_attendee_info,
+        })
+        activeEventId = created.id
+        setEventId(created.id)
+      }
+
       if (currentStep === 1) {
         const payload = {
           title: formData.title,
@@ -5176,16 +5203,16 @@ export function CreateEventPage() {
           additional_terms: formData.additional_terms,
           require_attendee_info: formData.require_attendee_info,
         }
-        if (eventId) {
-          await updateOrganizerEvent(eventId, payload)
+        if (activeEventId) {
+          await updateOrganizerEvent(activeEventId, payload)
         } else {
           const created = await createOrganizerEvent(payload)
+          activeEventId = created.id
           setEventId(created.id)
         }
       } else if (currentStep === 2) {
         const sessionsPayload = buildSessionsPayload()
-        console.log('[CreateEventPage Step 2] Sessions Payload:', sessionsPayload)
-        const updated = await updateOrganizerEvent(eventId, { sessions: sessionsPayload })
+        const updated = await updateOrganizerEvent(activeEventId, { sessions: sessionsPayload })
         const sessions = (updated.sessions || []).map((s, idx) => {
           const start = splitDateTime(s.start_time)
           const end = splitDateTime(s.end_time)
@@ -5244,7 +5271,7 @@ export function CreateEventPage() {
           additional_terms: formData.additional_terms,
           require_attendee_info: formData.require_attendee_info,
         })
-        await updateOrganizerEvent(eventId, {
+        await updateOrganizerEvent(activeEventId, {
           sessions: sessionsPayload,
           ticket_types: ticketTypesPayload,
           seating_rules: formData.seating_rules,
@@ -5252,11 +5279,11 @@ export function CreateEventPage() {
           additional_terms: formData.additional_terms,
           require_attendee_info: formData.require_attendee_info,
         })
-        await syncZoneAssignments()
-        const finalEvent = await fetchOrganizerEvent(eventId)
+        await syncZoneAssignments(activeEventId)
+        const finalEvent = await fetchOrganizerEvent(activeEventId)
         populateFromEvent(finalEvent)
       } else if (currentStep === 4) {
-        await updateOrganizerEvent(eventId, {
+        await updateOrganizerEvent(activeEventId, {
           refund_policy: formData.refund_policy,
           additional_terms: formData.additional_terms,
           require_attendee_info: formData.require_attendee_info,

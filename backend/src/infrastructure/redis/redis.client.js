@@ -472,17 +472,58 @@ let useMemoryFallback =
 
 let rawClient = null;
 let quotaWarningLogged = false;
+let isQuotaExceeded = false;
+let fallbackReason =
+  !process.env.REDIS_URL || process.env.REDIS_URL === 'memory' || process.env.REDIS_FALLBACK_MEMORY === 'true'
+    ? 'Configured to use In-Memory Redis Engine'
+    : null;
+let fallbackSince = useMemoryFallback ? new Date().toISOString() : null;
+let quotaReminderTimer = null;
 
-function switchToFallback() {
+function logDevRedisAlert(reason, quotaHit) {
+  if (quotaHit) {
+    logger.error(
+      `[Redis][DEV ALERT] Upstash Redis da vuot gioi han request (limit exceeded): ${reason}. ` +
+      `He thong da tu dong chuyen sang In-Memory Redis Engine de khong anh huong den Customer/Organizer/Staff.`
+    );
+  } else {
+    logger.warn(
+      `[Redis][DEV ALERT] Dang su dung In-Memory Redis Engine (${reason || 'Redis unavailable'}).`
+    );
+  }
+}
+
+function switchToFallback(reason = '') {
+  const reasonStr = String(reason || '');
+  const quotaHit = /max requests limit exceeded/i.test(reasonStr);
+  if (quotaHit) {
+    isQuotaExceeded = true;
+  }
+  if (!fallbackReason && reasonStr) {
+    fallbackReason = reasonStr;
+  }
+
   if (!useMemoryFallback) {
     useMemoryFallback = true;
+    fallbackSince = new Date().toISOString();
     if (!quotaWarningLogged) {
       quotaWarningLogged = true;
-      logger.info('[Redis] Using In-Memory Redis Engine.');
+      logDevRedisAlert(reasonStr, quotaHit);
+    }
+    if (quotaHit && !quotaReminderTimer) {
+      quotaReminderTimer = setInterval(() => {
+        logDevRedisAlert(fallbackReason || reasonStr, true);
+      }, 10 * 60 * 1000);
+      if (typeof quotaReminderTimer.unref === 'function') {
+        quotaReminderTimer.unref();
+      }
     }
     if (rawClient) {
       rawClient.disconnect().catch(() => {});
     }
+  } else if (quotaHit && !quotaWarningLogged) {
+    quotaWarningLogged = true;
+    logDevRedisAlert(reasonStr, true);
   }
 }
 
@@ -493,7 +534,9 @@ function isQuotaOrConnectionError(err) {
     msg.includes('The client is closed') ||
     msg.includes('SocketClosedUnexpectedlyError') ||
     msg.includes('ECONNREFUSED') ||
-    msg.includes('ETIMEDOUT')
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('ENOTFOUND') ||
+    msg.includes('EAI_AGAIN')
   );
 }
 
@@ -555,7 +598,7 @@ const client = new Proxy(memoryEngine, {
 
 const connectRedis = async () => {
   if (useMemoryFallback || !rawClient) {
-    logger.info('[Redis] Using In-Memory Redis Engine.');
+    logDevRedisAlert(fallbackReason, isQuotaExceeded);
     return;
   }
   try {
@@ -567,7 +610,16 @@ const connectRedis = async () => {
   }
 };
 
+const getRedisStatus = () => ({
+  mode: useMemoryFallback ? 'in-memory-fallback' : 'redis',
+  connected: useMemoryFallback ? true : Boolean(rawClient?.isOpen),
+  quotaExceeded: isQuotaExceeded,
+  reason: fallbackReason,
+  fallbackSince,
+});
+
 module.exports = {
   client,
   connectRedis,
+  getRedisStatus,
 };

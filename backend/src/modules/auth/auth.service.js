@@ -372,6 +372,10 @@ class AuthService {
 
             const { email, name, sub: google_id, email_verified, picture } = payload;
 
+            if (email_verified === false) {
+                throw new AppError('Tài khoản email Google chưa được xác thực', 403, ErrorCodes.AUTH_EMAIL_NOT_VERIFIED);
+            }
+
             let user = await authRepository.findUserByEmail(email);
 
             if (!user) {
@@ -418,6 +422,23 @@ class AuthService {
             // Now proceed with normal login flow token generation
             const roles = await authRepository.findUserRoles(user.id);
             const effective = await this.resolveEffectiveRoles(user, roles);
+            const hasTwoFactorColumn = await authRepository.userColumnExists('two_factor_enabled');
+
+            if (hasTwoFactorColumn && user.two_factor_enabled) {
+                const challenge = await this.createOtpChallenge(ADMIN_LOGIN_OTP_KEY, {
+                    userId: user.id,
+                    email: user.email,
+                    roles: effective.roles,
+                    deviceInfo,
+                    subject: 'Ma OTP dang nhap EventHub',
+                });
+
+                return {
+                    requiresTwoFactor: true,
+                    ...challenge,
+                };
+            }
+
             return this.createAuthSession(user, effective.roles, deviceInfo);
 
         } catch (error) {
