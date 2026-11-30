@@ -1208,7 +1208,7 @@ class OrdersRepository {
       }
 
       // 8. Create order with CONFIRMED status and FREE payment method
-      const orderCode = `ORD_${Date.now()}_${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      const orderCode = `ORD_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
       const auditTrail = [
         {
           action: 'STAFF_COMPLIMENTARY_BOOKING',
@@ -1278,7 +1278,7 @@ class OrdersRepository {
           const attendee = attendees[attendeeIndex] || {};
           attendeeIndex++;
 
-          const ticketCode = `TK_${orderCode.slice(4)}_${Math.random().toString(36).slice(2, 6).toUpperCase()}_${i + 1}`;
+          const ticketCode = `TK_${orderCode.slice(4)}_${crypto.randomBytes(3).toString('hex').toUpperCase()}_${i + 1}`;
           const qrCode = `EH_TK_${ticketCode}`;
 
           const { rows: [ticket] } = await client.query(

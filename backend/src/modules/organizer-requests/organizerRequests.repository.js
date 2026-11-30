@@ -524,7 +524,7 @@ class OrganizerRequestsRepository {
             terms_accepted_at,
             status
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::jsonb, $23, $24, 'ACTIVE')
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb, $22, $23, 'ACTIVE')
           ON CONFLICT (user_id) DO UPDATE
           SET
             request_type = EXCLUDED.request_type,

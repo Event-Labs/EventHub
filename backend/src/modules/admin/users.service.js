@@ -16,8 +16,19 @@ class UserService {
   }
 
   async lockUser(id, { reason, duration, customDuration, adminId }) {
+    if (adminId && String(id) === String(adminId)) {
+      throw new AppError('Không thể tự khóa tài khoản của chính mình.', 400);
+    }
+
     const user = await userRepository.findById(id);
     if (!user) throw new AppError('User not found', 404);
+
+    const targetRoles = (Array.isArray(user.roles) ? user.roles : [user.role])
+      .filter(Boolean)
+      .map((r) => String(r).toUpperCase());
+    if (targetRoles.includes('ADMIN') || targetRoles.includes('SUPER_ADMIN')) {
+      throw new AppError('Không thể khóa tài khoản Quản trị viên qua thao tác này.', 403);
+    }
 
     let lockedUntil = null;
     if (duration !== 'PERMANENT') {

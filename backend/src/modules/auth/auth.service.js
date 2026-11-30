@@ -256,7 +256,6 @@ class AuthService {
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = this.hashToken(rawToken);
         const expiresAt = new Date(Date.now() + (parseInt(process.env.EMAIL_VERIFY_EXPIRES_IN) * 1000));
-        logger.info(`[DEBUG] CREATED Verify Token: ${rawToken} -> Hash: ${tokenHash}`);
 
         // Save pending user configuration to Redis
         await authRepository.savePendingUser(tokenHash, {
@@ -366,8 +365,12 @@ class AuthService {
             });
             const payload = ticket.getPayload();
 
-            if (!payload) {
+            if (!payload || !payload.email) {
                 throw new AppError('Xác thực tài khoản Google không hợp lệ', 401, ErrorCodes.AUTH_INVALID_TOKEN);
+            }
+
+            if (payload.email_verified !== true) {
+                throw new AppError('Tài khoản Google chưa được xác thực email.', 403, ErrorCodes.AUTH_EMAIL_NOT_VERIFIED);
             }
 
             const { email, name, sub: google_id, email_verified, picture } = payload;
@@ -415,9 +418,26 @@ class AuthService {
                 }
             }
 
-            // Now proceed with normal login flow token generation
+            // Now proceed with normal login flow (enforce 2FA if enabled)
             const roles = await authRepository.findUserRoles(user.id);
             const effective = await this.resolveEffectiveRoles(user, roles);
+            const hasTwoFactorColumn = await authRepository.userColumnExists('two_factor_enabled');
+
+            if (hasTwoFactorColumn && user.two_factor_enabled) {
+                const challenge = await this.createOtpChallenge(ADMIN_LOGIN_OTP_KEY, {
+                    userId: user.id,
+                    email: user.email,
+                    roles: effective.roles,
+                    deviceInfo,
+                    subject: 'Ma OTP dang nhap EventHub',
+                });
+
+                return {
+                    requiresTwoFactor: true,
+                    ...challenge,
+                };
+            }
+
             return this.createAuthSession(user, effective.roles, deviceInfo);
 
         } catch (error) {
@@ -500,7 +520,6 @@ class AuthService {
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = this.hashToken(rawToken);
         const expiresAt = new Date(Date.now() + (parseInt(process.env.PASSWORD_RESET_EXPIRES_IN || '3600') * 1000));
-        logger.info(`[DEBUG] CREATED Reset Token: ${rawToken} -> Hash: ${tokenHash}`);
 
         await authRepository.createPasswordResetToken(user.id, tokenHash, expiresAt);
 
@@ -520,11 +539,9 @@ class AuthService {
 
     async resetPassword(token, newPassword) {
         const hash = this.hashToken(token);
-        logger.info(`[DEBUG] VALIDATING Reset Token: ${token} -> Hash: ${hash}`);
         const resetRecord = await authRepository.findPasswordResetToken(hash);
 
         if (!resetRecord) {
-            logger.warn(`[DEBUG] Reset Record not found in Redis for hash: ${hash}`);
             throw new AppError('Yêu cầu đặt lại mật khẩu không hợp lệ hoặc đã hết hạn', 400, ErrorCodes.AUTH_INVALID_TOKEN);
         }
 
@@ -541,12 +558,10 @@ class AuthService {
 
     async verifyEmail(token) {
         const hash = this.hashToken(token);
-        logger.info(`[DEBUG] VALIDATING Verify Token: ${token} -> Hash: ${hash}`);
 
         // Fetch from Redis
         const pendingUser = await authRepository.getPendingUser(hash);
         if (!pendingUser) {
-            logger.warn(`[DEBUG] Pending user not found in Redis for hash: ${hash}`);
             throw new AppError('Yêu cầu xác thực tài khoản không hợp lệ hoặc đã hết hạn', 400, ErrorCodes.AUTH_INVALID_TOKEN);
         }
 

@@ -115,6 +115,28 @@ class OrganizerSubscriptionsPaymentRepository {
     return rows[0];
   }
 
+  async claimPendingForActivation(id) {
+    await this.ensureTable();
+    const { rows } = await db.query(
+      `UPDATE subscription_payment_orders
+       SET status = 'PAID', paid_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND status = 'PENDING'
+       RETURNING *`,
+      [id],
+    );
+    return rows[0] || null;
+  }
+
+  async revertClaimToPending(id) {
+    await this.ensureTable();
+    await db.query(
+      `UPDATE subscription_payment_orders
+       SET status = 'PENDING', paid_at = NULL, updated_at = NOW()
+       WHERE id = $1 AND organizer_sub_id IS NULL`,
+      [id],
+    );
+  }
+
   async markExpired(id) {
     await this.ensureTable();
     await db.query(

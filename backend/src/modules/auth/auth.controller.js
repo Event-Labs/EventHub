@@ -11,24 +11,10 @@ const {
 } = require('./auth.validation');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
+const { getClientIp: resolveTrustedClientIp } = require('../../core/security/ipResolver');
 
 function getClientIp(req) {
-    const directHeaders = [
-        req.headers['cf-connecting-ip'],
-        req.headers['x-real-ip'],
-    ];
-
-    for (const value of directHeaders) {
-        if (typeof value === 'string' && value.trim()) {
-            return normalizeIp(value.trim());
-        }
-    }
-
-    const forwardedFor = req.headers['x-forwarded-for'];
-    if (typeof forwardedFor === 'string' && forwardedFor.trim()) {
-        return normalizeIp(forwardedFor.split(',')[0].trim());
-    }
-    return normalizeIp(req.ip || req.socket?.remoteAddress);
+    return normalizeIp(resolveTrustedClientIp(req));
 }
 
 function normalizeIp(ip) {
@@ -181,7 +167,9 @@ class AuthController {
             if (token) {
                 await authService.logout(token);
             }
-            res.clearCookie('refresh_token', this.cookieOptions);
+            const clearOptions = { ...this.cookieOptions };
+            delete clearOptions.maxAge;
+            res.clearCookie('refresh_token', clearOptions);
             res.status(200).json(ApiResponse.success(null, 'Logged out successfully'));
         } catch (err) {
             next(err);

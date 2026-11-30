@@ -80,6 +80,40 @@ class IotService {
       };
     }
 
+    if (existing && existing.status === 'REVOKED') {
+      return {
+        httpStatus: 403,
+        body: {
+          success: false,
+          status: 'REVOKED',
+          result: 'DEVICE_REVOKED',
+          device_id: existing.id,
+          message: 'Thiet bi da bi thu hoi quyen truy cap. Vui long lien he Admin de cap lai',
+        },
+      };
+    }
+
+    if (
+      existing &&
+      existing.status === 'PENDING' &&
+      existing.pairing_expires_at &&
+      new Date(existing.pairing_expires_at).getTime() > Date.now() &&
+      existing.last_ip &&
+      clientIp &&
+      existing.last_ip !== clientIp
+    ) {
+      return {
+        httpStatus: 409,
+        body: {
+          success: false,
+          status: 'PENDING',
+          result: 'PAIRING_IN_PROGRESS',
+          device_id: existing.id,
+          message: 'Thiet bi dang trong phien ghep noi tu dia chi IP khac',
+        },
+      };
+    }
+
     const pairingCode = await generateUniquePairingCode();
     const claimToken = generateRandomToken(32);
     const claimTokenHash = sha256Hex(claimToken);
