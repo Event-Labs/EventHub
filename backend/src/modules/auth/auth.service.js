@@ -270,11 +270,11 @@ class AuthService {
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = this.hashToken(rawToken);
         const expiresAt = new Date(Date.now() + (parseInt(process.env.EMAIL_VERIFY_EXPIRES_IN) * 1000));
-        logger.info(`[DEBUG] CREATED Verify Token: ${rawToken} -> Hash: ${tokenHash}`);
 
-        // Save pending user configuration to Redis
+        // Strip plaintext password before saving pending user configuration to Redis
+        const { password: _rawPassword, ...safePendingUser } = userData;
         await authRepository.savePendingUser(tokenHash, {
-            ...userData,
+            ...safePendingUser,
             password_hash
         }, expiresAt);
 
@@ -539,7 +539,6 @@ class AuthService {
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = this.hashToken(rawToken);
         const expiresAt = new Date(Date.now() + (parseInt(process.env.PASSWORD_RESET_EXPIRES_IN || '3600') * 1000));
-        logger.info(`[DEBUG] CREATED Reset Token: ${rawToken} -> Hash: ${tokenHash}`);
 
         await authRepository.createPasswordResetToken(user.id, tokenHash, expiresAt);
 
@@ -559,11 +558,9 @@ class AuthService {
 
     async resetPassword(token, newPassword) {
         const hash = this.hashToken(token);
-        logger.info(`[DEBUG] VALIDATING Reset Token: ${token} -> Hash: ${hash}`);
         const resetRecord = await authRepository.findPasswordResetToken(hash);
 
         if (!resetRecord) {
-            logger.warn(`[DEBUG] Reset Record not found in Redis for hash: ${hash}`);
             throw new AppError('Yêu cầu đặt lại mật khẩu không hợp lệ hoặc đã hết hạn', 400, ErrorCodes.AUTH_INVALID_TOKEN);
         }
 
@@ -580,12 +577,10 @@ class AuthService {
 
     async verifyEmail(token) {
         const hash = this.hashToken(token);
-        logger.info(`[DEBUG] VALIDATING Verify Token: ${token} -> Hash: ${hash}`);
 
         // Fetch from Redis
         const pendingUser = await authRepository.getPendingUser(hash);
         if (!pendingUser) {
-            logger.warn(`[DEBUG] Pending user not found in Redis for hash: ${hash}`);
             throw new AppError('Yêu cầu xác thực tài khoản không hợp lệ hoặc đã hết hạn', 400, ErrorCodes.AUTH_INVALID_TOKEN);
         }
 

@@ -276,7 +276,11 @@ class OperationsService {
   }
 
   async listStaffCandidates(search = '') {
-    return operationsRepository.findStaffUsers(search);
+    const trimmed = String(search || '').trim();
+    if (trimmed.length < 3) {
+      return [];
+    }
+    return operationsRepository.findStaffUsers(trimmed);
   }
 
   async resolveGateForEvent(eventId, { gateId, gate } = {}) {
