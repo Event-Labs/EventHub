@@ -30,6 +30,13 @@ const REDACT_KEYS = new Set([
     'payout_api_key',
     'payout_checksum_key',
     'bank_account_number',
+    'payer_account_number',
+    'individual_identity_number',
+    'kyc_ocr_data',
+    'password',
+    'password_hash',
+    'otp',
+    'refresh_token',
     'authorization',
     'api_key_encrypted',
     'checksum_key_encrypted',
@@ -63,7 +70,7 @@ const redactFormat = winston.format((info) => {
     }
     if (typeof info.message === 'string') {
         info.message = info.message.replace(
-            /(["']?(?:api_key|checksum_key|payout_api_key|payout_checksum_key|bank_account_number|authorization|api_key_encrypted|checksum_key_encrypted)["']?\s*[:=]\s*)(["']?[^"'\s,;]+["']?)/gi,
+            /(["']?(?:api_key|checksum_key|payout_api_key|payout_checksum_key|bank_account_number|payer_account_number|individual_identity_number|password|password_hash|otp|refresh_token|authorization|api_key_encrypted|checksum_key_encrypted)["']?\s*[:=]\s*)(["']?[^"'\s,;]+["']?)/gi,
             '$1"[REDACTED]"'
         );
     }

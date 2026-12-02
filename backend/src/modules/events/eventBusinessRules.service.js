@@ -3,6 +3,11 @@ const db = require('../../infrastructure/database/db.client');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
 const fieldCrypto = require('../../core/security/fieldCrypto');
+const {
+  encryptRefundBankAccount,
+  decryptRefundBankAccount,
+} = require('../../core/security/piiCrypto');
+const { sanitizeRichHtml } = require('../../core/security/htmlSanitizer');
 const logger = require('../../core/logger');
 const notificationsService = require('../notifications/notifications.service');
 const ordersRepository = require('../orders/orders.repository');
@@ -1131,6 +1136,9 @@ class EventBusinessRulesService {
         const { bankAccountNumber, bankName } = resolvePayerBankInfo(po, event.organizer_id);
         const hasCounter = Boolean(bankName && bankAccountNumber && po.payer_account_name);
         const dest = hasCounter ? 'PAYER_ACCOUNT' : 'CUSTOMER_INPUT';
+        const encryptedBankAcc = bankAccountNumber
+          ? encryptRefundBankAccount(bankAccountNumber, po.organizer_id || event.organizer_id || event.organizer_user_id || 'platform')
+          : null;
         // Dual SLA: ready_at and due_at (7-day timer) start only after customer confirms or supplies payout info
         const readyAt = null;
         const dueAt = null;
@@ -1166,7 +1174,7 @@ class EventBusinessRulesService {
             dueAt,
             refundCode,
             bankName,
-            bankAccountNumber,
+            encryptedBankAcc,
             po.payer_account_name,
           ],
         );
@@ -1603,6 +1611,9 @@ class EventBusinessRulesService {
         const { bankAccountNumber, bankName } = resolvePayerBankInfo(po, event.organizer_id);
         const hasCounter = Boolean(bankName && bankAccountNumber && po.payer_account_name);
         const dest = hasCounter ? 'PAYER_ACCOUNT' : 'CUSTOMER_INPUT';
+        const encryptedBankAcc = bankAccountNumber
+          ? encryptRefundBankAccount(bankAccountNumber, po.organizer_id || event.organizer_id || event.organizer_user_id || 'platform')
+          : null;
         // Dual SLA: ready_at and due_at (7-day timer) start only after customer confirms or supplies payout info
         const readyAt = null;
         const dueAt = null;
@@ -1638,7 +1649,7 @@ class EventBusinessRulesService {
             dueAt,
             refundCode,
             bankName,
-            bankAccountNumber,
+            encryptedBankAcc,
             po.payer_account_name,
           ],
         );
@@ -1752,8 +1763,17 @@ class EventBusinessRulesService {
       userId,
       role: 'CUSTOMER',
       action: 'SUBMIT_PAYOUT_INFO',
-      diff: { bankName, bankAccountNumber, bankAccountName },
+      diff: {
+        bankName,
+        bankAccountNumber: fieldCrypto.maskTail(bankAccountNumber),
+        bankAccountName,
+      },
     });
+
+    const encryptedBankAccount = encryptRefundBankAccount(
+      bankAccountNumber,
+      refund.organizer_id || 'platform',
+    );
 
     const { rows: updated } = await db.query(
       `
@@ -1771,10 +1791,13 @@ class EventBusinessRulesService {
       WHERE id = $1
       RETURNING *
       `,
-      [refundId, bankName, bankAccountNumber, bankAccountName, JSON.stringify(auditTrail)],
+      [refundId, bankName, encryptedBankAccount, bankAccountName, JSON.stringify(auditTrail)],
     );
 
-    return updated[0];
+    return {
+      ...updated[0],
+      bank_account_number: bankAccountNumber,
+    };
   }
 
   /**
@@ -1787,7 +1810,7 @@ class EventBusinessRulesService {
 
     const { rows } = await db.query(
       `
-      SELECT rr.*, o.organizer_id, o.buyer_name
+      SELECT rr.*, o.organizer_id AS order_organizer_id, o.buyer_name
       FROM refund_requests rr
       JOIN orders o ON o.id = rr.order_id
       WHERE rr.id = $1 AND (rr.customer_id = $2 OR o.user_id = $2)
@@ -1805,12 +1828,18 @@ class EventBusinessRulesService {
       throw new AppError('Yêu cầu hoàn tiền đã hoàn tất, không thể thay đổi thông tin.', 400, ErrorCodes.REFUND_INFO_LOCKED);
     }
 
+    const decryptedAcc = decryptRefundBankAccount(refund.bank_account_number, [
+      refund.organizer_id,
+      refund.order_organizer_id,
+      'platform',
+    ]);
+
     const auditTrail = appendAuditTrail(refund.audit_trail, {
       userId,
       role: 'CUSTOMER',
       action: 'CONFIRM_PAYOUT_BANK',
       bankName: refund.bank_name,
-      bankAccountNumber: refund.bank_account_number,
+      bankAccountNumber: fieldCrypto.maskTail(decryptedAcc || refund.bank_account_number),
       bankAccountName: refund.bank_account_name,
       confirmed_at: new Date().toISOString(),
     });
@@ -1830,7 +1859,10 @@ class EventBusinessRulesService {
       [refundId, JSON.stringify(auditTrail)],
     );
 
-    return updated[0];
+    return {
+      ...updated[0],
+      bank_account_number: decryptedAcc,
+    };
   }
 
   /**
@@ -1887,7 +1919,16 @@ class EventBusinessRulesService {
       // ignore
     }
 
-    return updated[0];
+    return {
+      ...updated[0],
+      bank_account_number: updated[0]?.bank_account_number
+        ? decryptRefundBankAccount(updated[0].bank_account_number, [
+            refund.organizer_id,
+            refund.event_organizer_id,
+            'platform',
+          ])
+        : updated[0]?.bank_account_number,
+    };
   }
 
   /**
@@ -1963,7 +2004,16 @@ class EventBusinessRulesService {
       // ignore
     }
 
-    return updated[0];
+    return {
+      ...updated[0],
+      bank_account_number: updated[0]?.bank_account_number
+        ? decryptRefundBankAccount(updated[0].bank_account_number, [
+            refund.organizer_id,
+            refund.event_organizer_id,
+            'platform',
+          ])
+        : updated[0]?.bank_account_number,
+    };
   }
 
   /**
@@ -2213,6 +2263,9 @@ class EventBusinessRulesService {
             } else if (gf === 'category_id') {
               updates.push(`${gf} = $${uIdx}`);
               updateVals.push(payloadAfter[gf] || null);
+            } else if (gf === 'description') {
+              updates.push(`${gf} = $${uIdx}`);
+              updateVals.push(payloadAfter[gf] !== null ? sanitizeRichHtml(payloadAfter[gf]) : null);
             } else {
               updates.push(`${gf} = $${uIdx}`);
               updateVals.push(payloadAfter[gf]);

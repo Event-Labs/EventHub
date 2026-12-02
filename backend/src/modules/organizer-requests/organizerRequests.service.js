@@ -8,6 +8,11 @@ const { client: redisClient } = require('../../infrastructure/redis/redis.client
 const organizerEventsRepository = require('../organizer/organizerEvents.repository');
 const organizerRequestsRepository = require('./organizerRequests.repository');
 const notificationsService = require('../notifications/notifications.service');
+const { escapeHtml } = require('../../core/security/htmlSanitizer');
+const {
+  decryptIdentityNumber,
+  decryptKycOcrData,
+} = require('../../core/security/piiCrypto');
 
 const BUSINESS_EMAIL_VERIFY_PREFIX = 'organizer_business_email_verify:';
 const ORGANIZER_PROFILE_ACCESS_KEY = 'organizer_profile_sensitive_access';
@@ -67,12 +72,16 @@ function mapRequest(row) {
     legal_representative_id_url: row.legal_representative_id_url,
     authorization_letter_url: row.authorization_letter_url,
     individual_full_name: row.individual_full_name,
-    individual_identity_number: row.individual_identity_number,
+    individual_identity_number: row.individual_identity_number
+      ? decryptIdentityNumber(row.individual_identity_number, [row.user_id, 'kyc'])
+      : row.individual_identity_number,
     individual_id_front_url: row.individual_id_front_url,
     individual_id_back_url: row.individual_id_back_url,
     individual_selfie_url: row.individual_selfie_url,
     individual_tax_code: row.individual_tax_code,
-    kyc_ocr_data: row.kyc_ocr_data,
+    kyc_ocr_data: row.kyc_ocr_data
+      ? decryptKycOcrData(row.kyc_ocr_data, [row.user_id, 'kyc'])
+      : row.kyc_ocr_data,
     terms_accepted: row.terms_accepted,
     terms_accepted_at: row.terms_accepted_at,
     request_action: row.request_action || 'APPLICATION',
@@ -302,10 +311,16 @@ class OrganizerRequestsService {
   }
 
   async submitProfileUpdateRequest(userId, payload) {
-    const organizer = await organizerEventsRepository.findOrganizerByUserId(userId);
-    if (!organizer) {
+    const rawOrganizer = await organizerEventsRepository.findOrganizerByUserId(userId);
+    if (!rawOrganizer) {
       throw new AppError('Organizer profile not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
+    const organizer = {
+      ...rawOrganizer,
+      individual_identity_number: rawOrganizer.individual_identity_number
+        ? decryptIdentityNumber(rawOrganizer.individual_identity_number, [rawOrganizer.user_id, userId, 'kyc'])
+        : rawOrganizer.individual_identity_number,
+    };
 
     const pendingUpdate = await organizerRequestsRepository.findPendingProfileUpdateByUserId(userId);
     if (pendingUpdate) {
@@ -316,7 +331,13 @@ class OrganizerRequestsService {
       );
     }
 
-    const requestHistory = await organizerEventsRepository.findProfileRequests(userId, organizer);
+    const rawHistory = await organizerEventsRepository.findProfileRequests(userId, organizer);
+    const requestHistory = rawHistory.map((r) => ({
+      ...r,
+      individual_identity_number: r.individual_identity_number
+        ? decryptIdentityNumber(r.individual_identity_number, [r.user_id, userId, 'kyc'])
+        : r.individual_identity_number,
+    }));
     const sourceRequest =
       [...requestHistory].reverse().find((request) => request.status === 'APPROVED') ||
       requestHistory[requestHistory.length - 1] ||
@@ -411,9 +432,9 @@ class OrganizerRequestsService {
       subject: 'Xác nhận email tổ chức EventHub',
       message: `Vui lòng xác nhận email tổ chức bằng cách truy cập: ${verifyUrl}`,
       html: `
-        <p>Xin chào ${request.organization_name},</p>
+        <p>Xin chào ${escapeHtml(request.organization_name)},</p>
         <p>Vui lòng xác nhận email tổ chức để yêu cầu đăng ký Organizer có thể được admin xét duyệt.</p>
-        <p><a href="${verifyUrl}">Xác nhận email tổ chức</a></p>
+        <p><a href="${escapeHtml(verifyUrl)}">Xác nhận email tổ chức</a></p>
         <p>Liên kết này sẽ hết hạn sau ${Math.floor(ttlSeconds / 3600)} giờ.</p>
       `,
     });
@@ -572,6 +593,10 @@ class OrganizerRequestsService {
     const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
 
     if (payload.status === 'APPROVED') {
+      const safeOrgName = escapeHtml(reviewedRequest.organization_name);
+      const safeApplicantName = escapeHtml(reviewedRequest.applicant?.full_name || reviewedRequest.organization_name);
+      const safeLoginUrl = escapeHtml(`${clientUrl}/login`);
+
       if (
         reviewedRequest.request_type === 'ORGANIZATION' &&
         organizationPassword
@@ -587,15 +612,15 @@ class OrganizerRequestsService {
           html: `
             <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b; line-height: 1.6;">
               <h2 style="color: #0284c7;">🎉 Tài khoản Organizer của bạn đã sẵn sàng</h2>
-              <p>Xin chào <strong>${reviewedRequest.organization_name}</strong>,</p>
+              <p>Xin chào <strong>${safeOrgName}</strong>,</p>
               <p>Hồ sơ đăng ký tổ chức sự kiện của bạn đã được Ban quản trị EventHub phê duyệt thành công.</p>
               <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; padding: 16px; border-radius: 8px; margin: 16px 0;">
-                <p style="margin: 0 0 8px 0;"><strong>Email đăng nhập:</strong> ${reviewedRequest.business_email}</p>
-                <p style="margin: 0;"><strong>Mật khẩu tạm thời:</strong> <code style="background: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-size: 14px;">${organizationPassword}</code></p>
+                <p style="margin: 0 0 8px 0;"><strong>Email đăng nhập:</strong> ${escapeHtml(reviewedRequest.business_email)}</p>
+                <p style="margin: 0;"><strong>Mật khẩu tạm thời:</strong> <code style="background: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-size: 14px;">${escapeHtml(organizationPassword)}</code></p>
               </div>
               <p>Vui lòng đăng nhập vào hệ thống và đổi mật khẩu sớm nhất có thể:</p>
               <p style="margin-top: 24px;">
-                <a href="${clientUrl}/login" style="background: linear-gradient(135deg, #C99A47, #E6C17A); color: #0D1B2A; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Đăng nhập Organizer</a>
+                <a href="${safeLoginUrl}" style="background: linear-gradient(135deg, #C99A47, #E6C17A); color: #0D1B2A; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Đăng nhập Organizer</a>
               </p>
               <p style="margin-top: 30px; font-size: 13px; color: #64748b;">Trân trọng,<br />Đội ngũ EventHub</p>
             </div>
@@ -636,11 +661,11 @@ class OrganizerRequestsService {
                   html: `
                     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b; line-height: 1.6;">
                       <h2 style="color: #0284c7;">🎉 Chúc mừng bạn đã trở thành Organizer!</h2>
-                      <p>Xin chào <strong>${reviewedRequest.applicant?.full_name || reviewedRequest.organization_name}</strong>,</p>
-                      <p>Hồ sơ đăng ký trở thành Nhà tổ chức sự kiện cho <strong>"${reviewedRequest.organization_name}"</strong> đã được Ban quản trị EventHub phê duyệt thành công.</p>
+                      <p>Xin chào <strong>${safeApplicantName}</strong>,</p>
+                      <p>Hồ sơ đăng ký trở thành Nhà tổ chức sự kiện cho <strong>"${safeOrgName}"</strong> đã được Ban quản trị EventHub phê duyệt thành công.</p>
                       <p>Tài khoản của bạn đã được cấp quyền Nhà tổ chức. Vui lòng đăng xuất và đăng nhập lại để truy cập vào hệ thống quản lý sự kiện.</p>
                       <p style="margin-top: 24px;">
-                        <a href="${clientUrl}/login" style="background: linear-gradient(135deg, #C99A47, #E6C17A); color: #0D1B2A; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Đăng nhập EventHub</a>
+                        <a href="${safeLoginUrl}" style="background: linear-gradient(135deg, #C99A47, #E6C17A); color: #0D1B2A; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Đăng nhập EventHub</a>
                       </p>
                       <p style="margin-top: 30px; font-size: 13px; color: #64748b;">Trân trọng,<br />Đội ngũ EventHub</p>
                     </div>
@@ -654,6 +679,9 @@ class OrganizerRequestsService {
       const recipientEmail = applicantEmail || reviewedRequest.business_email;
       const note = reviewedRequest.review_note?.trim();
       const formattedNote = note ? (note.endsWith('.') ? note : `${note}.`) : '';
+      const safeOrgName = escapeHtml(reviewedRequest.organization_name);
+      const safeApplicantName = escapeHtml(reviewedRequest.applicant?.full_name || reviewedRequest.organization_name);
+      const safeEditUrl = escapeHtml(`${clientUrl}/organizer-request?mode=edit`);
 
       if (applicantUserId) {
         await notificationsService.createAndDispatch(
@@ -675,18 +703,18 @@ class OrganizerRequestsService {
                 html: `
                   <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b; line-height: 1.6;">
                     <h2 style="color: #e11d48;">Thông báo về hồ sơ đăng ký Organizer</h2>
-                    <p>Xin chào <strong>${reviewedRequest.applicant?.full_name || reviewedRequest.organization_name}</strong>,</p>
-                    <p>Ban quản trị EventHub đã xem xét hồ sơ đăng ký Organizer của bạn cho <strong>"${reviewedRequest.organization_name}"</strong>.</p>
+                    <p>Xin chào <strong>${safeApplicantName}</strong>,</p>
+                    <p>Ban quản trị EventHub đã xem xét hồ sơ đăng ký Organizer của bạn cho <strong>"${safeOrgName}"</strong>.</p>
                     <p>Rất tiếc, hồ sơ của bạn chưa đủ điều kiện phê duyệt tại thời điểm này.</p>
                     ${reviewedRequest.review_note ? `
                       <div style="background-color: #fef2f2; border-left: 4px solid #ef4444; padding: 12px 16px; margin: 16px 0; border-radius: 4px;">
                         <strong style="color: #991b1b;">Lý do xem xét lại:</strong>
-                        <p style="margin: 4px 0 0 0; color: #7f1d1d;">${reviewedRequest.review_note}</p>
+                        <p style="margin: 4px 0 0 0; color: #7f1d1d;">${escapeHtml(reviewedRequest.review_note)}</p>
                       </div>
                     ` : ''}
                     <p>Bạn có thể kiểm tra lại thông tin, cập nhật và gửi lại yêu cầu xét duyệt bất cứ lúc nào:</p>
                     <p style="margin-top: 24px;">
-                      <a href="${clientUrl}/organizer-request?mode=edit" style="background-color: #0284c7; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Cập nhật lại hồ sơ</a>
+                      <a href="${safeEditUrl}" style="background-color: #0284c7; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Cập nhật lại hồ sơ</a>
                     </p>
                     <p style="margin-top: 30px; font-size: 13px; color: #64748b;">Trân trọng,<br />Đội ngũ EventHub</p>
                   </div>

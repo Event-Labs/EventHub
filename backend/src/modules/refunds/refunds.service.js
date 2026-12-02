@@ -2,6 +2,10 @@ const db = require('../../infrastructure/database/db.client');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
 const fieldCrypto = require('../../core/security/fieldCrypto');
+const {
+  encryptRefundBankAccount,
+  decryptRefundBankAccount,
+} = require('../../core/security/piiCrypto');
 const logger = require('../../core/logger');
 const refundsRepository = require('./refunds.repository');
 const refundRuleEngine = require('./refundRuleEngine');
@@ -202,7 +206,14 @@ class RefundsService {
         [order_id],
       );
 
-      // 6. Create refund_requests record with PENDING status
+      // 6. Create refund_requests record with PENDING status (encrypt bank_account_number at rest)
+      const encryptedBankAccountNumber = bank_account_number
+        ? encryptRefundBankAccount(
+            bank_account_number,
+            data.event_organizer_id || data.organizer_id || 'platform',
+          )
+        : null;
+
       const created = await refundsRepository.create(
         {
           order_id,
@@ -216,7 +227,7 @@ class RefundsService {
           reason: fullReason,
           refund_method,
           bank_name,
-          bank_account_number,
+          bank_account_number: encryptedBankAccountNumber,
           bank_account_name,
           refund_destination_source: destinationSource,
         },
@@ -667,16 +678,14 @@ class RefundsService {
   mapRefund(row) {
     if (!row) return null;
 
-    let bankAccountNumber = row.bank_account_number;
-    if (bankAccountNumber && fieldCrypto.isEncrypted(bankAccountNumber)) {
-      const keys = [row.organizer_id, row.order_organizer_id, 'platform'].filter(Boolean);
-      for (const k of keys) {
-        try {
-          bankAccountNumber = fieldCrypto.decrypt(bankAccountNumber, k, 'payer_account_number', { allowLegacy: true });
-          break;
-        } catch (_) {}
-      }
-    }
+    const bankAccountNumber = row.bank_account_number
+      ? decryptRefundBankAccount(row.bank_account_number, [
+          row.organizer_id,
+          row.event_organizer_id,
+          row.order_organizer_id,
+          'platform',
+        ])
+      : row.bank_account_number;
 
     const bankName = resolveBankName(row.bank_name) || row.bank_name;
 

@@ -5,6 +5,7 @@ const eventCategoriesRepository = require('../admin/eventCategories.repository')
 const logger = require('../../core/logger');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
+const { sanitizeRichHtml } = require('../../core/security/htmlSanitizer');
 
 const PRIMARY_MODEL = process.env.OLLAMA_EXTRACTION_MODEL || 'qwen3-eventhub-Q4_K_M.gguf';
 const FALLBACK_MODEL = process.env.OLLAMA_FALLBACK_MODEL || 'qwen3-eventhub-Q4_K_M.gguf';
@@ -1027,7 +1028,7 @@ ${categoriesPrompt || 'Chưa có danh mục cụ thể, hãy để trống categ
       category: String(obj.category || obj.category_name || '').trim(),
       tags: Array.isArray(obj.tags) ? obj.tags.join(', ') : String(obj.tags || ''),
       short_description: String(obj.short_description || obj.summary || '').trim(),
-      description: String(obj.description || '').trim(),
+      description: sanitizeRichHtml(String(obj.description || '').trim()),
       venue: {
         venue_name: String(obj.venue_name || obj.venue || venueFromSession.venue_name || '').trim(),
         address_line: String(obj.address_line || obj.address || venueFromSession.address || '').trim(),
@@ -4727,7 +4728,7 @@ ${categoriesPrompt || 'Chưa có danh mục cụ thể, hãy để trống categ
       title,
       category_id: exactCat ? exactCat.id : '',
       short_description: shortDesc,
-      description: descriptionHtml,
+      description: sanitizeRichHtml(descriptionHtml),
       additional_terms: sections.additional_terms || '',
       tags,
       venue_name: venueName,
@@ -6233,9 +6234,11 @@ ${categoriesPrompt || 'Chưa có danh mục cụ thể, hãy để trống categ
     }
 
     if (data.description) {
-      data.description = data.description
-        .replace(/(?:không\s*ghi\s*nội\s*dung\s*)?[“"«]?(?:được\s*)?hoàn\s*tiền\s*trong\s*vòng\s*7\s*ngày[”"»]?[^\n.]*[\n.]?/gi, '')
-        .trim();
+      data.description = sanitizeRichHtml(
+        data.description
+          .replace(/(?:không\s*ghi\s*nội\s*dung\s*)?[“"«]?(?:được\s*)?hoàn\s*tiền\s*trong\s*vòng\s*7\s*ngày[”"»]?[^\n.]*[\n.]?/gi, '')
+          .trim()
+      );
     }
 
     // 8. Tags: Tôn trọng 100% tags được bóc tách từ sections.tags hoặc AI

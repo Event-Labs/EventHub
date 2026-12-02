@@ -1,4 +1,10 @@
 const db = require('../../infrastructure/database/db.client');
+const {
+  encryptIdentityNumber,
+  decryptIdentityNumber,
+  sanitizeAndEncryptKycOcrData,
+  decryptKycOcrData,
+} = require('../../core/security/piiCrypto');
 
 const REQUEST_SELECT = `
   r.id,
@@ -42,6 +48,31 @@ const REQUEST_SELECT = `
 `;
 
 class OrganizerRequestsRepository {
+  async ensureEncryptedColumnTypes(client = db) {
+    if (this._encryptedColumnsChecked) return;
+    try {
+      const { rows } = await client.query(
+        `SELECT table_name, data_type
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name IN ('organizer_requests', 'organizers')
+           AND column_name = 'individual_identity_number'`,
+      );
+      for (const row of rows) {
+        if (row.data_type !== 'text') {
+          if (row.table_name === 'organizer_requests') {
+            await client.query(`ALTER TABLE organizer_requests ALTER COLUMN individual_identity_number TYPE TEXT`);
+          } else if (row.table_name === 'organizers') {
+            await client.query(`ALTER TABLE organizers ALTER COLUMN individual_identity_number TYPE TEXT`);
+          }
+        }
+      }
+      this._encryptedColumnsChecked = true;
+    } catch (_) {
+      // Non-fatal in mocked unit test environments
+    }
+  }
+
   async findById(id) {
     const { rows } = await db.query(
       `
@@ -162,6 +193,14 @@ class OrganizerRequestsRepository {
     requestAction = 'APPLICATION',
     changeSummary = null,
   }) {
+    await this.ensureEncryptedColumnTypes(db);
+    const encryptedIdentityNumber = individualIdentityNumber
+      ? encryptIdentityNumber(individualIdentityNumber, userId || 'kyc')
+      : null;
+    const encryptedKycData = kycOcrData
+      ? sanitizeAndEncryptKycOcrData(kycOcrData, userId || 'kyc')
+      : null;
+
     const { rows } = await db.query(
       `
       INSERT INTO organizer_requests (
@@ -213,12 +252,12 @@ class OrganizerRequestsRepository {
         legalRepresentativeIdUrl || null,
         authorizationLetterUrl || null,
         individualFullName || null,
-        individualIdentityNumber || null,
+        encryptedIdentityNumber,
         individualIdFrontUrl || null,
         individualIdBackUrl || null,
         individualSelfieUrl || null,
         individualTaxCode || null,
-        kycOcrData ? JSON.stringify(kycOcrData) : null,
+        encryptedKycData ? JSON.stringify(encryptedKycData) : null,
         Boolean(termsAccepted),
         requestAction || 'APPLICATION',
         changeSummary || null,
@@ -253,6 +292,14 @@ class OrganizerRequestsRepository {
     kycOcrData = null,
     termsAccepted,
   }) {
+    await this.ensureEncryptedColumnTypes(db);
+    const encryptedIdentityNumber = individualIdentityNumber
+      ? encryptIdentityNumber(individualIdentityNumber, userId || 'kyc')
+      : null;
+    const encryptedKycData = kycOcrData
+      ? sanitizeAndEncryptKycOcrData(kycOcrData, userId || 'kyc')
+      : null;
+
     const { rows } = await db.query(
       `
       UPDATE organizer_requests
@@ -309,13 +356,13 @@ class OrganizerRequestsRepository {
         legalRepresentativeIdUrl || null,
         authorizationLetterUrl || null,
         individualFullName || null,
-        individualIdentityNumber || null,
+        encryptedIdentityNumber,
         individualIdFrontUrl || null,
         individualIdBackUrl || null,
         individualSelfieUrl || null,
         individualTaxCode || null,
         Boolean(termsAccepted),
-        kycOcrData ? JSON.stringify(kycOcrData) : null,
+        encryptedKycData ? JSON.stringify(encryptedKycData) : null,
       ],
     );
 
@@ -439,6 +486,7 @@ class OrganizerRequestsRepository {
       );
 
       if (status === 'APPROVED') {
+        await this.ensureEncryptedColumnTypes(client);
         const isProfileUpdate = request.request_action === 'PROFILE_UPDATE';
         let organizerUserId = request.user_id;
 
@@ -495,6 +543,20 @@ class OrganizerRequestsRepository {
           `,
           [organizerUserId],
         );
+
+        const plainIdentity = request.individual_identity_number
+          ? decryptIdentityNumber(request.individual_identity_number, [request.user_id, 'kyc'])
+          : null;
+        const organizerEncryptedIdentity = plainIdentity
+          ? encryptIdentityNumber(plainIdentity, organizerUserId || 'kyc')
+          : null;
+
+        const plainKycData = request.kyc_ocr_data
+          ? decryptKycOcrData(request.kyc_ocr_data, [request.user_id, 'kyc'])
+          : null;
+        const organizerEncryptedKycData = plainKycData
+          ? sanitizeAndEncryptKycOcrData(plainKycData, organizerUserId || 'kyc')
+          : null;
 
         await client.query(
           `
@@ -568,12 +630,12 @@ class OrganizerRequestsRepository {
             request.legal_representative_id_url || null,
             request.authorization_letter_url || null,
             request.individual_full_name || null,
-            request.individual_identity_number || null,
+            organizerEncryptedIdentity,
             request.individual_id_front_url || null,
             request.individual_id_back_url || null,
             request.individual_selfie_url || null,
             request.individual_tax_code || null,
-            request.kyc_ocr_data ? JSON.stringify(request.kyc_ocr_data) : null,
+            organizerEncryptedKycData ? JSON.stringify(organizerEncryptedKycData) : null,
             Boolean(request.terms_accepted),
             request.terms_accepted_at || null,
           ],
