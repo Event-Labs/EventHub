@@ -8,6 +8,7 @@ try {
 const crypto = require('crypto');
 const axios = require('axios');
 const logger = require('../../core/logger');
+const { decryptRefundBankAccount } = require('../../core/security/piiCrypto');
 const organizerEgressService = require('../egress/organizerEgress.service');
 const { assertEgressIp, payoutAxiosConfig } = require('../payments/payoutEgress');
 const { resolveBankBin: resolveUniversalBankBin } = require('../../common/utils/bankHelper');
@@ -304,8 +305,18 @@ class PayOSRefundService {
     }
 
     // 3. Resolve destination bank account info (for PayOS Payouts /v1/payouts)
+    const decryptedRefundAccount = refundRequest.bank_account_number
+      ? decryptRefundBankAccount(refundRequest.bank_account_number, [
+          refundRequest.organizer_id,
+          refundRequest.event_organizer_id,
+          refundRequest.order_organizer_id,
+          paymentOrder?.organizer_id,
+          'platform',
+        ])
+      : null;
+
     const targetAccountNumber =
-      refundRequest.bank_account_number ||
+      decryptedRefundAccount ||
       options.toAccountNumber ||
       (process.env.NODE_ENV === 'test' ? '9704229999' : null);
 

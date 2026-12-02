@@ -20,6 +20,10 @@ const logger = require('../../core/logger');
 const notificationsService = require('../notifications/notifications.service');
 const ollamaClient = require('../../infrastructure/ai/ollama.client');
 const { escapeHtml, sanitizeRichHtml } = require('../../core/security/htmlSanitizer');
+const {
+  decryptIdentityNumber,
+  decryptKycOcrData,
+} = require('../../core/security/piiCrypto');
 
 const ORGANIZER_PROFILE_OTP_KEY = 'organizer_profile_sensitive_otp';
 const ORGANIZER_PROFILE_ACCESS_KEY = 'organizer_profile_sensitive_access';
@@ -387,11 +391,29 @@ class OrganizerEventsService {
   }
 
   async getActiveOrganizerProfile(userId) {
-    const organizer = await organizerEventsRepository.findOrganizerByUserId(userId);
-    if (!organizer) {
+    const rawOrganizer = await organizerEventsRepository.findOrganizerByUserId(userId);
+    if (!rawOrganizer) {
       throw new AppError('Organizer profile not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
-    const requestHistory = await organizerEventsRepository.findProfileRequests(userId, organizer);
+    const organizer = {
+      ...rawOrganizer,
+      individual_identity_number: rawOrganizer.individual_identity_number
+        ? decryptIdentityNumber(rawOrganizer.individual_identity_number, [rawOrganizer.user_id, userId, 'kyc'])
+        : rawOrganizer.individual_identity_number,
+      kyc_ocr_data: rawOrganizer.kyc_ocr_data
+        ? decryptKycOcrData(rawOrganizer.kyc_ocr_data, [rawOrganizer.user_id, userId, 'kyc'])
+        : rawOrganizer.kyc_ocr_data,
+    };
+    const rawRequestHistory = await organizerEventsRepository.findProfileRequests(userId, organizer);
+    const requestHistory = rawRequestHistory.map((r) => ({
+      ...r,
+      individual_identity_number: r.individual_identity_number
+        ? decryptIdentityNumber(r.individual_identity_number, [r.user_id, userId, 'kyc'])
+        : r.individual_identity_number,
+      kyc_ocr_data: r.kyc_ocr_data
+        ? decryptKycOcrData(r.kyc_ocr_data, [r.user_id, userId, 'kyc'])
+        : r.kyc_ocr_data,
+    }));
     const sourceRequest =
       [...requestHistory]
         .reverse()

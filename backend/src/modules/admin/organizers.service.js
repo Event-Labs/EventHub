@@ -1,6 +1,10 @@
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
 const fieldCrypto = require('../../core/security/fieldCrypto');
+const {
+  decryptIdentityNumber,
+  decryptKycOcrData,
+} = require('../../core/security/piiCrypto');
 const authRepository = require('../auth/auth.repository');
 const organizersRepository = require('./organizers.repository');
 
@@ -13,6 +17,12 @@ function mapOrganizer(row) {
 
   return {
     ...row,
+    individual_identity_number: row.individual_identity_number
+      ? decryptIdentityNumber(row.individual_identity_number, [row.user_id, 'kyc'])
+      : row.individual_identity_number,
+    kyc_ocr_data: row.kyc_ocr_data
+      ? decryptKycOcrData(row.kyc_ocr_data, [row.user_id, 'kyc'])
+      : row.kyc_ocr_data,
     gross_revenue: mapMoney(row.gross_revenue),
     total_discount: mapMoney(row.total_discount),
     plan_price: row.plan_price !== null && row.plan_price !== undefined ? mapMoney(row.plan_price) : null,
@@ -52,7 +62,15 @@ class AdminOrganizersService {
         ...item,
         plan_price: item.plan_price !== null && item.plan_price !== undefined ? mapMoney(item.plan_price) : null,
       })),
-      request_history: requestHistory,
+      request_history: requestHistory.map((r) => ({
+        ...r,
+        individual_identity_number: r.individual_identity_number
+          ? decryptIdentityNumber(r.individual_identity_number, [r.user_id, organizer.user_id, 'kyc'])
+          : r.individual_identity_number,
+        kyc_ocr_data: r.kyc_ocr_data
+          ? decryptKycOcrData(r.kyc_ocr_data, [r.user_id, organizer.user_id, 'kyc'])
+          : r.kyc_ocr_data,
+      })),
       payment_channels: paymentChannels.map((channel) => {
         let masked = '****';
         if (channel.bank_account_number) {

@@ -58,14 +58,28 @@ function normalizeIssues(issues) {
 }
 
 const errorMiddleware = (err, req, res, next) => {
-    // Sanitize any sensitive input from error response/logging
-    const isPaymentRoute = req.originalUrl?.includes('/payments') || req.originalUrl?.includes('/payment');
-    if (isPaymentRoute && req.body) {
-        if (req.body.api_key) req.body.api_key = '[REDACTED]';
-        if (req.body.checksum_key) req.body.checksum_key = '[REDACTED]';
-        if (req.body.payout_api_key) req.body.payout_api_key = '[REDACTED]';
-        if (req.body.payout_checksum_key) req.body.payout_checksum_key = '[REDACTED]';
-        if (req.body.bank_account_number) req.body.bank_account_number = '[REDACTED]';
+    // Sanitize any sensitive input from error response/logging across all routes
+    if (req.body && typeof req.body === 'object') {
+        const sensitiveKeys = [
+            'api_key',
+            'checksum_key',
+            'payout_api_key',
+            'payout_checksum_key',
+            'bank_account_number',
+            'bankAccountNumber',
+            'individual_identity_number',
+            'kyc_ocr_data',
+            'password',
+            'current_password',
+            'new_password',
+            'otp',
+            'refresh_token',
+        ];
+        for (const k of sensitiveKeys) {
+            if (k in req.body && req.body[k]) {
+                req.body[k] = '[REDACTED]';
+            }
+        }
     }
 
     if (err.name === 'ZodError') {

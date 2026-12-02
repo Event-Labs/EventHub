@@ -249,11 +249,12 @@ class NotificationsService {
     }
 
     const channels = new Set(payload.channels);
+    const sanitizedWebBody = sanitizeRichHtml(payload.content);
     const announcement = await notificationsRepository.createAnnouncement({
       eventId: payload.event_id,
       organizerId: organizer.id,
       title: payload.title,
-      content: payload.content,
+      content: sanitizedWebBody,
     });
 
     const attendees = await notificationsRepository.findEventAttendeeContacts(payload.event_id);
@@ -262,8 +263,6 @@ class NotificationsService {
 
     const rawAttachments = Array.isArray(payload.attachments) ? payload.attachments : [];
     const { html: emailPreparedContent, inlineAttachments } = extractInlineDataImages(payload.content);
-
-    const sanitizedWebBody = sanitizeRichHtml(payload.content);
     const safeAttachments = rawAttachments
       .map((att) => ({
         filename: String(att?.filename || 'Tệp đính kèm'),

@@ -36,11 +36,13 @@ const REFUND_SELECT = `
   rr.created_at,
   rr.updated_at,
   (SELECT COUNT(*)::int FROM tickets tk JOIN order_items oi_sub ON oi_sub.id = tk.order_item_id WHERE oi_sub.order_id = rr.order_id) AS order_ticket_count,
+  e.organizer_id AS event_organizer_id,
   e.title AS event_title,
   e.banner_url AS event_banner_url,
   e.start_time AS event_start_time,
   e.end_time AS event_end_time,
   e.refund_policy AS event_refund_policy,
+  o.organizer_id AS order_organizer_id,
   o.order_code,
   o.total_amount AS order_total_amount,
   o.subtotal AS order_subtotal,
@@ -79,6 +81,26 @@ const REFUND_JOINS = `
 `;
 
 class RefundsRepository {
+  async ensureEncryptedColumnTypes(client = db) {
+    if (this._encryptedColumnsChecked) return;
+    try {
+      const { rows } = await client.query(
+        `SELECT data_type
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'refund_requests'
+           AND column_name = 'bank_account_number'
+         LIMIT 1`,
+      );
+      if (rows[0] && rows[0].data_type !== 'text') {
+        await client.query(`ALTER TABLE refund_requests ALTER COLUMN bank_account_number TYPE TEXT`);
+      }
+      this._encryptedColumnsChecked = true;
+    } catch (_) {
+      // Non-fatal in mocked unit test environments
+    }
+  }
+
   async findOrderAndTicketForRefund(orderId, ticketId, customerId, client = db, forUpdate = false) {
     return this.getRefundContext(customerId, orderId, ticketId, client, forUpdate);
   }
@@ -104,6 +126,7 @@ class RefundsRepository {
         t.refund_policy_snapshot AS ticket_refund_policy_snapshot,
         COALESCE(t.session_seat_id, oi.session_seat_id) AS session_seat_id,
         e.id AS event_id,
+        e.organizer_id AS event_organizer_id,
         e.title AS event_title,
         e.start_time AS event_start_time,
         e.end_time AS event_end_time,
@@ -147,6 +170,7 @@ class RefundsRepository {
   }
 
   async create(data, client = db) {
+    await this.ensureEncryptedColumnTypes(client);
     const { rows } = await client.query(
       `
       INSERT INTO refund_requests (
