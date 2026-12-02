@@ -1824,8 +1824,8 @@ class EventBusinessRulesService {
       throw new AppError('Chưa có thông tin tài khoản ngân hàng để xác nhận.', 400, ErrorCodes.INVALID_INPUT);
     }
 
-    if (['REFUNDED'].includes(refund.status)) {
-      throw new AppError('Yêu cầu hoàn tiền đã hoàn tất, không thể thay đổi thông tin.', 400, ErrorCodes.REFUND_INFO_LOCKED);
+    if (!['PENDING', 'PROCESSING'].includes(refund.status)) {
+      throw new AppError('Trạng thái yêu cầu hoàn tiền hiện tại không cho phép xác nhận tài khoản nhận tiền.', 400, ErrorCodes.REFUND_INFO_LOCKED);
     }
 
     const decryptedAcc = decryptRefundBankAccount(refund.bank_account_number, [
@@ -1879,6 +1879,10 @@ class EventBusinessRulesService {
     );
     const refund = rows[0];
     if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+
+    if (!['SUBMITTED', 'PROCESSING'].includes(refund.status)) {
+      throw new AppError('Chỉ có thể khiếu nại khi yêu cầu hoàn tiền đang được xử lý hoặc đã chi trả.', 400, ErrorCodes.INVALID_INPUT);
+    }
 
     const auditTrail = appendAuditTrail(refund.audit_trail, {
       userId,
@@ -1945,6 +1949,10 @@ class EventBusinessRulesService {
     );
     const refund = rows[0];
     if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+
+    if (!['SUBMITTED', 'PROCESSING'].includes(refund.status)) {
+      throw new AppError('Yêu cầu hoàn tiền chưa ở trạng thái cho phép xác nhận đã nhận tiền.', 400, ErrorCodes.INVALID_INPUT);
+    }
 
     const auditTrail = appendAuditTrail(refund.audit_trail, {
       userId,

@@ -42,6 +42,17 @@ const REDACT_KEYS = new Set([
     'checksum_key_encrypted',
     'payout_api_key_encrypted',
     'payout_checksum_key_encrypted',
+    'password',
+    'password_hash',
+    'token',
+    'rawtoken',
+    'accesstoken',
+    'access_token',
+    'refreshtoken',
+    'refresh_token',
+    'otp',
+    'secret',
+    'client_secret',
 ]);
 
 function redactValue(obj) {
@@ -70,7 +81,7 @@ const redactFormat = winston.format((info) => {
     }
     if (typeof info.message === 'string') {
         info.message = info.message.replace(
-            /(["']?(?:api_key|checksum_key|payout_api_key|payout_checksum_key|bank_account_number|payer_account_number|individual_identity_number|password|password_hash|otp|refresh_token|authorization|api_key_encrypted|checksum_key_encrypted)["']?\s*[:=]\s*)(["']?[^"'\s,;]+["']?)/gi,
+            /(["']?(?:api_key|checksum_key|payout_api_key|payout_checksum_key|bank_account_number|authorization|api_key_encrypted|checksum_key_encrypted|password|password_hash|access_token|refresh_token|accessToken|refreshToken|client_secret|otp|secret)["']?\s*[:=]\s*)(["']?[^"'\s,;]+["']?)/gi,
             '$1"[REDACTED]"'
         );
     }

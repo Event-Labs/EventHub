@@ -3,6 +3,7 @@ const ErrorCodes = require('../../core/errors/errorCodes');
 const ordersRepository = require('./orders.repository');
 const paymentsService = require('../payments/payments.service');
 const env = require('../../config/env');
+const features = require('../../config/features');
 const logger = require('../../core/logger');
 const { validateIdempotencyPayload, formatExistingOrderResponse } = ordersRepository;
 
@@ -245,10 +246,8 @@ class OrdersService {
             return confirmed;
           }
 
-          // Fire and forget email confirmation
-          paymentsService.sendTicketConfirmation(confirmed.order.id).catch((err) => {
-            logger.error(`[ZERO_CHECKOUT_EMAIL_ERROR] orderId=${confirmed.order.id}`, err);
-          });
+          // Dispatch in-app notifications immediately and queue confirmation email in background
+          await paymentsService.notifyAndQueueTicketConfirmation(confirmed.order.id);
 
           return {
             order: {

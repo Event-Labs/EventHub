@@ -1,8 +1,9 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle, Clock3, ExternalLink, Loader2, RefreshCw, XCircle } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { cancelOrder, fetchOrderStatus } from '@/services/orders.js'
+import { syncSavedPhoneAfterPurchase } from '@/services/user.service.js'
 import { clearBookingDraft } from '@/utils/bookingDraft.js'
 import { getApiMessage } from '@/lib/messages.js'
 import { QRCodeImage } from '@/components/QRCodeImage.jsx'
@@ -35,6 +36,7 @@ function paymentQrImageSrc(qrCode) {
 
 export function PaymentConfirmationPage() {
   const { isEnglish } = useLanguage()
+  const queryClient = useQueryClient()
   const toast = useToast()
   const location = useLocation()
   const navigate = useNavigate()
@@ -84,6 +86,7 @@ export function PaymentConfirmationPage() {
     const orderStatus = statusQuery.data?.order?.status
     if ((orderStatus === 'PAID' || orderStatus === 'CONFIRMED') && !paymentSuccessHandledRef.current) {
       paymentSuccessHandledRef.current = true
+      syncSavedPhoneAfterPurchase(queryClient, statusQuery.data?.order?.buyer_phone)
       clearBookingDraft()
       const msg = orderStatus === 'CONFIRMED'
         ? (isEnglish ? 'Booking confirmed. Your tickets are ready!' : 'Đặt vé thành công. Vé của bạn đã sẵn sàng!')
@@ -91,7 +94,7 @@ export function PaymentConfirmationPage() {
       toast.success(msg)
       navigate('/my-tickets', { replace: true })
     }
-  }, [navigate, statusQuery.data?.order?.status, toast, isEnglish])
+  }, [navigate, queryClient, statusQuery.data?.order?.status, statusQuery.data?.order?.buyer_phone, toast, isEnglish])
 
   const data = statusQuery.data
   const remainingSeconds = useMemo(

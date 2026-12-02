@@ -325,24 +325,30 @@ class RefundsService {
       throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
 
-    if (userRole === 'ADMIN' || userRole === 'admin') {
+    const roleUpper = String(userRole || '').toUpperCase();
+
+    if (roleUpper === 'ADMIN' || roleUpper === 'SUPER_ADMIN') {
       return this.mapRefund(refund);
     }
 
-    if (userRole === 'CUSTOMER' || userRole === 'user') {
+    if (roleUpper === 'CUSTOMER' || roleUpper === 'USER') {
       if (refund.customer_id !== userId) {
         throw new AppError('Bạn không có quyền xem yêu cầu hoàn tiền này.', 403, ErrorCodes.AUTH_FORBIDDEN);
       }
-    } else if (userRole === 'ORGANIZER' || userRole === 'organizer') {
+      return this.mapRefund(refund);
+    }
+
+    if (roleUpper === 'ORGANIZER') {
       const isOwner =
         refund.organizer_id === userId ||
         (refund.event_id && (await refundsRepository.isEventOwnedByUser(refund.event_id, userId)));
       if (!isOwner) {
         throw new AppError('Yêu cầu hoàn tiền không thuộc sự kiện của bạn.', 403, ErrorCodes.AUTH_FORBIDDEN);
       }
+      return this.mapRefund(refund);
     }
 
-    return this.mapRefund(refund);
+    throw new AppError('Bạn không có quyền xem yêu cầu hoàn tiền này.', 403, ErrorCodes.AUTH_FORBIDDEN);
   }
 
   async getOrganizerRefunds(organizerUserId, filters = {}, userRole = 'ORGANIZER') {

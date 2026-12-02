@@ -3,6 +3,7 @@ const { client: redis } = require('../../infrastructure/redis/redis.client');
 const db = require('../../infrastructure/database/db.client');
 const logger = require('../../core/logger');
 const AppError = require('../../core/errors/AppError');
+const ErrorCodes = require('../../core/errors/errorCodes');
 const WAITING_ROOM_CONSTANTS = { ...require('./waitingRoom.constants') };
 const LUA_SCRIPTS = require('./waitingRoom.lua');
 
@@ -606,10 +607,40 @@ class WaitingRoomService {
     return soldCount >= totalQty;
   }
 
+  async assertCanManageWaitingRoom(eventId, actor = null) {
+    if (!actor) return;
+    const roles = (Array.isArray(actor.roles) ? actor.roles : [actor.role])
+      .filter(Boolean)
+      .map((r) => String(r).toUpperCase());
+
+    if (roles.includes('ADMIN') || roles.includes('SUPER_ADMIN')) {
+      return;
+    }
+
+    const userId = actor.sub || actor.id;
+    const { rows } = await db.query(
+      `SELECT e.id, o.user_id AS organizer_user_id
+       FROM events e
+       LEFT JOIN organizers o ON o.id = e.organizer_id
+       WHERE e.id = $1
+       LIMIT 1`,
+      [eventId],
+    );
+
+    if (rows.length === 0) {
+      throw new AppError('Event not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    }
+
+    if (!userId || String(rows[0].organizer_user_id) !== String(userId)) {
+      throw new AppError('Bạn không có quyền quản lý phòng chờ của sự kiện này.', 403, ErrorCodes.AUTH_FORBIDDEN);
+    }
+  }
+
   /**
    * Update Waiting Room configuration (Admin/Organizer)
    */
-  async updateConfig(eventId, payload) {
+  async updateConfig(eventId, payload, actor = null) {
+    await this.assertCanManageWaitingRoom(eventId, actor);
     const {
       enabled,
       max_active,
@@ -684,7 +715,8 @@ class WaitingRoomService {
   /**
    * Get Live Statistics for Admin Dashboard
    */
-  async getAdminStats(eventId) {
+  async getAdminStats(eventId, actor = null) {
+    await this.assertCanManageWaitingRoom(eventId, actor);
     const config = await this.getEventConfig(eventId);
     if (!redis.isOpen) {
       return {

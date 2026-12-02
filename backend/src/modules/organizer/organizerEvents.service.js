@@ -479,6 +479,28 @@ class OrganizerEventsService {
     return venue;
   }
 
+  async resolveAccessibleSeatMap(organizerId, eventId, seatMapId) {
+    const { rows } = await db.query(
+      `SELECT sm.id, sm.event_id, sm.name, sm.venue_id, v.organizer_id AS venue_organizer_id
+       FROM seat_maps sm
+       LEFT JOIN venues v ON v.id = sm.venue_id AND v.deleted_at IS NULL
+       WHERE sm.id = $1 AND sm.deleted_at IS NULL
+       LIMIT 1`,
+      [seatMapId],
+    );
+    const sm = rows[0];
+    if (!sm) return null;
+
+    const belongsToEvent = Boolean(sm.event_id && eventId && String(sm.event_id) === String(eventId));
+    const isSharedTemplate = !sm.venue_organizer_id;
+    const ownsVenue = Boolean(sm.venue_organizer_id && String(sm.venue_organizer_id) === String(organizerId));
+
+    if (!belongsToEvent && !isSharedTemplate && !ownsVenue) {
+      throw new AppError('Bạn không có quyền sử dụng sơ đồ ghế này.', 403, ErrorCodes.AUTH_FORBIDDEN);
+    }
+    return sm;
+  }
+
   async assertNoVenueOrSeatMapConflict({ venueId, seatMapId = null, startTime, endTime, excludeEventId = null }) {
     if (!venueId || !startTime || !endTime) return;
     const conflict = await organizerEventsRepository.findSessionResourceConflict({
@@ -796,11 +818,7 @@ class OrganizerEventsService {
           if (resolvedSeatMapCache.has(session.seat_map_id)) {
             session.seat_map_id = resolvedSeatMapCache.get(session.seat_map_id);
           } else {
-            const { rows: smCheck } = await db.query(
-              `SELECT id, event_id, name, venue_id FROM seat_maps WHERE id = $1 AND deleted_at IS NULL`,
-              [session.seat_map_id],
-            );
-            const sm = smCheck[0];
+            const sm = await this.resolveAccessibleSeatMap(organizerId, eventId, session.seat_map_id);
             if (sm) {
               if (sm.event_id && sm.event_id === eventId) {
                 resolvedSeatMapCache.set(session.seat_map_id, session.seat_map_id);
@@ -1108,11 +1126,7 @@ class OrganizerEventsService {
     }
 
     if (payload.seat_map_id) {
-      const { rows: smCheck } = await db.query(
-        `SELECT id, event_id, name, venue_id FROM seat_maps WHERE id = $1 AND deleted_at IS NULL`,
-        [payload.seat_map_id],
-      );
-      const sm = smCheck[0];
+      const sm = await this.resolveAccessibleSeatMap(organizerId, eventId, payload.seat_map_id);
       if (sm && sm.event_id !== eventId) {
         const currentEvent = await organizerEventsRepository.findEventById(eventId, organizerId);
         const cloned = await seatMapsRepository.cloneSeatMap(payload.seat_map_id, {
@@ -1155,11 +1169,7 @@ class OrganizerEventsService {
     this.assertNotTimeLocked(permissions);
 
     if (payload.seat_map_id) {
-      const { rows: smCheck } = await db.query(
-        `SELECT id, event_id, name, venue_id FROM seat_maps WHERE id = $1 AND deleted_at IS NULL`,
-        [payload.seat_map_id],
-      );
-      const sm = smCheck[0];
+      const sm = await this.resolveAccessibleSeatMap(organizerId, eventId, payload.seat_map_id);
       if (sm && sm.event_id !== eventId) {
         const currentEvent = await organizerEventsRepository.findEventById(eventId, organizerId);
         const cloned = await seatMapsRepository.cloneSeatMap(payload.seat_map_id, {

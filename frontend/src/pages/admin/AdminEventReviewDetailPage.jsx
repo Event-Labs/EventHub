@@ -1551,6 +1551,11 @@ export function AdminEventReviewDetailPage() {
     enabled: !!eventId,
   })
 
+  const sanitizedEventDescription = useMemo(() => {
+    if (typeof event?.description !== 'string' || !event.description) return ''
+    return sanitizeHtml(translateEventHtmlDescription(event.description, isEnglish))
+  }, [event?.description, isEnglish])
+
   // Parse pending revision details (comprehensive diff across all fields, tickets, sessions, tags, description, media, policies)
   const revisionDetails = useMemo(() => {
     const rev = event?.pending_revision
@@ -3874,7 +3879,7 @@ export function AdminEventReviewDetailPage() {
                 {event.description ? (
                   <div
                     className="prose prose-sm prose-invert max-w-none text-slate-300 break-words [&_*]:max-w-full [&_table]:block [&_table]:overflow-x-auto [html.light_&]:prose-neutral [html.light_&]:text-[#0D1B2A]"
-                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(translateEventHtmlDescription(typeof event.description === 'string' ? event.description : '', isEnglish)) }}
+                    dangerouslySetInnerHTML={{ __html: sanitizedEventDescription }}
                   />
                 ) : (
                   <p className="text-sm italic text-slate-500">Không có mô tả.</p>

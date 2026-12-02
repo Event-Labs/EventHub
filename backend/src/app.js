@@ -9,6 +9,7 @@ const express = require('express');
 const path = require('path');
 const cookieParser = require('cookie-parser');
 const securityMiddlewares = require('./middlewares/security.middleware');
+const gzipMiddleware = require('./middlewares/compression.middleware');
 const errorMiddleware = require('./middlewares/error.middleware');
 const authRoutes = require('./modules/auth/auth.routes');
 const adminEventCategoryRoutes = require('./modules/admin/eventCategories.routes');
@@ -56,6 +57,9 @@ app.set('trust proxy', 1);
 
 // Security Middlewares
 securityMiddlewares(app);
+
+// Compress large JSON payloads (skips SSE streams automatically)
+app.use(gzipMiddleware);
 
 // JSON and URL parsing
 app.use(express.json({ limit: '10mb' }));
@@ -116,17 +120,19 @@ app.get('/health', (req, res) => {
     res.status(200).json(ApiResponse.success({ redis: getRedisStatus() }, 'Máy chủ đang hoạt động bình thường'));
 });
 
-// Load test script distribution endpoint
-app.get('/test_300_seat_users.js', (req, res) => {
-    const file = path.join(__dirname, 'simulate_300_seat_users.js');
-    if (require('fs').existsSync(file)) return res.sendFile(file);
-    res.status(404).send('Not found');
-});
-app.get('/k6_test_eventhub.js', (req, res) => {
-    const file = path.join(__dirname, 'k6_test_eventhub.js');
-    if (require('fs').existsSync(file)) return res.sendFile(file);
-    res.status(404).send('Not found');
-});
+// Load test script distribution endpoint (development/test only)
+if (process.env.NODE_ENV !== 'production') {
+    app.get('/test_300_seat_users.js', (req, res) => {
+        const file = path.join(__dirname, 'simulate_300_seat_users.js');
+        if (require('fs').existsSync(file)) return res.sendFile(file);
+        res.status(404).send('Not found');
+    });
+    app.get('/k6_test_eventhub.js', (req, res) => {
+        const file = path.join(__dirname, 'k6_test_eventhub.js');
+        if (require('fs').existsSync(file)) return res.sendFile(file);
+        res.status(404).send('Not found');
+    });
+}
 
 // 404 handler
 app.use((req, res, next) => {

@@ -114,13 +114,14 @@ class EventsController {
           responseBody,
           200,
           idempotencyLock?.lockToken,
+          req.user.sub,
         );
       }
 
       res.status(200).json(responseBody);
     } catch (err) {
       if (idempotencyKey) {
-        await idempotencyService.clearLock(idempotencyKey, idempotencyLock?.lockToken);
+        await idempotencyService.clearLock(idempotencyKey, idempotencyLock?.lockToken, req.user?.sub);
       }
       next(err);
     }

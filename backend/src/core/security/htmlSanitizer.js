@@ -1,3 +1,6 @@
+const dns = require('dns').promises;
+const net = require('net');
+
 const DROP_WITH_BODY_TAGS = new Set([
   'script',
   'style',
@@ -340,12 +343,27 @@ function sanitizeRichHtml(rawHtml) {
   return output;
 }
 
+function parseMappedIpv4FromIpv6(host) {
+  const lower = String(host || '').toLowerCase();
+  if (!lower.startsWith('::ffff:')) return null;
+  const tail = lower.slice(7);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(tail)) return tail;
+  const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+  if (hexPair) {
+    const hi = Number.parseInt(hexPair[1], 16);
+    const lo = Number.parseInt(hexPair[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return null;
+}
+
 function isPrivateOrLoopbackHost(hostname) {
   const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;
   if (
     host === 'localhost' ||
     host === '0.0.0.0' ||
+    host === '::' ||
     host === '::1' ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
@@ -354,8 +372,16 @@ function isPrivateOrLoopbackHost(hostname) {
     return true;
   }
 
+  const mappedIpv4 = parseMappedIpv4FromIpv6(host);
+  const ipToCheck = mappedIpv4 || host;
+
+  // Block integer/hex/octal obfuscated IPv4 literals
+  if (/^(0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(ipToCheck)) {
+    return true;
+  }
+
   // IPv4 private / loopback / link-local / CGNAT checks
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ipToCheck);
   if (ipv4Match) {
     const [, a, b] = ipv4Match.map(Number);
     if (a === 10 || a === 127 || a === 0) return true;
@@ -363,11 +389,14 @@ function isPrivateOrLoopbackHost(hostname) {
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
   }
 
-  // IPv6 private / link-local prefixes
-  if (host.includes(':') && (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80'))) {
-    return true;
+  // IPv6 private / link-local / loopback prefixes
+  if (ipToCheck.includes(':')) {
+    if (ipToCheck === '::' || ipToCheck === '::1' || ipToCheck.startsWith('fc') || ipToCheck.startsWith('fd') || ipToCheck.startsWith('fe80')) {
+      return true;
+    }
   }
 
   return false;
@@ -380,6 +409,9 @@ function isSafeExternalHttpUrl(rawUrl) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return false;
     }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
     if (isPrivateOrLoopbackHost(parsed.hostname)) {
       return false;
     }
@@ -389,10 +421,83 @@ function isSafeExternalHttpUrl(rawUrl) {
   }
 }
 
+async function assertSafeExternalHttpUrl(rawUrl) {
+  if (!isSafeExternalHttpUrl(rawUrl)) {
+    throw new Error('Unsafe or invalid external URL');
+  }
+  const parsed = new URL(rawUrl.trim());
+  const cleanHost = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(cleanHost)) {
+    if (isPrivateOrLoopbackHost(cleanHost)) {
+      throw new Error('Blocked private IP target');
+    }
+    return parsed;
+  }
+  const records = await dns.lookup(cleanHost, { all: true });
+  if (!records || records.length === 0) {
+    throw new Error('DNS resolution returned no records');
+  }
+  for (const rec of records) {
+    if (isPrivateOrLoopbackHost(rec.address)) {
+      throw new Error('DNS resolved to private or loopback IP');
+    }
+  }
+  return parsed;
+}
+
+async function readResponseBufferWithLimit(response, maxBytes = 20 * 1024 * 1024) {
+  const declaredLen = Number(response.headers?.get('content-length') || 0);
+  if (declaredLen > maxBytes) {
+    throw new Error(`Remote file exceeds maximum allowed size (${maxBytes} bytes)`);
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const ab = await response.arrayBuffer();
+    if (ab.byteLength > maxBytes) {
+      throw new Error(`Remote file exceeds maximum allowed size (${maxBytes} bytes)`);
+    }
+    return Buffer.from(ab);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`Remote file exceeds maximum allowed size (${maxBytes} bytes)`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks, total);
+}
+
+async function safeFetchExternal(rawUrl, options = {}, { maxBytes = 20 * 1024 * 1024, maxRedirects = 3 } = {}) {
+  let currentUrl = String(rawUrl || '').trim();
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await assertSafeExternalHttpUrl(currentUrl);
+    const resp = await fetch(currentUrl, { ...options, redirect: 'manual' });
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      if (!location || hop === maxRedirects) {
+        throw new Error('Too many or invalid redirects');
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    const buffer = resp.ok ? await readResponseBufferWithLimit(resp, maxBytes) : null;
+    return { response: resp, buffer, finalUrl: currentUrl };
+  }
+  throw new Error('Exceeded maximum redirects');
+}
+
 module.exports = {
   escapeHtml,
   decodeHtmlEntities,
   sanitizeSafeUrl,
   sanitizeRichHtml,
   isSafeExternalHttpUrl,
+  assertSafeExternalHttpUrl,
+  safeFetchExternal,
 };

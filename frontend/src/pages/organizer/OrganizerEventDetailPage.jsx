@@ -227,13 +227,17 @@ export function OrganizerEventDetailPage() {
     const loadData = useCallback(async () => {
         setLoading(true)
         try {
-            const [eventData, checkinData, revenueData] = await Promise.all([
-                fetchOrganizerEvent(eventId),
+            const eventPromise = fetchOrganizerEvent(eventId)
+            const statsPromise = Promise.all([
                 fetchCheckinStats(eventId).catch(() => null),
                 fetchRevenueStats({ eventId }).catch(() => null),
             ])
 
+            const eventData = await eventPromise
             setEvent(eventData)
+            setLoading(false)
+
+            const [checkinData, revenueData] = await statsPromise
             setCheckinStats(checkinData)
             setRevenueStats(revenueData)
         } catch (err) {
@@ -243,6 +247,11 @@ export function OrganizerEventDetailPage() {
             setLoading(false)
         }
     }, [eventId, toast])
+
+    const sanitizedDescription = useMemo(() => {
+        if (!event?.description) return ''
+        return sanitizeHtml(translateEventHtmlDescription(event.description, isEnglish))
+    }, [event?.description, isEnglish])
 
     // Action handlers
     const openPublishModal = (ev) => setPublishTarget(ev)
@@ -386,7 +395,7 @@ export function OrganizerEventDetailPage() {
                 })
                 toast.success('Đã gửi yêu cầu hủy sự kiện tới Quản trị viên để xét duyệt.')
             } else {
-                await cancelOrganizerEvent(cancelTarget.id, payload.reason)
+                await cancelOrganizerEvent(cancelTarget.id, { reason: payload.reason })
                 toast.success(`Đã hủy sự kiện "${cancelTarget.title}".`)
             }
             setCancelTarget(null)
@@ -613,7 +622,7 @@ export function OrganizerEventDetailPage() {
                                                     ? 'overflow-visible'
                                                     : 'max-h-56 overflow-hidden'
                                             }`}
-                                            dangerouslySetInnerHTML={{ __html: sanitizeHtml(translateEventHtmlDescription(event.description, isEnglish)) }}
+                                            dangerouslySetInnerHTML={{ __html: sanitizedDescription }}
                                         />
 
                                         {!isDescriptionExpanded && event.description.length > 250 && (

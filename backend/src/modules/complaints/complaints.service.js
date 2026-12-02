@@ -164,10 +164,21 @@ class ComplaintsService {
     return complaintsRepository.findComplaints(filters);
   }
 
-  async getComplaintById(id) {
+  async getComplaintById(id, actor = null) {
     const complaint = await complaintsRepository.findComplaintById(id);
     if (!complaint) {
       throw new AppError('Không tìm thấy khiếu nại.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    }
+    if (actor) {
+      const roles = (Array.isArray(actor.roles) ? actor.roles : [actor.role])
+        .filter(Boolean)
+        .map((r) => String(r).toUpperCase());
+      const isAdmin = roles.includes('ADMIN') || roles.includes('SUPER_ADMIN');
+      const actorId = actor.sub || actor.id;
+      const isOwner = Boolean(actorId && String(complaint.customer_id) === String(actorId));
+      if (!isAdmin && !isOwner) {
+        throw new AppError('Bạn không có quyền xem khiếu nại này.', 403, ErrorCodes.AUTH_FORBIDDEN);
+      }
     }
     return complaint;
   }
@@ -237,13 +248,20 @@ class ComplaintsService {
               </p>
             </div>
           `;
-          await sendEmail({
-            email: targetEmail,
-            subject: emailSubject,
-            message: `Phản hồi khiếu nại #${existing.id.slice(0, 8)}: ${statusLabel}\n\nNội dung phản hồi: ${adminNote || 'Đã xử lý'}`,
-            html: emailHtml,
+          setImmediate(() => {
+            sendEmail({
+              email: targetEmail,
+              subject: emailSubject,
+              message: `Phản hồi khiếu nại #${existing.id.slice(0, 8)}: ${statusLabel}\n\nNội dung phản hồi: ${adminNote || 'Đã xử lý'}`,
+              html: emailHtml,
+            })
+              .then(() => {
+                logger.info(`[ComplaintsService] Sent resolution email to ${targetEmail} for complaint #${existing.id}`);
+              })
+              .catch((mailErr) => {
+                logger.warn(`[ComplaintsService] Failed to send complaint resolution email: ${mailErr.message}`);
+              });
           });
-          logger.info(`[ComplaintsService] Sent resolution email to ${targetEmail} for complaint #${existing.id}`);
         } catch (mailErr) {
           logger.warn(`[ComplaintsService] Failed to send complaint resolution email: ${mailErr.message}`);
         }
