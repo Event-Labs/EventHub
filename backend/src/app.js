@@ -52,8 +52,13 @@ const promotionRoutes = require('./modules/promotions/promotions.routes');
 const operationsRoutes = require('./modules/operations/operations.routes');
 const ApiResponse = require('./core/response/ApiResponse');
 
+const os = require('os');
 const app = express();
 app.set('trust proxy', 1);
+app.use((req, res, next) => {
+    res.setHeader('X-Server-Id', os.hostname());
+    next();
+});
 
 // Security Middlewares
 securityMiddlewares(app);
@@ -117,7 +122,10 @@ const { getRedisStatus } = require('./infrastructure/redis/redis.client');
 
 // Health check
 app.get('/health', (req, res) => {
-    res.status(200).json(ApiResponse.success({ redis: getRedisStatus() }, 'Máy chủ đang hoạt động bình thường'));
+    res.status(200).json(ApiResponse.success({
+        server: require('os').hostname(),
+        redis: getRedisStatus()
+    }, 'Máy chủ đang hoạt động bình thường'));
 });
 
 // Load test script distribution endpoint (development/test only)
