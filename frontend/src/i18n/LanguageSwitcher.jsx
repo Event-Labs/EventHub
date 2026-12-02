@@ -54,7 +54,7 @@ export function LanguageSwitcher({ theme = 'dark', className = '' }) {
         } ${className || 'h-10 min-h-[40px] sm:min-h-[44px]'}`}
       >
         <Globe
-          className={`size-4 sm:size-4.5 shrink-0 transition-transform duration-300 group-hover:rotate-45 ${
+          className={`size-4 sm:size-4.5 shrink-0 ${
             isLight ? 'text-[#C99A47]' : 'text-[#E6C17A]'
           }`}
         />
