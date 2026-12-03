@@ -237,6 +237,7 @@ function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
     gpu?.memoryUsedMb !== undefined &&
     Number.isFinite(Number(gpu.memoryUsedMb))
   const gpuUtilColors = getUsageColor(gpu?.utilizationPercent)
+  const gpuUtilWidth = Math.min(100, Math.max(0, Number(gpu?.utilizationPercent) || 0))
   const gpuVramColors = getUsageColor(gpu?.memoryUsagePercent)
   const gpuVramWidth = Math.min(100, Math.max(0, Number(gpu?.memoryUsagePercent) || 0))
 
@@ -365,38 +366,50 @@ function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
                 </div>
 
                 {gpu ? (
-                  <div className="mt-2 space-y-2">
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 [html.light_&]:text-slate-500">
+                  <div className="mt-2.5 space-y-2.5">
+                    {/* GPU Load Progress Bar */}
+                    <div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
                           {isEnglish ? 'GPU Load' : 'Tải GPU'}
                         </span>
-                        <p className={`font-black ${hasGpuUtil ? gpuUtilColors.text : 'text-slate-300 [html.light_&]:text-slate-600'}`}>
+                        <span className={`font-black ${hasGpuUtil ? gpuUtilColors.text : 'text-slate-400'}`}>
                           {hasGpuUtil ? `${gpu.utilizationPercent}%` : '—'}
-                        </p>
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 [html.light_&]:text-slate-500">
-                          VRAM
                         </span>
-                        <p className={`font-black ${gpu?.memoryUsagePercent !== null ? gpuVramColors.text : 'text-violet-200 [html.light_&]:text-violet-900'}`}>
-                          {hasGpuVramTotal && hasGpuVramUsed
-                            ? `${formatVramMb(gpu.memoryUsedMb)} / ${formatVramMb(gpu.memoryTotalMb)}`
-                            : hasGpuVramUsed
-                              ? `${formatVramMb(gpu.memoryUsedMb)} ${isEnglish ? 'in use' : 'đang dùng'}`
-                              : '—'}
-                        </p>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10 [html.light_&]:bg-violet-200/70">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${
+                            hasGpuUtil ? gpuUtilColors.bar : 'bg-slate-500/40'
+                          }`}
+                          style={{ width: `${hasGpuUtil ? gpuUtilWidth : 0}%` }}
+                        />
                       </div>
                     </div>
 
-                    {hasGpuVramTotal && (
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10 [html.light_&]:bg-violet-200/70">
+                    {/* VRAM Progress Bar */}
+                    <div>
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
+                          VRAM
+                        </span>
+                        <span className={`font-black ${gpu?.memoryUsagePercent !== null && gpu?.memoryUsagePercent !== undefined ? gpuVramColors.text : 'text-violet-200 [html.light_&]:text-violet-900'}`}>
+                          {hasGpuVramTotal && hasGpuVramUsed
+                            ? `${formatVramMb(gpu.memoryUsedMb)} / ${formatVramMb(gpu.memoryTotalMb)} (${gpu.memoryUsagePercent}%)`
+                            : hasGpuVramUsed
+                              ? `${formatVramMb(gpu.memoryUsedMb)} ${isEnglish ? 'in use' : 'đang dùng'}`
+                              : '—'}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10 [html.light_&]:bg-violet-200/70">
                         <div
-                          className={`h-full rounded-full transition-all duration-500 ${gpuVramColors.bar}`}
-                          style={{ width: `${gpuVramWidth}%` }}
+                          className={`h-full rounded-full transition-all duration-500 ${
+                            hasGpuVramTotal ? gpuVramColors.bar : 'bg-violet-400/50'
+                          }`}
+                          style={{ width: `${hasGpuVramTotal ? gpuVramWidth : 0}%` }}
                         />
                       </div>
-                    )}
+                    </div>
 
                     {Array.isArray(server.loadedModels) && server.loadedModels.length > 0 && (
                       <p className="truncate text-[11px] font-medium text-violet-200/85 [html.light_&]:text-violet-800">
