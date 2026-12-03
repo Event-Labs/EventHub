@@ -5,7 +5,7 @@ const { promoCodeSchema, updatePromoCodeSchema, validatePromoCodeSchema, listPro
 class PromotionsController {
   getAvailableEventPromos = async (req, res, next) => {
     try {
-      const data = await promotionsService.getAvailablePromosForPublicEvent(req.params.eventId);
+      const data = await promotionsService.getAvailablePromosForPublicEvent(req.params.eventId, req.user?.sub || null);
       res.status(200).json(ApiResponse.success(data, 'Available event promotions fetched successfully'));
     } catch (err) {
       next(err);
@@ -15,7 +15,7 @@ class PromotionsController {
   validateEventPromo = async (req, res, next) => {
     try {
       const body = validatePromoCodeSchema.parse(req.body);
-      const data = await promotionsService.validatePromoForPublicEvent(req.params.eventId, body);
+      const data = await promotionsService.validatePromoForPublicEvent(req.params.eventId, body, req.user?.sub || null);
       res.status(200).json(ApiResponse.success(data, 'Promo code validated successfully'));
     } catch (err) {
       next(err);

@@ -12,6 +12,7 @@ class PromotionsRepository {
     await client.query('ALTER TABLE promo_codes ALTER COLUMN event_id DROP NOT NULL');
     await client.query('ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS event_ids UUID[] DEFAULT \'{}\'');
     await client.query('ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN NOT NULL DEFAULT false');
+    await client.query('ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now()');
     if (client === db) {
       this.schemaReady = true;
     }
@@ -100,7 +101,7 @@ class PromotionsRepository {
       }
     }
 
-    query += ' ORDER BY pc.start_time DESC';
+    query += ' ORDER BY pc.created_at DESC, pc.start_time DESC NULLS LAST, pc.id DESC';
 
     const { rows } = await db.query(query, params);
     return rows.map((row) => this._mapRow(row));
@@ -141,20 +142,54 @@ class PromotionsRepository {
     `;
   }
 
-  async findAvailableForPublicEvent(eventId) {
+  async findAvailableForPublicEvent(eventId, userId = null) {
     await this.ensureSupportSchema();
+    const params = [eventId];
+    let userUsedFilter = '';
+    if (userId) {
+      params.push(userId);
+      userUsedFilter = `
+        AND NOT EXISTS (
+          SELECT 1
+          FROM orders o_user
+          WHERE o_user.user_id = $${params.length}
+            AND o_user.promo_code_id = pc.id
+            AND o_user.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+        )
+      `;
+    }
     const query = `
       SELECT
         ${this._selectFields('linked_event')}
       ${this._publicEventPromoBaseClause()}
         AND COALESCE(pc.is_hidden, false) = false
-        AND (pc.start_time IS NULL OR pc.start_time <= now())
-        AND (pc.end_time IS NULL OR pc.end_time >= now())
-        AND (pc.usage_limit IS NULL OR pc.used_count < pc.usage_limit)
+        AND pc.start_time IS NOT NULL
+        AND pc.end_time IS NOT NULL
+        AND pc.start_time <= now()
+        AND pc.end_time >= now()
+        AND (pc.usage_limit IS NULL OR COALESCE(pc.used_count, 0) < pc.usage_limit)
+        ${userUsedFilter}
       ORDER BY pc.discount_value DESC, pc.end_time ASC
     `;
-    const { rows } = await db.query(query, [eventId]);
+    const { rows } = await db.query(query, params);
     return rows.map((row) => this._mapRow(row));
+  }
+
+  async hasUserUsedPromo(promoId, userId, client = db) {
+    if (!promoId || !userId) return false;
+    const { rows } = await client.query(
+      `
+      SELECT EXISTS (
+        SELECT 1
+        FROM orders
+        WHERE user_id = $1
+          AND promo_code_id = $2
+          AND status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+      ) AS used
+      `,
+      [userId, promoId],
+    );
+    return Boolean(rows[0]?.used);
   }
 
   async findByCodeForPublicEvent(eventId, code) {
@@ -318,7 +353,7 @@ class PromotionsRepository {
     if (!eventIds.length) return [];
     const { rows } = await db.query(
       `
-      SELECT id, title, organizer_id
+      SELECT id, title, organizer_id, status, approval_status, visibility, display_state, sales_status, start_time, end_time
       FROM events
       WHERE id = ANY($1::uuid[])
         AND organizer_id = $2
@@ -327,6 +362,28 @@ class PromotionsRepository {
       [eventIds, organizerId],
     );
     return rows;
+  }
+
+  async countEligibleEventsByOrganizer(organizerId) {
+    const { rows } = await db.query(
+      `
+      SELECT COUNT(*)::int AS total
+      FROM events
+      WHERE organizer_id = $1
+        AND deleted_at IS NULL
+        AND status = 'PUBLISHED'
+        AND approval_status = 'APPROVED'
+        AND visibility = 'PUBLIC'
+        AND (display_state IS NULL OR display_state = 'VISIBLE')
+        AND (sales_status IS NULL OR sales_status NOT IN ('ENDED', 'CANCELLED'))
+        AND (
+          (end_time IS NULL AND start_time IS NULL)
+          OR COALESCE(end_time, start_time + interval '4 hours') > NOW()
+        )
+      `,
+      [organizerId],
+    );
+    return rows[0]?.total || 0;
   }
 }
 

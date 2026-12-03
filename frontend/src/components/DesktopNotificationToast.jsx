@@ -82,13 +82,13 @@ function getRoleBadge(targetRole) {
       }
     case 'STAFF':
       return {
-        glowClass: 'from-cyan-600/30 to-blue-600/30',
-        borderClass: 'border-cyan-500/35',
+        glowClass: 'from-emerald-600/30 to-teal-600/30',
+        borderClass: 'border-emerald-500/35',
       }
     default:
       return {
-        glowClass: 'from-blue-600/30 to-indigo-600/30',
-        borderClass: 'border-blue-500/35',
+        glowClass: 'from-[#C99A47]/30 to-[#E6C17A]/20',
+        borderClass: 'border-[#E6C17A]/40',
       }
   }
 }
@@ -186,7 +186,7 @@ function DesktopToastItem({ notification, onDismiss, onNavigate, isEnglish }) {
     <div
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
-      className={`group relative pointer-events-auto overflow-hidden rounded-2xl border ${roleInfo.borderClass} bg-[#0A1628]/95 sm:bg-[#071322]/95 backdrop-blur-2xl shadow-[0_16px_40px_rgba(0,0,0,0.65)] ring-1 ring-white/10 transition-all duration-300 hover:scale-[1.02] hover:shadow-[0_20px_50px_rgba(0,0,0,0.8)] cursor-pointer w-full max-w-[380px] sm:max-w-[420px]`}
+      className={`group relative pointer-events-auto overflow-hidden rounded-2xl border ${roleInfo.borderClass} bg-neutral-900/95 backdrop-blur-2xl shadow-[0_16px_40px_rgba(0,0,0,0.65)] ring-1 ring-white/10 transition-all duration-300 hover:scale-[1.02] hover:shadow-[0_20px_50px_rgba(0,0,0,0.8)] cursor-pointer w-full max-w-[380px] sm:max-w-[420px]`}
       onClick={handleClick}
       role="alert"
       aria-live="polite"

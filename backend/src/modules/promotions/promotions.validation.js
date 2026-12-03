@@ -14,7 +14,11 @@ const promoCodeSchema = z.object({
   eventIds: eventIdsSchema.optional(),
   event_ids: eventIdsSchema.optional(),
   applyToAllEvents: z.coerce.boolean().optional(),
-  code: z.string().trim().min(3, "Code must be at least 3 characters").max(50, "Code too long"),
+  code: z
+    .string()
+    .min(3, 'Mã khuyến mãi phải có ít nhất 3 ký tự')
+    .max(50, 'Mã khuyến mãi tối đa 50 ký tự')
+    .regex(/^[A-Za-z0-9]+$/, 'Mã khuyến mãi phải viết liền, chỉ gồm chữ và số (không dấu cách, không ký tự đặc biệt)'),
   discount_type: z.enum(['PERCENTAGE', 'FIXED'], { errorMap: () => ({ message: "Discount type must be PERCENTAGE or FIXED" }) }),
   discount_value: z.coerce.number({ invalid_type_error: "Discount value must be a number" }).positive("Discount value must be positive"),
   min_order_value: z.coerce.number().min(0).optional().nullable(),

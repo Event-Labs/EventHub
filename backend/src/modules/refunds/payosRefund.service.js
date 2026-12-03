@@ -12,6 +12,7 @@ const { decryptRefundBankAccount } = require('../../core/security/piiCrypto');
 const organizerEgressService = require('../egress/organizerEgress.service');
 const { assertEgressIp, payoutAxiosConfig } = require('../payments/payoutEgress');
 const { resolveBankBin: resolveUniversalBankBin } = require('../../common/utils/bankHelper');
+const { isIntermediaryPayerAccount, extractDirectPayerBankInfo } = require('./refundAccountHelper');
 
 const PAYOS_BASE_URL = process.env.PAYOS_BASE_URL || 'https://api-merchant.payos.vn';
 
@@ -340,6 +341,31 @@ class PayOSRefundService {
         success: false,
         error: `Không thể xác định mã ngân hàng (BIN) từ tên "${targetBankName || 'N/A'}". Vui lòng chọn phương thức Chuyển khoản thủ công.`,
         errorCode: 'INVALID_BANK_BIN',
+      };
+    }
+
+    const directPayerInfo = extractDirectPayerBankInfo(paymentOrder, [organizerId]);
+    const isUnverifiedFallback =
+      refundRequest.refund_destination_source === 'PAYER_ACCOUNT' && !refundRequest.bank_account_name;
+    const isIntermediaryTarget =
+      isIntermediaryPayerAccount({
+        accountNumber: targetAccountNumber,
+        accountHolder: refundRequest.bank_account_name,
+      }) ||
+      isUnverifiedFallback ||
+      (directPayerInfo.isIntermediary &&
+        refundRequest.refund_destination_source !== 'CUSTOMER_INPUT' &&
+        !refundRequest.bank_account_name);
+
+    if (isIntermediaryTarget) {
+      logger.warn(
+        `[PAYOS_REFUND] Blocked PayOS payout to intermediary/ewallet account refundId=${refundId} bank="${targetBankName}"`,
+      );
+      return {
+        success: false,
+        error:
+          'Đơn hàng được thanh toán qua ví điện tử / tài khoản trung gian (như ZaloPay), không thể hoàn tiền tự động vào tài khoản nguồn. Vui lòng yêu cầu khách hàng cung cấp số tài khoản ngân hàng cá nhân hoặc chọn "Chuyển khoản thủ công".',
+        errorCode: 'EWALLET_INTERMEDIARY_BLOCKED',
       };
     }
 

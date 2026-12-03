@@ -450,6 +450,14 @@ class OrdersRepository {
           throw new AppError('M\u00e3 khuy\u1ebfn m\u00e3i kh\u00f4ng h\u1ee3p l\u1ec7 cho \u0111\u01a1n h\u00e0ng n\u00e0y.', 400, ErrorCodes.INVALID_INPUT);
         }
 
+        if (await promotionsRepository.hasUserUsedPromo(promo.id, userId, client)) {
+          throw new AppError(
+            'Bạn đã sử dụng mã khuyến mãi này cho một đơn hàng trước đó. Mỗi tài khoản chỉ được sử dụng 1 lần.',
+            400,
+            ErrorCodes.INVALID_INPUT,
+          );
+        }
+
         if (promo.discount_type === 'PERCENTAGE') {
           discountAmount = Math.round((subtotal * Number(promo.discount_value)) / 100);
           if (promo.max_discount !== null && promo.max_discount !== undefined) {
@@ -3038,6 +3046,14 @@ class OrdersRepository {
 
         if (!promo || subtotal < Number(promo.min_order_value || 0)) {
           throw new AppError('Mã khuyến mãi không hợp lệ cho đơn hàng này.', 400, ErrorCodes.INVALID_INPUT);
+        }
+
+        if (await promotionsRepository.hasUserUsedPromo(promo.id, userId, client)) {
+          throw new AppError(
+            'Bạn đã sử dụng mã khuyến mãi này cho một đơn hàng trước đó. Mỗi tài khoản chỉ được sử dụng 1 lần.',
+            400,
+            ErrorCodes.INVALID_INPUT,
+          );
         }
 
         if (promo.discount_type === 'PERCENTAGE') {

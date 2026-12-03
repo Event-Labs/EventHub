@@ -31,16 +31,18 @@ class PromotionsService {
     return this._calculateStatusAndUsage(promo);
   }
 
-  async getAvailablePromosForPublicEvent(eventId) {
-    const promos = await promotionsRepository.findAvailableForPublicEvent(eventId);
-    return promos.map(this._calculateStatusAndUsage);
+  async getAvailablePromosForPublicEvent(eventId, userId = null) {
+    const promos = await promotionsRepository.findAvailableForPublicEvent(eventId, userId);
+    return promos
+      .map((promo) => this._calculateStatusAndUsage(promo))
+      .filter((promo) => promo.status === 'Active');
   }
 
   /**
    * Validates a manually entered promo code (including hidden codes) for a public event,
    * enforcing exact start_time, end_time, usage_limit, and min_order_value.
    */
-  async validatePromoForPublicEvent(eventId, { code, subtotal } = {}) {
+  async validatePromoForPublicEvent(eventId, { code, subtotal } = {}, userId = null) {
     const promo = await promotionsRepository.findByCodeForPublicEvent(eventId, code);
     if (!promo) {
       throw new AppError(
@@ -71,14 +73,25 @@ class PromotionsService {
       );
     }
 
-    if (endTime && now > endTime) {
+    if (!endTime || now > endTime) {
       throw new AppError('Mã khuyến mãi đã hết hạn.', 400, ErrorCodes.INVALID_INPUT);
     }
 
-    const usedCount = Number(promo.used_count || 0);
+    const usedCount = Math.max(Number(promo.used_count || 0), Number(promo.usage_count || 0));
     const usageLimit = (promo.usage_limit !== null && promo.usage_limit !== undefined) ? Number(promo.usage_limit) : null;
     if (usageLimit !== null && usedCount >= usageLimit) {
       throw new AppError('Mã khuyến mãi đã hết lượt sử dụng.', 400, ErrorCodes.INVALID_INPUT);
+    }
+
+    if (userId) {
+      const alreadyUsed = await promotionsRepository.hasUserUsedPromo(promo.id, userId);
+      if (alreadyUsed) {
+        throw new AppError(
+          'Bạn đã sử dụng mã khuyến mãi này cho một đơn hàng trước đó. Mỗi tài khoản chỉ được sử dụng 1 lần.',
+          400,
+          ErrorCodes.INVALID_INPUT,
+        );
+      }
     }
 
     const minOrderValue = Number(promo.min_order_value || 0);
@@ -100,7 +113,32 @@ class PromotionsService {
     return [];
   }
 
-  async _assertOrganizerEvents(eventIds, organizerId) {
+  _isEligiblePromoEvent(event) {
+    if (!event) return false;
+    const status = String(event.status || '').toUpperCase();
+    const approvalStatus = String(event.approval_status || '').toUpperCase();
+    const visibility = String(event.visibility || 'PUBLIC').toUpperCase();
+    const displayState = String(event.display_state || 'VISIBLE').toUpperCase();
+    const salesStatus = String(event.sales_status || '').toUpperCase();
+
+    if (status !== 'PUBLISHED') return false;
+    if (approvalStatus !== 'APPROVED') return false;
+    if (visibility !== 'PUBLIC') return false;
+    if (displayState !== 'VISIBLE') return false;
+    if (['ENDED', 'CANCELLED'].includes(salesStatus)) return false;
+
+    const now = Date.now();
+    const startMs = event.start_time ? new Date(event.start_time).getTime() : null;
+    const endMs = event.end_time
+      ? new Date(event.end_time).getTime()
+      : (startMs !== null ? startMs + 4 * 3600000 : null);
+
+    if (endMs !== null && now > endMs) return false;
+
+    return true;
+  }
+
+  async _assertOrganizerEvents(eventIds, organizerId, allowedExistingIds = new Set()) {
     const uniqueEventIds = [...new Set(eventIds.filter(Boolean))];
     if (!uniqueEventIds.length) return [];
 
@@ -108,6 +146,18 @@ class PromotionsService {
     if (events.length !== uniqueEventIds.length) {
       throw new AppError('Tất cả các sự kiện được chọn phải thuộc quyền sở hữu của nhà tổ chức.', 400, ErrorCodes.INVALID_INPUT);
     }
+
+    const ineligibleEvents = events.filter(
+      (event) => !allowedExistingIds.has(String(event.id)) && !this._isEligiblePromoEvent(event),
+    );
+    if (ineligibleEvents.length > 0) {
+      throw new AppError(
+        'Chỉ được tạo hoặc áp dụng mã khuyến mãi cho các sự kiện đã được duyệt, công khai và chưa kết thúc.',
+        400,
+        ErrorCodes.INVALID_INPUT,
+      );
+    }
+
     return uniqueEventIds;
   }
 
@@ -146,7 +196,10 @@ class PromotionsService {
         normalized.event_id = null;
         normalized.eventIds = [];
       } else {
-        const eventIds = await this._assertOrganizerEvents(explicitEventIds, organizerId);
+        const allowedExistingIds = isCreate
+          ? new Set()
+          : new Set(this._getEventIds(existingPromo || {}).map(String));
+        const eventIds = await this._assertOrganizerEvents(explicitEventIds, organizerId, allowedExistingIds);
         if (!eventIds.length) {
           throw new AppError('Vui lòng chọn ít nhất một sự kiện cho chương trình khuyến mãi.', 400, ErrorCodes.INVALID_INPUT);
         }
@@ -176,6 +229,16 @@ class PromotionsService {
     const organizerId = await this._getOrganizerId(userId);
     this._assertValidTimeRange(data);
     const normalizedData = await this._normalizePromoData(data, organizerId);
+    if (!normalizedData.eventIds || normalizedData.eventIds.length === 0) {
+      const eligibleCount = await promotionsRepository.countEligibleEventsByOrganizer(organizerId);
+      if (eligibleCount === 0) {
+        throw new AppError(
+          'Bạn chưa có sự kiện nào đã được duyệt, công khai và chưa kết thúc để tạo mã khuyến mãi.',
+          400,
+          ErrorCodes.INVALID_INPUT,
+        );
+      }
+    }
     await subscriptionGuard.assertPromoCreationAllowed(organizerId, normalizedData.eventIds || []);
     
     const promoData = {

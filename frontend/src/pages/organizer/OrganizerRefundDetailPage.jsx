@@ -7,11 +7,9 @@ import {
   AlertCircle,
   CheckCircle,
   CreditCard,
-  Building,
   User,
   Mail,
   Phone,
-  Calendar,
   FileText,
   Copy,
   Check,
@@ -542,7 +540,7 @@ export function OrganizerRefundDetailPage() {
                 <div className="flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-base font-bold text-rose-300 [html.light_&]:text-rose-900">
-                      Khách hàng đã gửi khiếu nại: "Tôi chưa nhận được tiền"
+                      Khách hàng đã gửi khiếu nại
                     </h3>
                     {item.disputed_at && (
                       <span className="rounded-lg bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-300 [html.light_&]:bg-rose-100 [html.light_&]:text-rose-800">
@@ -1323,8 +1321,8 @@ export function OrganizerRefundDetailPage() {
                         <AlertCircle className="size-4" /> Có khiếu nại chưa nhận
                       </span>
                     ) : item.status === 'REFUNDED' ? (
-                      <span className="text-amber-400 [html.light_&]:text-amber-600 flex items-center gap-1.5">
-                        <Clock className="size-4" /> Chờ khách xác nhận
+                      <span className="text-amber-400 [html.light_&]:text-amber-600">
+                        Chờ khách xác nhận
                       </span>
                     ) : (
                       <span className="text-slate-400 [html.light_&]:text-slate-500">Chưa hoàn tất chi tiền</span>
@@ -1345,7 +1343,7 @@ export function OrganizerRefundDetailPage() {
 
                 <div className="rounded-xl border border-white/5 bg-[#121c33] p-3.5 space-y-1 [html.light_&]:border-[#C99A47]/20 [html.light_&]:bg-[#FDFBF7] [html.light_&]:shadow-sm">
                   <span className="text-slate-400 [html.light_&]:text-[#536b88]">Số tiền hoàn:</span>
-                  <p className="font-mono font-black text-emerald-400 [html.light_&]:text-emerald-700 text-sm">
+                  <p className="font-mono font-black text-white [html.light_&]:text-[#0D1B2A] text-sm">
                     {formatCurrency(item.refund_amount)}
                   </p>
                 </div>
@@ -1353,7 +1351,7 @@ export function OrganizerRefundDetailPage() {
                 {item.transaction_ref && (
                   <div className="sm:col-span-2 rounded-xl border border-white/5 bg-[#121c33] p-3.5 space-y-1 [html.light_&]:border-[#C99A47]/20 [html.light_&]:bg-[#FDFBF7] [html.light_&]:shadow-sm">
                     <span className="text-slate-400 [html.light_&]:text-[#536b88]">Mã giao dịch ngân hàng / đối soát:</span>
-                    <p className="font-mono font-bold text-amber-300 [html.light_&]:text-amber-800 text-sm">{item.transaction_ref}</p>
+                    <p className="font-mono font-bold text-white [html.light_&]:text-[#0D1B2A] text-sm">{item.transaction_ref}</p>
                   </div>
                 )}
 
@@ -1435,8 +1433,7 @@ export function OrganizerRefundDetailPage() {
               <span className="text-[11px] text-slate-400 [html.light_&]:text-[#536b88] font-semibold uppercase tracking-wider">{isEnglish ? 'Event' : 'Sự kiện'}</span>
               <p className="font-bold text-white [html.light_&]:text-[#0D1B2A] text-sm leading-snug">{isEnglish ? (translatePhrase(item.event?.title, 'en') || item.event?.title || 'N/A') : (item.event?.title || 'N/A')}</p>
               {item.event?.start_time && (
-                <p className="text-[11px] text-slate-400 [html.light_&]:text-[#536b88] flex items-center gap-1.5">
-                  <Calendar className="size-3.5 text-primary [html.light_&]:text-[#C99A47]" />
+                <p className="text-[11px] text-slate-400 [html.light_&]:text-[#536b88]">
                   {formatDateTime(item.event.start_time)}
                 </p>
               )}
@@ -1453,7 +1450,7 @@ export function OrganizerRefundDetailPage() {
               {Number(item.order_ticket_count) > 0 && (
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 [html.light_&]:text-[#536b88]">Tổng số vé trong đơn:</span>
-                  <span className="font-semibold text-amber-400 [html.light_&]:text-amber-800">
+                  <span className="font-semibold text-white [html.light_&]:text-[#0D1B2A]">
                     {item.order_ticket_count} vé
                   </span>
                 </div>
@@ -1461,7 +1458,7 @@ export function OrganizerRefundDetailPage() {
               {item.ticket?.ticket_code && (
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 [html.light_&]:text-[#536b88]">Mã vé liên kết:</span>
-                  <span className="font-mono font-bold text-amber-400 [html.light_&]:text-amber-800">
+                  <span className="font-mono font-bold text-white [html.light_&]:text-[#0D1B2A]">
                     {item.ticket.ticket_code}
                   </span>
                 </div>
@@ -1472,14 +1469,14 @@ export function OrganizerRefundDetailPage() {
                   <span className="font-semibold text-white [html.light_&]:text-[#0D1B2A]">{item.ticket.ticket_type.name}</span>
                 </div>
               )}
-              <div className="flex items-center justify-between border-t border-white/5 [html.light_&]:border-slate-200 pt-2">
-                <span className="text-slate-400 [html.light_&]:text-[#536b88]">Hạn chót hoàn tiền:</span>
+              <div className="flex items-center justify-between gap-3 border-t border-white/5 [html.light_&]:border-slate-200 pt-2">
+                <span className="shrink-0 text-slate-400 [html.light_&]:text-[#536b88]">Hạn chót hoàn tiền:</span>
                 {item.due_at ? (
-                  <span className={`font-semibold ${isOverdue ? 'text-red-400 font-bold' : 'text-slate-200 [html.light_&]:text-[#0D1B2A]'}`}>
+                  <span className={`text-right font-semibold ${isOverdue ? 'text-red-400 font-bold' : 'text-slate-200 [html.light_&]:text-[#0D1B2A]'}`}>
                     {formatDateTime(item.due_at)} {isOverdue && '(Quá hạn)'}
                   </span>
                 ) : (
-                  <span className="text-amber-400 text-[11px] font-medium">Chưa kích hoạt (Chờ khách xác nhận STK)</span>
+                  <span className="text-right text-white [html.light_&]:text-[#0D1B2A] text-[11px] font-medium">Chưa kích hoạt (Chờ khách xác nhận STK)</span>
                 )}
               </div>
             </div>
@@ -1539,9 +1536,8 @@ export function OrganizerRefundDetailPage() {
 
             {/* Bank Receiving Info */}
             {bankInfo && (
-              <div className="rounded-xl border border-white/10 bg-[#1e2a4a] p-3.5 space-y-2 text-xs [html.light_&]:border-amber-400/40 [html.light_&]:bg-amber-50/70 [html.light_&]:shadow-sm">
-                <p className="font-bold text-amber-300 [html.light_&]:text-amber-800 flex items-center gap-1.5">
-                  <Building className="size-4" />
+              <div className="rounded-xl border border-white/5 bg-[#121c33] p-3.5 space-y-2 text-xs [html.light_&]:border-[#C99A47]/20 [html.light_&]:bg-[#FDFBF7] [html.light_&]:shadow-sm">
+                <p className="font-bold text-white [html.light_&]:text-[#0D1B2A]">
                   Tài khoản ngân hàng nhận tiền:
                 </p>
                 <div className="space-y-1 text-slate-200 [html.light_&]:text-[#1B365D] pt-1">

@@ -1880,7 +1880,17 @@ class EventBusinessRulesService {
     const refund = rows[0];
     if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
 
-    if (!['SUBMITTED', 'PROCESSING'].includes(refund.status)) {
+    if (refund.auto_closed_at) {
+      throw new AppError('Yêu cầu hoàn tiền đã tự động hoàn tất sau 72 giờ và không thể khiếu nại.', 400, ErrorCodes.INVALID_INPUT);
+    }
+
+    const alreadyConfirmed = Array.isArray(refund.audit_trail)
+      && refund.audit_trail.some((entry) => entry?.action === 'CONFIRM_REFUND_RECEIVED' || entry?.action === 'CUSTOMER_CONFIRMED');
+    if (alreadyConfirmed) {
+      throw new AppError('Bạn đã xác nhận nhận được tiền hoàn cho yêu cầu này.', 400, ErrorCodes.INVALID_INPUT);
+    }
+
+    if (!['SUBMITTED', 'PROCESSING', 'REFUNDED'].includes(refund.status)) {
       throw new AppError('Chỉ có thể khiếu nại khi yêu cầu hoàn tiền đang được xử lý hoặc đã chi trả.', 400, ErrorCodes.INVALID_INPUT);
     }
 
@@ -1950,7 +1960,7 @@ class EventBusinessRulesService {
     const refund = rows[0];
     if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
 
-    if (!['SUBMITTED', 'PROCESSING'].includes(refund.status)) {
+    if (!['SUBMITTED', 'PROCESSING', 'REFUNDED'].includes(refund.status)) {
       throw new AppError('Yêu cầu hoàn tiền chưa ở trạng thái cho phép xác nhận đã nhận tiền.', 400, ErrorCodes.INVALID_INPUT);
     }
 
