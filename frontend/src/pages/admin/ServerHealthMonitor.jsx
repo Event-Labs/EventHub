@@ -57,10 +57,8 @@ function formatCheckedAt(isoString, isEnglish = false) {
 
 function getGridClass(count) {
   if (count <= 1) return 'grid-cols-1'
-  if (count === 2) return 'grid-cols-1 md:grid-cols-2'
-  if (count === 3) return 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
-  if (count === 4) return 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'
-  return 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5'
+  if (count > 9) return 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
+  return 'grid-cols-1 md:grid-cols-2'
 }
 
 function getUsageColor(percent) {
@@ -130,6 +128,7 @@ export function ServerHealthMonitor() {
   const [healthData, setHealthData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [realtimeEnabled, setRealtimeEnabled] = useState(false)
   const [fetchError, setFetchError] = useState(null)
 
   const mountedRef = useRef(true)
@@ -171,16 +170,23 @@ export function ServerHealthMonitor() {
       loadHealth()
     }, 0)
 
+    return () => {
+      mountedRef.current = false
+      clearTimeout(initialTimer)
+    }
+  }, [loadHealth])
+
+  useEffect(() => {
+    if (!realtimeEnabled) return undefined
+
     const timerId = setInterval(() => {
       loadHealth()
     }, POLL_INTERVAL_MS)
 
     return () => {
-      mountedRef.current = false
-      clearTimeout(initialTimer)
       clearInterval(timerId)
     }
-  }, [loadHealth])
+  }, [realtimeEnabled, loadHealth])
 
   const servers = healthData?.servers || []
   const summary = healthData?.summary || { total: 0, up: 0, down: 0 }
@@ -219,18 +225,48 @@ export function ServerHealthMonitor() {
               )}
             </div>
             <p className="mt-0.5 text-xs font-medium text-subtle">
-              {isEnglish
-                ? `On-demand fan-out monitoring · Auto-refresh every 10s · Last updated: ${checkedAtLabel}`
-                : `Kiểm tra song song trực tiếp · Tự động làm mới mỗi 10s · Cập nhật lúc: ${checkedAtLabel}`}
+              {realtimeEnabled
+                ? isEnglish
+                  ? `On-demand fan-out monitoring · Realtime 10s ON · Last updated: ${checkedAtLabel}`
+                  : `Kiểm tra song song trực tiếp · Đang bật Realtime (10s) · Cập nhật lúc: ${checkedAtLabel}`
+                : isEnglish
+                  ? `On-demand fan-out monitoring · Manual mode (save LB quota) · Last updated: ${checkedAtLabel}`
+                  : `Kiểm tra song song trực tiếp · Chế độ thủ công (tiết kiệm quota LB) · Cập nhật lúc: ${checkedAtLabel}`}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-300 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-100 [html.light_&]:text-slate-700">
-            <span className={`size-2 rounded-full ${fetchError?.isBackendUnreachable ? 'bg-rose-500' : 'bg-emerald-400 animate-pulse'}`} />
-            {isEnglish ? 'Live 10s' : 'Tự động 10s'}
-          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={realtimeEnabled}
+            onClick={() => setRealtimeEnabled((prev) => !prev)}
+            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition cursor-pointer ${
+              realtimeEnabled
+                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 [html.light_&]:border-emerald-400 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700'
+                : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-100 [html.light_&]:text-slate-700'
+            }`}
+          >
+            <span
+              className={`size-2 rounded-full ${
+                fetchError?.isBackendUnreachable
+                  ? 'bg-rose-500'
+                  : realtimeEnabled
+                    ? 'bg-emerald-400 animate-pulse'
+                    : 'bg-slate-400'
+              }`}
+            />
+            <span>
+              {realtimeEnabled
+                ? isEnglish
+                  ? 'Realtime: ON (10s)'
+                  : 'Realtime: BẬT (10s)'
+                : isEnglish
+                  ? 'Realtime: OFF'
+                  : 'Realtime: TẮT'}
+            </span>
+          </button>
 
           <button
             type="button"
