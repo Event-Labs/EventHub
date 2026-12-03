@@ -5,6 +5,7 @@ const {
   decryptIdentityNumber,
   decryptKycOcrData,
 } = require('../../core/security/piiCrypto');
+const { signDocumentUrlForView } = require('../uploads/uploads.service');
 const authRepository = require('../auth/auth.repository');
 const organizersRepository = require('./organizers.repository');
 
@@ -12,10 +13,24 @@ function mapMoney(value) {
   return Number(value || 0);
 }
 
+function signKycDocs(row) {
+  if (!row) return row;
+  return {
+    ...row,
+    legal_document_url: signDocumentUrlForView(row.legal_document_url),
+    business_license_url: signDocumentUrlForView(row.business_license_url),
+    legal_representative_id_url: signDocumentUrlForView(row.legal_representative_id_url),
+    authorization_letter_url: signDocumentUrlForView(row.authorization_letter_url),
+    individual_id_front_url: signDocumentUrlForView(row.individual_id_front_url),
+    individual_id_back_url: signDocumentUrlForView(row.individual_id_back_url),
+    individual_selfie_url: signDocumentUrlForView(row.individual_selfie_url),
+  };
+}
+
 function mapOrganizer(row) {
   if (!row) return null;
 
-  return {
+  return signKycDocs({
     ...row,
     individual_identity_number: row.individual_identity_number
       ? decryptIdentityNumber(row.individual_identity_number, [row.user_id, 'kyc'])
@@ -26,7 +41,7 @@ function mapOrganizer(row) {
     gross_revenue: mapMoney(row.gross_revenue),
     total_discount: mapMoney(row.total_discount),
     plan_price: row.plan_price !== null && row.plan_price !== undefined ? mapMoney(row.plan_price) : null,
-  };
+  });
 }
 
 class AdminOrganizersService {
@@ -62,15 +77,17 @@ class AdminOrganizersService {
         ...item,
         plan_price: item.plan_price !== null && item.plan_price !== undefined ? mapMoney(item.plan_price) : null,
       })),
-      request_history: requestHistory.map((r) => ({
-        ...r,
-        individual_identity_number: r.individual_identity_number
-          ? decryptIdentityNumber(r.individual_identity_number, [r.user_id, organizer.user_id, 'kyc'])
-          : r.individual_identity_number,
-        kyc_ocr_data: r.kyc_ocr_data
-          ? decryptKycOcrData(r.kyc_ocr_data, [r.user_id, organizer.user_id, 'kyc'])
-          : r.kyc_ocr_data,
-      })),
+      request_history: requestHistory.map((r) =>
+        signKycDocs({
+          ...r,
+          individual_identity_number: r.individual_identity_number
+            ? decryptIdentityNumber(r.individual_identity_number, [r.user_id, organizer.user_id, 'kyc'])
+            : r.individual_identity_number,
+          kyc_ocr_data: r.kyc_ocr_data
+            ? decryptKycOcrData(r.kyc_ocr_data, [r.user_id, organizer.user_id, 'kyc'])
+            : r.kyc_ocr_data,
+        }),
+      ),
       payment_channels: paymentChannels.map((channel) => {
         let masked = '****';
         if (channel.bank_account_number) {

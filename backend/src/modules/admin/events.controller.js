@@ -3,6 +3,8 @@ const eventsAdminService = require('./events.service');
 const eventBusinessRulesService = require('../events/eventBusinessRules.service');
 const { fetchDocumentContent } = require('../../common/utils/htmlImageParser.util');
 const { isSafeExternalHttpUrl, safeFetchExternal } = require('../../core/security/htmlSanitizer');
+const { detectFileMagic, sanitizeOriginalFilename } = require('../../core/security/fileValidator');
+const { resolveFetchableDocumentUrl } = require('../uploads/uploads.service');
 const {
   eventIdSchema,
   reviewEventSchema,
@@ -288,12 +290,13 @@ class EventsAdminController {
   previewDocument = async (req, res, next) => {
     try {
       const { url } = req.query;
-      if (!isSafeExternalHttpUrl(url)) {
+      const resolvedUrl = resolveFetchableDocumentUrl(url);
+      if (!isSafeExternalHttpUrl(resolvedUrl)) {
         return res.status(400).send('Invalid document URL');
       }
 
       const { response: remoteResp, buffer } = await safeFetchExternal(
-        url,
+        resolvedUrl,
         { headers: { 'User-Agent': 'EventHub-DocumentPreview/1.0' } },
         { maxBytes: 25 * 1024 * 1024, maxRedirects: 3 },
       );
@@ -302,38 +305,19 @@ class EventsAdminController {
         return res.status(remoteResp.status).send('Cannot fetch document from storage');
       }
 
-      const magic = buffer.subarray(0, 5).toString('latin1');
-      const lowerUrl = url.toLowerCase();
-
-      let contentType = null;
-      let filename = 'document';
-
-      if (magic.startsWith('%PDF-') || lowerUrl.includes('.pdf')) {
-        contentType = 'application/pdf';
-        filename = 'document.pdf';
-      } else if (magic.startsWith('PK\x03\x04') || lowerUrl.includes('.docx')) {
-        contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-        filename = 'document.docx';
-      } else if (magic.startsWith('\xFF\xD8\xFF') || lowerUrl.includes('.jpg') || lowerUrl.includes('.jpeg')) {
-        contentType = 'image/jpeg';
-        filename = 'document.jpg';
-      } else if (magic.startsWith('\x89PNG') || lowerUrl.includes('.png')) {
-        contentType = 'image/png';
-        filename = 'document.png';
-      } else if (magic.startsWith('RIFF') || lowerUrl.includes('.webp')) {
-        contentType = 'image/webp';
-        filename = 'document.webp';
+      const detected = detectFileMagic(buffer);
+      if (!detected.valid || !['pdf', 'docx', 'jpg', 'png', 'webp'].includes(detected.kind)) {
+        return res.status(415).send('Unsupported or unsafe document type');
       }
 
-      if (!contentType) {
-        return res.status(415).send('Unsupported document type');
-      }
+      const filename = sanitizeOriginalFilename(`document.${detected.kind}`);
 
-      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Type', detected.mimeType);
       res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'private, max-age=300');
       return res.send(buffer);
     } catch (err) {
       next(err);
@@ -343,11 +327,12 @@ class EventsAdminController {
   extractDocumentText = async (req, res, next) => {
     try {
       const { url } = req.query;
-      if (!isSafeExternalHttpUrl(url)) {
+      const resolvedUrl = resolveFetchableDocumentUrl(url);
+      if (!isSafeExternalHttpUrl(resolvedUrl)) {
         return res.status(400).json(ApiResponse.error('Invalid document URL', 400));
       }
 
-      const docResult = await fetchDocumentContent(url, {}, 15000);
+      const docResult = await fetchDocumentContent(resolvedUrl, {}, 15000);
       return res.status(200).json(ApiResponse.success(docResult, 'Document text extracted successfully'));
     } catch (err) {
       next(err);

@@ -6,6 +6,10 @@ const {
   encryptRefundBankAccount,
   decryptRefundBankAccount,
 } = require('../../core/security/piiCrypto');
+const {
+  unwrapPrivateDocumentUrl,
+  signDocumentUrlForView,
+} = require('../uploads/uploads.service');
 const logger = require('../../core/logger');
 const refundsRepository = require('./refunds.repository');
 const refundRuleEngine = require('./refundRuleEngine');
@@ -469,7 +473,7 @@ class RefundsService {
         const isManual = action === 'REFUND' || action === 'CONFIRM_REFUNDED' || refund_method === 'MANUAL_BANK_TRANSFER' || Boolean(proof_url || transaction_ref);
 
         let finalTransactionRef = transaction_ref || null;
-        let finalProofUrl = proof_url || null;
+        let finalProofUrl = unwrapPrivateDocumentUrl(proof_url) || null;
         let finalNote = note;
 
         if (!isManual) {
@@ -711,7 +715,7 @@ class RefundsService {
       bank_account_number: bankAccountNumber,
       bank_account_name: row.bank_account_name,
       organizer_note: row.organizer_note,
-      proof_url: row.organizer_proof_url,
+      proof_url: signDocumentUrlForView(row.organizer_proof_url),
       transaction_ref: row.organizer_transaction_ref,
       processed_by_id: row.processed_by_id,
       execution_mode: row.execution_mode,

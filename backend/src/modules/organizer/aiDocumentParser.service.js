@@ -6,6 +6,7 @@ const logger = require('../../core/logger');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
 const { sanitizeRichHtml } = require('../../core/security/htmlSanitizer');
+const { validateUploadedFile } = require('../../core/security/fileValidator');
 
 const PRIMARY_MODEL = process.env.OLLAMA_EXTRACTION_MODEL || 'qwen3-eventhub-Q4_K_M.gguf';
 const FALLBACK_MODEL = process.env.OLLAMA_FALLBACK_MODEL || 'qwen3-eventhub-Q4_K_M.gguf';
@@ -303,16 +304,14 @@ class AiDocumentParserService {
    * @returns {Promise<string>}
    */
   async extractTextFromFile(file) {
-    if (!file || !file.buffer) {
+    if (!file || !file.buffer || file.buffer.length === 0) {
       throw new Error('File không hợp lệ hoặc rỗng');
     }
 
-    const ext = (file.originalname || '').split('.').pop().toLowerCase();
-    const mime = file.mimetype || '';
-
+    const validated = validateUploadedFile(file, 'ai_event_document');
     let rawText = '';
 
-    if (mime === 'application/pdf' || ext === 'pdf') {
+    if (validated.kind === 'pdf') {
       try {
         if (typeof pdfParse === 'function') {
           const parsed = await pdfParse(file.buffer);
@@ -331,11 +330,7 @@ class AiDocumentParserService {
         logger.error(`[AiDocumentParser] Lỗi đọc PDF: ${err.message}`);
         throw new Error(`Không thể đọc nội dung file PDF: ${err.message}`);
       }
-    } else if (
-      mime.includes('wordprocessingml') ||
-      mime.includes('msword') ||
-      ext === 'docx'
-    ) {
+    } else if (validated.kind === 'docx') {
       try {
         const parsed = await mammoth.convertToHtml({ buffer: file.buffer });
         rawText = this._htmlToStructuredMarkdown(parsed.value || '');
@@ -343,7 +338,7 @@ class AiDocumentParserService {
         logger.error(`[AiDocumentParser] Lỗi đọc DOCX: ${err.message}`);
         throw new Error(`Không thể đọc nội dung file Word (.docx): ${err.message}`);
       }
-    } else if (mime.startsWith('text/') || mime.includes('json') || ext === 'txt' || ext === 'md' || ext === 'json') {
+    } else if (validated.kind === 'txt') {
       rawText = file.buffer.toString('utf-8');
     } else {
       throw new Error('Định dạng file không được hỗ trợ. Vui lòng tải file PDF, Word (.docx) hoặc Text (.txt)');

@@ -13,6 +13,10 @@ const {
   decryptIdentityNumber,
   decryptKycOcrData,
 } = require('../../core/security/piiCrypto');
+const {
+  unwrapPrivateDocumentUrl,
+  signDocumentUrlForView,
+} = require('../uploads/uploads.service');
 
 const BUSINESS_EMAIL_VERIFY_PREFIX = 'organizer_business_email_verify:';
 const ORGANIZER_PROFILE_ACCESS_KEY = 'organizer_profile_sensitive_access';
@@ -65,19 +69,19 @@ function mapRequest(row) {
     business_phone: row.business_phone,
     organization_avatar_url: row.organization_avatar_url,
     tax_code: row.tax_code,
-    legal_document_url: row.legal_document_url,
-    business_license_url: row.business_license_url,
+    legal_document_url: signDocumentUrlForView(row.legal_document_url),
+    business_license_url: signDocumentUrlForView(row.business_license_url),
     legal_representative_name: row.legal_representative_name,
     legal_representative_position: row.legal_representative_position,
-    legal_representative_id_url: row.legal_representative_id_url,
-    authorization_letter_url: row.authorization_letter_url,
+    legal_representative_id_url: signDocumentUrlForView(row.legal_representative_id_url),
+    authorization_letter_url: signDocumentUrlForView(row.authorization_letter_url),
     individual_full_name: row.individual_full_name,
     individual_identity_number: row.individual_identity_number
       ? decryptIdentityNumber(row.individual_identity_number, [row.user_id, 'kyc'])
       : row.individual_identity_number,
-    individual_id_front_url: row.individual_id_front_url,
-    individual_id_back_url: row.individual_id_back_url,
-    individual_selfie_url: row.individual_selfie_url,
+    individual_id_front_url: signDocumentUrlForView(row.individual_id_front_url),
+    individual_id_back_url: signDocumentUrlForView(row.individual_id_back_url),
+    individual_selfie_url: signDocumentUrlForView(row.individual_selfie_url),
     individual_tax_code: row.individual_tax_code,
     kyc_ocr_data: row.kyc_ocr_data
       ? decryptKycOcrData(row.kyc_ocr_data, [row.user_id, 'kyc'])
@@ -120,17 +124,17 @@ function buildRequestInput(payload) {
     businessPhone: normalizePhone(payload.business_phone),
     organizationAvatarUrl: payload.organization_avatar_url?.trim() || null,
     taxCode: payload.tax_code?.trim() || null,
-    legalDocumentUrl: payload.legal_document_url?.trim() || null,
-    businessLicenseUrl: payload.business_license_url?.trim() || null,
+    legalDocumentUrl: unwrapPrivateDocumentUrl(payload.legal_document_url?.trim()) || null,
+    businessLicenseUrl: unwrapPrivateDocumentUrl(payload.business_license_url?.trim()) || null,
     legalRepresentativeName: payload.legal_representative_name?.trim() || null,
     legalRepresentativePosition: payload.legal_representative_position?.trim() || null,
-    legalRepresentativeIdUrl: payload.legal_representative_id_url?.trim() || null,
-    authorizationLetterUrl: payload.authorization_letter_url?.trim() || null,
+    legalRepresentativeIdUrl: unwrapPrivateDocumentUrl(payload.legal_representative_id_url?.trim()) || null,
+    authorizationLetterUrl: unwrapPrivateDocumentUrl(payload.authorization_letter_url?.trim()) || null,
     individualFullName: payload.individual_full_name?.trim() || null,
     individualIdentityNumber: payload.individual_identity_number?.trim() || null,
-    individualIdFrontUrl: payload.individual_id_front_url?.trim() || null,
-    individualIdBackUrl: payload.individual_id_back_url?.trim() || null,
-    individualSelfieUrl: payload.individual_selfie_url?.trim() || null,
+    individualIdFrontUrl: unwrapPrivateDocumentUrl(payload.individual_id_front_url?.trim()) || null,
+    individualIdBackUrl: unwrapPrivateDocumentUrl(payload.individual_id_back_url?.trim()) || null,
+    individualSelfieUrl: unwrapPrivateDocumentUrl(payload.individual_selfie_url?.trim()) || null,
     individualTaxCode: payload.individual_tax_code?.trim() || null,
     kycOcrData: payload.kyc_ocr_data || null,
     termsAccepted: payload.terms_accepted,
@@ -348,8 +352,13 @@ class OrganizerRequestsService {
     const changedLabels = [];
 
     fields.forEach(([field, label]) => {
-      const current = firstNonEmpty(organizer[field], sourceRequest[field], '');
-      const incoming = cleanOptional(payload[field], field.endsWith('_url') ? 2000 : 255);
+      const rawCurrent = firstNonEmpty(organizer[field], sourceRequest[field], '');
+      const current = field.endsWith('_url') ? unwrapPrivateDocumentUrl(rawCurrent) : rawCurrent;
+      const rawIncoming = cleanOptional(payload[field], field.endsWith('_url') ? 2000 : 255);
+      const incoming =
+        rawIncoming !== undefined && field.endsWith('_url')
+          ? unwrapPrivateDocumentUrl(rawIncoming)
+          : rawIncoming;
       const next = incoming === undefined ? current || null : incoming;
       nextValues[field] = next;
       if (String(current || '').trim() !== String(next || '').trim()) {

@@ -126,7 +126,7 @@ class NotificationsService {
           email: options.email,
           subject: options.subject || payload.title,
           message: options.message || options.text || payload.content,
-          html: options.html || `<div>${payload.content}</div>`,
+          html: options.html || `<div>${sanitizeRichHtml(payload.content)}</div>`,
           attachments: options.attachments,
         });
 

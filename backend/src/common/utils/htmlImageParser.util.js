@@ -9,6 +9,11 @@
 
 const logger = require('../../core/logger');
 const { safeFetchExternal } = require('../../core/security/htmlSanitizer');
+const {
+  resolveFetchableDocumentUrl,
+  isPrivateCloudinaryUrl,
+  unwrapPrivateDocumentUrl,
+} = require('../../modules/uploads/uploads.service');
 
 /**
  * Trích xuất toàn bộ URL và chuỗi Base64 Image dạng text từ chuỗi HTML / Markdown / Plain text
@@ -176,11 +181,14 @@ async function fetchImageAsBase64(imageUrl, timeoutMs = 8000) {
       return trimmed.replace(/\s+/g, '');
     }
 
-    // 3. Nếu là URL HTTP / HTTPS (hỗ trợ Cloudinary CDN và các CDN khác)
+    // 3. Nếu là URL HTTP / HTTPS (hỗ trợ Cloudinary CDN, Private Cloudinary và các CDN khác)
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      let downloadUrl = trimmed;
+      const unwrapped = unwrapPrivateDocumentUrl(trimmed);
+      let downloadUrl = isPrivateCloudinaryUrl(unwrapped)
+        ? resolveFetchableDocumentUrl(unwrapped)
+        : unwrapped;
 
-      // Hỗ trợ Cloudinary CDN: tự động render trang 1 của PDF sang ảnh JPG nếu thuộc /image/upload/, hoặc tối ưu hóa kích thước ảnh
+      // Hỗ trợ Cloudinary CDN public: tự động render trang 1 của PDF sang ảnh JPG nếu thuộc /image/upload/, hoặc tối ưu hóa kích thước ảnh
       if (downloadUrl.includes('res.cloudinary.com')) {
         if (downloadUrl.toLowerCase().includes('.pdf')) {
           if (downloadUrl.includes('/image/upload/')) {
@@ -298,9 +306,10 @@ async function fetchDocumentContent(documentUrl, fileMeta = {}, timeoutMs = 1500
     const isDocxByExt = lowerUrl.includes('.docx') || lowerName.endsWith('.docx') || fileType.includes('word') || fileType.includes('openxmlformats');
     const isImageByExt = /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(lowerUrl) || /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(lowerName) || fileType.includes('image');
 
-    // 1. Tải binary buffer của tệp từ link Cloudinary / Web (SSRF & size guarded)
+    // 1. Tải binary buffer của tệp từ link Cloudinary / Private Storage / Web (SSRF & size guarded)
+    const fetchTargetUrl = resolveFetchableDocumentUrl(trimmed);
     const { response: rawResponse, buffer } = await safeFetchExternal(
-      trimmed,
+      fetchTargetUrl,
       {
         signal: AbortSignal.timeout(timeoutMs),
         headers: {

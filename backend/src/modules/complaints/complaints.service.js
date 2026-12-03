@@ -7,6 +7,19 @@ const notificationsService = require('../notifications/notifications.service');
 const db = require('../../infrastructure/database/db.client');
 const { sendEmail } = require('../../infrastructure/email/email.service');
 const { escapeHtml } = require('../../core/security/htmlSanitizer');
+const {
+  unwrapPrivateDocumentUrl,
+  signDocumentUrlForView,
+} = require('../uploads/uploads.service');
+
+function mapComplaintEvidence(complaint) {
+  if (!complaint) return complaint;
+  if (!Array.isArray(complaint.evidence_urls)) return complaint;
+  return {
+    ...complaint,
+    evidence_urls: complaint.evidence_urls.map((u) => signDocumentUrlForView(u)),
+  };
+}
 
 class ComplaintsService {
   async createComplaint(userId, payload) {
@@ -96,7 +109,9 @@ class ComplaintsService {
       category,
       title: title.trim(),
       description: description.trim(),
-      evidenceUrls: Array.isArray(evidenceUrls) ? evidenceUrls : [],
+      evidenceUrls: Array.isArray(evidenceUrls)
+        ? evidenceUrls.map((u) => unwrapPrivateDocumentUrl(u)).filter(Boolean)
+        : [],
       contactEmail: finalContactEmail,
       contactPhone: finalContactPhone,
     });
@@ -153,15 +168,20 @@ class ComplaintsService {
       })();
     }
 
-    return complaint;
+    return mapComplaintEvidence(complaint);
   }
 
   async getMyComplaints(userId) {
-    return complaintsRepository.findCustomerComplaints(userId);
+    const list = await complaintsRepository.findCustomerComplaints(userId);
+    return Array.isArray(list) ? list.map(mapComplaintEvidence) : list;
   }
 
   async getAdminComplaints(filters) {
-    return complaintsRepository.findComplaints(filters);
+    const data = await complaintsRepository.findComplaints(filters);
+    if (data && Array.isArray(data.items)) {
+      return { ...data, items: data.items.map(mapComplaintEvidence) };
+    }
+    return data;
   }
 
   async getComplaintById(id, actor = null) {
@@ -180,7 +200,7 @@ class ComplaintsService {
         throw new AppError('Bạn không có quyền xem khiếu nại này.', 403, ErrorCodes.AUTH_FORBIDDEN);
       }
     }
-    return complaint;
+    return mapComplaintEvidence(complaint);
   }
 
   async updateComplaintStatus(id, { status, adminNote, adminUserId }) {

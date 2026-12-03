@@ -24,6 +24,10 @@ const {
   decryptIdentityNumber,
   decryptKycOcrData,
 } = require('../../core/security/piiCrypto');
+const {
+  unwrapPrivateDocumentUrl,
+  signDocumentUrlForView,
+} = require('../uploads/uploads.service');
 
 const ORGANIZER_PROFILE_OTP_KEY = 'organizer_profile_sensitive_otp';
 const ORGANIZER_PROFILE_ACCESS_KEY = 'organizer_profile_sensitive_access';
@@ -52,6 +56,59 @@ function redactSensitiveProfileFields(record) {
     if (field in safe) safe[field] = null;
   });
   return safe;
+}
+
+function mapPermitFilesForView(permitFiles) {
+  if (!Array.isArray(permitFiles)) return permitFiles;
+  return permitFiles.map((item) => {
+    if (!item) return item;
+    if (typeof item === 'string') return signDocumentUrlForView(item);
+    if (typeof item === 'object') {
+      const signedUrl = item.url ? signDocumentUrlForView(item.url) : item.url;
+      const signedSecure = item.secure_url ? signDocumentUrlForView(item.secure_url) : item.secure_url;
+      return {
+        ...item,
+        ...(signedUrl !== undefined ? { url: signedUrl } : {}),
+        ...(signedSecure !== undefined ? { secure_url: signedSecure } : {}),
+      };
+    }
+    return item;
+  });
+}
+
+function normalizePermitFilesForStorage(permitFiles) {
+  if (!Array.isArray(permitFiles)) return permitFiles;
+  return permitFiles.map((item) => {
+    if (!item) return item;
+    if (typeof item === 'string') return unwrapPrivateDocumentUrl(item);
+    if (typeof item === 'object') {
+      const cleanUrl = item.canonical_url
+        ? unwrapPrivateDocumentUrl(item.canonical_url)
+        : item.url
+          ? unwrapPrivateDocumentUrl(item.url)
+          : item.url;
+      const { canonical_url: _dropCanonical, ...rest } = item;
+      return {
+        ...rest,
+        ...(cleanUrl !== undefined ? { url: cleanUrl, secure_url: cleanUrl } : {}),
+      };
+    }
+    return item;
+  });
+}
+
+function signKycDocumentFields(record) {
+  if (!record || typeof record !== 'object') return record;
+  return {
+    ...record,
+    legal_document_url: signDocumentUrlForView(record.legal_document_url),
+    business_license_url: signDocumentUrlForView(record.business_license_url),
+    legal_representative_id_url: signDocumentUrlForView(record.legal_representative_id_url),
+    authorization_letter_url: signDocumentUrlForView(record.authorization_letter_url),
+    individual_id_front_url: signDocumentUrlForView(record.individual_id_front_url),
+    individual_id_back_url: signDocumentUrlForView(record.individual_id_back_url),
+    individual_selfie_url: signDocumentUrlForView(record.individual_selfie_url),
+  };
 }
 
 function mapEvent(row) {
@@ -111,10 +168,19 @@ function mapEvent(row) {
         ? Number(seatingRulesRaw.max_tickets_per_order)
         : 10,
     },
-    refund_policy:
-      typeof row.refund_policy === 'string'
-        ? JSON.parse(row.refund_policy)
-        : row.refund_policy || {},
+    refund_policy: (() => {
+      const parsed =
+        typeof row.refund_policy === 'string'
+          ? JSON.parse(row.refund_policy)
+          : row.refund_policy || {};
+      if (Array.isArray(parsed.permit_files)) {
+        return {
+          ...parsed,
+          permit_files: mapPermitFilesForView(parsed.permit_files),
+        };
+      }
+      return parsed;
+    })(),
     sessions: mappedSessions,
     ticket_types: eventTicketTypes,
   };
@@ -144,10 +210,13 @@ function sanitizeEventPayload(payload) {
     data.require_attendee_info = Boolean(data.require_attendee_info);
   }
   if (data.refund_policy !== undefined) {
-    const input =
+    const rawInput =
       typeof data.refund_policy === 'string'
         ? JSON.parse(data.refund_policy)
         : data.refund_policy || {};
+    const input = Array.isArray(rawInput.permit_files)
+      ? { ...rawInput, permit_files: normalizePermitFilesForStorage(rawInput.permit_files) }
+      : rawInput;
     const allowRefund = Boolean(input.allow_refund);
     if (!allowRefund) {
       data.refund_policy = {
@@ -395,7 +464,7 @@ class OrganizerEventsService {
     if (!rawOrganizer) {
       throw new AppError('Organizer profile not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
-    const organizer = {
+    const organizer = signKycDocumentFields({
       ...rawOrganizer,
       individual_identity_number: rawOrganizer.individual_identity_number
         ? decryptIdentityNumber(rawOrganizer.individual_identity_number, [rawOrganizer.user_id, userId, 'kyc'])
@@ -403,17 +472,19 @@ class OrganizerEventsService {
       kyc_ocr_data: rawOrganizer.kyc_ocr_data
         ? decryptKycOcrData(rawOrganizer.kyc_ocr_data, [rawOrganizer.user_id, userId, 'kyc'])
         : rawOrganizer.kyc_ocr_data,
-    };
+    });
     const rawRequestHistory = await organizerEventsRepository.findProfileRequests(userId, organizer);
-    const requestHistory = rawRequestHistory.map((r) => ({
-      ...r,
-      individual_identity_number: r.individual_identity_number
-        ? decryptIdentityNumber(r.individual_identity_number, [r.user_id, userId, 'kyc'])
-        : r.individual_identity_number,
-      kyc_ocr_data: r.kyc_ocr_data
-        ? decryptKycOcrData(r.kyc_ocr_data, [r.user_id, userId, 'kyc'])
-        : r.kyc_ocr_data,
-    }));
+    const requestHistory = rawRequestHistory.map((r) =>
+      signKycDocumentFields({
+        ...r,
+        individual_identity_number: r.individual_identity_number
+          ? decryptIdentityNumber(r.individual_identity_number, [r.user_id, userId, 'kyc'])
+          : r.individual_identity_number,
+        kyc_ocr_data: r.kyc_ocr_data
+          ? decryptKycOcrData(r.kyc_ocr_data, [r.user_id, userId, 'kyc'])
+          : r.kyc_ocr_data,
+      }),
+    );
     const sourceRequest =
       [...requestHistory]
         .reverse()
