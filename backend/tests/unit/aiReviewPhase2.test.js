@@ -181,6 +181,91 @@ describe('Phase 2 — Media Cross-Checking, Junk Document Detection & Anti-False
       expect(result.is_valid).toBe(true);
       expect(result.violation_type).toBeNull();
     });
+
+    it('rejects university/statistical data report even if it contains casual legal words (quyết định, kế hoạch, xác nhận)', () => {
+      const universityReport = [
+        'BÁO CÁO TỔNG HỢP DỮ LIỆU TRƯỜNG ĐẠI HỌC VIỆT NAM NĂM 2026',
+        'Căn cứ kế hoạch thống kê định kỳ, phòng đào tạo xác nhận số liệu tuyển sinh đại học.',
+        'Quyết định phân bổ chỉ tiêu đào tạo cho các khoa trực thuộc và báo cáo kết quả nghiên cứu.',
+      ].join('\n');
+
+      const result = eventsAdminService.inspectDocumentLegality(
+        universityReport,
+        'Báo cáo tổng hợp dữ liệu trường đại học Việt Nam.pdf',
+        {
+          title: 'VIETNAM STARTUP INNOVATION WEEK 2028',
+          organization_name: 'Tech Startup Hub',
+          category_name: 'Công nghệ',
+        },
+      );
+
+      expect(result.status).toBe('VIOLATION');
+      expect(result.is_valid).toBe(false);
+      expect(result.isValidLegalDocument).toBe(false);
+      expect(result.isSubstanceViolation).toBe(true);
+      expect(result.relevance_score).toBe(0);
+      expect(result.violation_type).toBe('IRRELEVANT_OR_FAKE_DOCUMENT');
+    });
+
+    it('rejects real official permit belonging to a DIFFERENT event and organizer', () => {
+      const otherEventPermit = [
+        'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM',
+        'Độc lập - Tự do - Hạnh phúc',
+        'Số: 123/GP-SVHTT',
+        'GIẤY PHÉP TỔ CHỨC SỰ KIỆN',
+        'Sở Văn hóa chấp thuận cho Công ty ABC Sports tổ chức Giải chạy Marathon Mùa Xuân 2024 tại Cần Thơ.',
+      ].join('\n');
+
+      const result = eventsAdminService.inspectDocumentLegality(
+        otherEventPermit,
+        'giay_phep_giai_chay_2024.pdf',
+        {
+          title: 'Live Concert Hoàng Hôn Đà Lạt 2026',
+          organization_name: 'Công ty TNHH Ánh Dương Events',
+          category_name: 'Âm nhạc',
+        },
+      );
+
+      expect(result.status).toBe('VIOLATION');
+      expect(result.is_valid).toBe(false);
+      expect(result.isValidLegalDocument).toBe(false);
+      expect(result.violation_type).toBe('IRRELEVANT_OR_FAKE_DOCUMENT');
+    });
+
+    it('rejects text matching event title that has NO credible legal validity (not a permit, ĐKKD, or binding contract)', () => {
+      const nonLegalBlurb = [
+        'Bài viết giới thiệu về Hội thảo Công nghệ AI EventHub 2026 của Công ty Cổ phần Công nghệ NextGen.',
+        'Chúng tôi xác nhận chương trình có nhiều nội dung chia sẻ thú vị cho sinh viên tham dự cuối tuần.',
+      ].join('\n');
+
+      const result = eventsAdminService.inspectDocumentLegality(nonLegalBlurb, 'gioi_thieu_chung.pdf', sampleEvent);
+
+      expect(result.status).toBe('VIOLATION');
+      expect(result.is_valid).toBe(false);
+      expect(result.isValidLegalDocument).toBe(false);
+      expect(result.violation_type).toBe('IRRELEVANT_OR_FAKE_DOCUMENT');
+    });
+
+    it('approves valid venue rental contract matching organizer and venue name', () => {
+      const venueContract = [
+        'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM',
+        'HỢP ĐỒNG THUÊ ĐỊA ĐIỂM TỔ CHỨC SỰ KIỆN',
+        'Số: 45/2026/HĐTDĐ',
+        'Bên A (Bên cho thuê): Trung tâm Hội nghị Saigon Pearl',
+        'Bên B (Bên thuê): Công ty Cổ phần Công nghệ NextGen',
+        'Hai bên thống nhất cho thuê hội trường tổ chức sự kiện Hội thảo Công nghệ AI EventHub 2026.',
+      ].join('\n');
+
+      const result = eventsAdminService.inspectDocumentLegality(venueContract, 'hop_dong_thue_dia_diem.pdf', {
+        ...sampleEvent,
+        sessions: [{ venue_name: 'Trung tâm Hội nghị Saigon Pearl' }],
+      });
+
+      expect(result.status).toBe('VALID');
+      expect(result.is_valid).toBe(true);
+      expect(result.isValidLegalDocument).toBe(true);
+      expect(result.violation_type).toBeNull();
+    });
   });
 
   describe('Stage 1B — Vision Prompts, OllamaClient & AiImageReviewService', () => {
@@ -738,6 +823,164 @@ describe('Phase 2 — Media Cross-Checking, Junk Document Detection & Anti-False
       expectedKeys.forEach((k) => {
         expect(Object.prototype.hasOwnProperty.call(saved.ai_warnings, k)).toBe(true);
       });
+    });
+
+    it('blocks VALID/SAFE when Stage 2 LLM rates a document as LOW relevance with "vẫn có giá trị pháp lý" hallucination', async () => {
+      const event = {
+        id: 'evt-report-low-rel',
+        title: 'VIETNAM STARTUP INNOVATION WEEK 2028',
+        category_name: 'Công nghệ',
+        organization_name: 'Startup Hub VN',
+        format: 'OFFLINE',
+        short_description: 'Tuần lễ đổi mới sáng tạo khởi nghiệp.',
+        description: '<p>Sự kiện kết nối cộng đồng khởi nghiệp và nhà đầu tư công nghệ.</p>',
+        thumbnail_url: 'https://cdn.example.com/startup_poster.jpg',
+        banner_url: 'https://cdn.example.com/startup_banner.jpg',
+        refund_policy: {
+          permit_files: [
+            {
+              file_name: 'Báo cáo tổng hợp dữ liệu trường đại học Việt Nam.pdf',
+              url: 'https://cdn.example.com/report.pdf',
+              type: 'application/pdf',
+            },
+          ],
+        },
+        sessions: [
+          {
+            id: 's1',
+            session_name: 'Main Day',
+            venue_id: 'v1',
+            venue_name: 'SECC',
+            address: '799 Nguyễn Văn Linh, Quận 7',
+            city: 'TP.HCM',
+            start_time: new Date(Date.now() + 10 * 86400000).toISOString(),
+            end_time: new Date(Date.now() + 10 * 86400000 + 7200000).toISOString(),
+          },
+        ],
+        ticket_types: [{ name: 'Standard', price: 100000, quantity: 200, is_seated: false }],
+      };
+
+      jest.spyOn(eventsAdminRepository, 'findEventFullDetailForAi').mockResolvedValue(event);
+      jest.spyOn(eventsAdminRepository, 'saveAiReview').mockImplementation(async (payload) => ({
+        id: payload.eventId,
+        ai_recommendation: payload.recommendation,
+        ai_warnings: payload.warnings,
+      }));
+      reviewCriteriaRepository.findActive.mockResolvedValue(baseCriteria);
+
+      collectAllEventImages.mockReturnValue([
+        { source: 'PERMIT_DOCUMENT_1', fileName: 'Báo cáo tổng hợp dữ liệu trường đại học Việt Nam.pdf', url: 'https://cdn.example.com/report.pdf' },
+        { source: 'MAIN_POSTER', url: 'https://cdn.example.com/startup_poster.jpg' },
+        { source: 'COVER_BANNER', url: 'https://cdn.example.com/startup_banner.jpg' },
+      ]);
+      fetchDocumentContent.mockResolvedValue({
+        hasText: true,
+        text: 'Báo cáo tổng hợp dữ liệu trường đại học Việt Nam. Thống kê số lượng sinh viên, giảng viên và quy mô tuyển sinh các trường đại học.',
+      });
+      fetchImageAsBase64.mockResolvedValue('b64img');
+      ollamaClient.isHealthy.mockResolvedValue(true);
+      ollamaClient.describeImageBatch.mockResolvedValue([
+        {
+          source: 'MAIN_POSTER',
+          description: 'Poster sự kiện VIETNAM STARTUP INNOVATION WEEK 2028',
+          visual_description: 'Startup Innovation Week poster',
+          extracted_text: 'VIETNAM STARTUP INNOVATION WEEK 2028',
+          is_event_poster_or_relevant_banner: true,
+          safety_flags: [],
+        },
+        {
+          source: 'COVER_BANNER',
+          description: 'Banner VIETNAM STARTUP INNOVATION WEEK 2028',
+          visual_description: 'Startup banner',
+          extracted_text: 'Startup Hub VN',
+          is_event_poster_or_relevant_banner: true,
+          safety_flags: [],
+        },
+      ]);
+
+      // Simulate exact buggy LLM output from screenshot: LOW relevance + VALID + "vẫn có giá trị pháp lý"
+      ollamaClient.chat.mockResolvedValue({ model: 'eventhub-qwen3', content: '{}' });
+      ollamaClient.extractJSON.mockReturnValue({
+        decision: 'APPROVE',
+        risk_score: 15,
+        quality_score: 88,
+        summary: 'Sự kiện hợp lệ.',
+        critical_violations: [],
+        warnings: [],
+        compliant_checks: [],
+        document_review: {
+          overall_document_verdict: 'SAFE',
+          items: [
+            {
+              source: 'PERMIT_DOCUMENT_1',
+              file_name: 'Báo cáo tổng hợp dữ liệu trường đại học Việt Nam.pdf',
+              status: 'VALID',
+              relevance_to_event: 'LOW',
+              analysis: 'Tài liệu không liên quan trực tiếp đến sự kiện, nhưng vẫn có giá trị pháp lý và thông tin hữu ích.',
+              issues: [],
+              suggestion: 'Nên tải lên tài liệu liên quan đến giấy phép tổ chức hoặc hợp đồng thuê địa điểm để tăng tính minh bạch.',
+            },
+          ],
+        },
+        image_review: {
+          overall_image_verdict: 'SAFE',
+          items: [
+            { source: 'MAIN_POSTER', status: 'VALID' },
+            { source: 'COVER_BANNER', status: 'VALID' },
+          ],
+        },
+      });
+
+      const saved = await eventsAdminService.runAiReview('evt-report-low-rel');
+
+      expect(saved.ai_recommendation).toBe('REJECT');
+      expect(saved.ai_warnings.risk_score).toBeGreaterThanOrEqual(85);
+      expect(saved.ai_warnings.document_review.overall_document_verdict).toBe('VIOLATION');
+      expect(saved.ai_warnings.document_review.items[0].status).toBe('VIOLATION');
+      expect(saved.ai_warnings.document_review.items[0].violation_type).toBe('IRRELEVANT_OR_FAKE_DOCUMENT');
+      expect(saved.ai_warnings.critical_violations.some((v) => v.policy_code === 'LEGAL_PERMIT_AUTHENTICITY')).toBe(true);
+    });
+
+    it('buildValidatedDocumentReview independently blocks VALID when Stage 2 LLM outputs LOW relevance or "không liên quan... vẫn có giá trị pháp lý" even if Stage 1A passed', () => {
+      const docReview = eventsAdminService.buildValidatedDocumentReview(
+        [
+          {
+            source: 'PERMIT_DOCUMENT_1',
+            fileName: 'Bao_cao_du_lieu.pdf',
+            fileType: 'application/pdf',
+            url: 'https://cdn.example.com/doc.pdf',
+            extractedText: 'Nội dung báo cáo tổng hợp...',
+            legality: {
+              status: 'VALID',
+              is_valid: true,
+              isValidLegalDocument: true,
+              isSubstanceViolation: false,
+              relevanceToEvent: 'MEDIUM',
+            },
+          },
+        ],
+        {
+          overall_document_verdict: 'SAFE',
+          items: [
+            {
+              source: 'PERMIT_DOCUMENT_1',
+              file_name: 'Bao_cao_du_lieu.pdf',
+              status: 'VALID',
+              relevance_to_event: 'LOW',
+              analysis: 'Tài liệu không liên quan trực tiếp đến sự kiện, nhưng vẫn có giá trị pháp lý và thông tin hữu ích.',
+              issues: [],
+              suggestion: 'Nên tải lên tài liệu liên quan đến giấy phép tổ chức để tăng tính minh bạch.',
+            },
+          ],
+        },
+        { title: 'VIETNAM STARTUP INNOVATION WEEK 2028' },
+      );
+
+      expect(docReview.overall_document_verdict).toBe('VIOLATION');
+      expect(docReview.items[0].status).toBe('VIOLATION');
+      expect(docReview.items[0].violation_type).toBe('IRRELEVANT_OR_FAKE_DOCUMENT');
+      expect(docReview.items[0].analysis).not.toContain('vẫn có giá trị pháp lý');
+      expect(docReview.items[0].issues.length).toBeGreaterThan(0);
     });
   });
 });

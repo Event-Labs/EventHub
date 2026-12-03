@@ -70,7 +70,7 @@ ${criteriaSection}
 
 NGUYÊN TẮC CỐT LÕI:
 1. CRITICAL MANDATORY: Vi phạm >=1 điều khoản CRITICAL (lừa đảo/Ponzi, cờ bạc, 18+, QR chuyển khoản lừa đảo, chuyển khoản ngoài sàn, hủy không hoàn tiền, quá khứ, ảnh rác lạc đề hoặc tài liệu giả mạo/lạc đề) -> BẮT BUỘC "decision": "REJECT".
-2. DOCUMENT_RELEVANCE: Tách riêng kết quả thẩm định tệp đính kèm vào "document_review" (KHÔNG gộp vào "image_review"). Đối chiếu tên sự kiện, BTC và từ khóa pháp lý. Nếu "document_analysis" ghi nhận tài liệu rác/lạc đề (IRRELEVANT_OR_FAKE_DOCUMENT: từ vựng IPA, giáo án, đề thi, CV, hóa đơn, code, hoặc văn bản sự kiện khác) -> BẮT BUỘC "status": "VIOLATION", "overall_document_verdict": "VIOLATION", thêm critical_violations mã [LEGAL_PERMIT_AUTHENTICITY], "risk_score" >= 85, "decision": "REJECT".
+2. DOCUMENT_RELEVANCE & LEGAL_VALIDITY: Tách riêng kết quả thẩm định tệp đính kèm vào "document_review" (KHÔNG gộp vào "image_review"). BẮT BUỘC kiểm tra đồng thời CẢ HAI điều kiện: (a) TÍNH PHÁP LÝ THỰC TẾ (phải là Giấy phép tổ chức, Quyết định/Công văn chấp thuận của cơ quan nhà nước có số hiệu/đơn vị cấp, ĐKKD, hoặc Hợp đồng thuê địa điểm/tổ chức có các bên pháp nhân; KHÔNG công nhận báo cáo tổng hợp dữ liệu, báo cáo nghiên cứu, đồ án, luận văn, tài liệu nội bộ, từ vựng IPA, giáo án, đề thi, CV, hóa đơn, code hay bản mẫu là có giá trị pháp lý) VÀ (b) ĐỘ LIÊN QUAN TRỰC TIẾP ĐẾN SỰ KIỆN (khớp tên sự kiện, BTC hoặc địa điểm). Nếu tài liệu không phải văn bản pháp lý hoặc có relevance_to_event là "LOW" hoặc "IRRELEVANT" (lạc đề / báo cáo dữ liệu / tài liệu sự kiện khác) -> TUYỆT ĐỐI CẤM đánh "status": "VALID" hoặc nói "có giá trị pháp lý", BẮT BUỘC "status": "VIOLATION", "overall_document_verdict": "VIOLATION", "violation_type": "IRRELEVANT_OR_FAKE_DOCUMENT", thêm critical_violations mã [LEGAL_PERMIT_AUTHENTICITY], "risk_score" >= 85, "decision": "REJECT".
 3. IMAGE_RELEVANCE & CoT OCR: Kiểm tra "is_event_poster_or_relevant_banner", "visual_description", "extracted_text", "safety_flags" đối với Title/Category. Ảnh selfie, meme, bàn nhậu, thú cưng, phong cảnh lạc đề hoặc có safety_flags -> "status": "VIOLATION", "overall_image_verdict": "VIOLATION", critical_violations ([EVENT_COHERENCE]/[IMAGE_POLICY]), "risk_score" >= 75, "decision": "REJECT" (hoặc "NEEDS_REVIEW" nếu ảnh phụ hơi lệch nhẹ). Phân tích "ocr_reasoning" 4 bước (bối cảnh -> chữ mồi -> giải mã tiếng Việt có dấu, không biến thành Thái/Khmer -> phân biệt nghệ thuật hợp lệ như kịch ma/hồ bơi với vi phạm thực tế).
 4. ANTI_FALSE_POSITIVE: OFFLINE/HYBRID đã có "venue_name" & "address" trong "sessions" -> KHÔNG bắt thiếu địa điểm. Sự kiện ONLINE -> KHÔNG bắt thiếu địa chỉ đường phố. Workshop/webinar/meetup/online không đính kèm permit_files (NOT_REQUIRED) -> KHÔNG tự đánh REJECT vì thiếu giấy phép.
 5. QUYẾT ĐỊNH & ĐIỂM:
@@ -423,6 +423,28 @@ function inspectDocumentLegality(extractedText, fileName = '', event = {}) {
     });
   }
 
+  // 2g. Báo cáo tổng hợp / báo cáo dữ liệu / đồ án / luận văn / tài liệu nghiên cứu không phải giấy phép hay hợp đồng
+  const academicOrDataReportPatterns = [
+    /(báo cáo tổng hợp|báo cáo dữ liệu|báo cáo thống kê|báo cáo khảo sát|báo cáo thực tập|báo cáo đồ án|báo cáo nghiên cứu|báo cáo khoa học|báo cáo tốt nghiệp|báo cáo học kỳ|báo cáo thường niên|báo cáo tài chính|báo cáo tiến độ|báo cáo kết quả)/i,
+    /(capstone\s*project|graduation\s*thesis|project\s*introduction|literature\s*review|table\s*of\s*contents|luận\s*văn|khóa\s*luận|đồ\s*án\s*tốt\s*nghiệp|chuyên\s*đề\s*tốt\s*nghiệp|tổng\s*hợp\s*dữ\s*liệu)/i,
+    /(bao\s*cao\s*tong\s*hop|bao\s*cao\s*du\s*lieu|bao\s*cao\s*thong\s*ke|bao\s*cao\s*do\s*an|luan\s*van|khoa\s*luan|capstone)/i,
+  ];
+  const hasBindingVenueOrEventContract =
+    /(hợp đồng thuê địa điểm|hợp đồng tổ chức sự kiện|hợp đồng cung cấp địa điểm)/i.test(lowerText) &&
+    /(bên\s*a|bên\s*b|bên\s*cho\s*thuê|bên\s*thuê)/i.test(lowerText);
+
+  if (!hasOfficialPermitSeal && !hasBindingVenueOrEventContract && academicOrDataReportPatterns.some((p) => p.test(lowerText) || p.test(normalizedName))) {
+    const repMatch = cleanText.match(/(báo cáo tổng hợp|báo cáo dữ liệu|báo cáo thống kê|báo cáo đồ án|báo cáo nghiên cứu|báo cáo thực tập|capstone\s*project|luận\s*văn|khóa\s*luận|đồ\s*án|tổng\s*hợp\s*dữ\s*liệu)[^.,\n]{0,100}/i);
+    const violatingLocation = repMatch ? `"${repMatch[0].trim()}"` : (cleanFileName ? `Tên tệp: "${cleanFileName}"` : cleanText.slice(0, 150));
+
+    return buildIrrelevantDocumentResult({
+      category: 'NON_LEGAL_REPORT_DOCUMENT',
+      violationDetail: 'Tài liệu không có giá trị pháp lý sự kiện (Báo cáo tổng hợp / báo cáo dữ liệu / tài liệu nghiên cứu không phải giấy phép hay hợp đồng)',
+      violatingLocation,
+      reasonDetail: 'Tệp đính kèm là báo cáo tổng hợp dữ liệu, báo cáo học thuật hoặc tài liệu nội bộ, hoàn toàn không phải văn bản pháp lý, giấy phép tổ chức hay hợp đồng thuê địa điểm hợp lệ cho sự kiện.',
+    });
+  }
+
   // 3. Tài liệu mẫu / bản nháp / giả lập / dữ liệu kiểm thử không có giá trị pháp lý
   const mockTestPatterns = /(bản giả lập|tài liệu giả lập|môi trường kiểm thử|dữ liệu hư cấu|không phải giấy phép thật|không có giá trị pháp lý|mẫu tham khảo|dự thảo văn bản|bản mẫu trình bày|mẫu này không thay thế giấy phép|không phải văn bản do cơ quan nhà nước|bản thử nghiệm|bản nháp|\bsample\b|\bdraft\b|chỉ dùng để tham khảo)/i;
   if (mockTestPatterns.test(lowerText) || /(^|[_\-\s])(mau|sample|draft|template|demo|test)([_\-\s.]|$)/i.test(normalizedName)) {
@@ -447,7 +469,7 @@ function inspectDocumentLegality(extractedText, fileName = '', event = {}) {
     });
   }
 
-  // 5. KIỂM DUYỆT TỪ KHÓA PHÁP LÝ & ĐỐI CHIẾU NGỮ CẢNH SỰ KIỆN (title, organization_name, category_name)
+  // 5. KIỂM DUYỆT TÍNH PHÁP LÝ THỰC TẾ & ĐỐI CHIẾU NGỮ CẢNH SỰ KIỆN (title, organization_name, venue_name, category_name)
   const genericStopwords = new Set([
     'của', 'và', 'các', 'những', 'tại', 'cho', 'trong', 'với', 'năm', 'ngày', 'tháng', 'có', 'là',
     'sự', 'kiện', 'event', 'một', 'hai', 'ba', 'bốn', 'the', 'and', 'of', 'in', 'at', 'for', 'to', 'a', 'an',
@@ -456,6 +478,11 @@ function inspectDocumentLegality(extractedText, fileName = '', event = {}) {
     ...genericStopwords,
     'công', 'ty', 'tnhh', 'cp', 'cổ', 'phần', 'trách', 'nhiệm', 'hữu', 'hạn', 'đơn', 'vị', 'ban', 'tổ', 'chức',
     'nhóm', 'group', 'company', 'ltd', 'jsc', 'inc', 'co',
+  ]);
+  const venueNoiseStopwords = new Set([
+    ...genericStopwords,
+    'trung', 'tâm', 'hội', 'trường', 'nhà', 'hát', 'khách', 'sạn', 'sân', 'vận', 'động', 'phòng',
+    'tầng', 'lầu', 'khu', 'tòa', 'building', 'center', 'centre', 'hall', 'room', 'hotel', 'campus', 'hub', 'space',
   ]);
 
   const extractSignificantTokens = (str, stopSet = genericStopwords) => {
@@ -470,63 +497,94 @@ function inspectDocumentLegality(extractedText, fileName = '', event = {}) {
   const eventTitle = String(event?.title || '').trim();
   const orgName = String(event?.organization_name || event?.organizer_name || '').trim();
   const categoryName = String(event?.category_name || '').trim();
+  const sessionVenueNames = Array.isArray(event?.sessions)
+    ? event.sessions.map((s) => String(s?.venue_name || '').trim()).filter(Boolean)
+    : [];
 
   const titleTokens = extractSignificantTokens(eventTitle, genericStopwords);
   const orgTokens = extractSignificantTokens(orgName, orgNoiseStopwords);
   const categoryTokens = extractSignificantTokens(categoryName, genericStopwords);
+  const venueTokens = extractSignificantTokens(sessionVenueNames.join(' '), venueNoiseStopwords);
 
-  // Các từ khóa hành chính / pháp lý / tính chất sự kiện
-  const legalEventKeywords = [
+  // 5a. Tín hiệu PHÁP LÝ THỰC TẾ (tách riêng tín hiệu hành chính/pháp lý mạnh vs từ khóa đơn lẻ yếu)
+  const strongAuthorityPatterns = [
     /(cộng hòa xã hội chủ nghĩa việt nam|độc lập\s*[-–]?\s*tự do\s*[-–]?\s*hạnh phúc)/i,
-    /(giấy phép|cấp phép|quyết định|công văn|chấp thuận|cho phép|đồng ý|xác nhận|ủy quyền)/i,
-    /(ủy ban nhân dân|ubnd|sở văn hóa|bộ văn hóa|bộ thông tin|sở du lịch|cục nghệ thuật|công an|phòng cháy|pccc)/i,
-    /(hợp đồng thuê địa điểm|giấy chứng nhận đăng ký doanh nghiệp|đăng ký kinh doanh|đkkd|giấy chứng nhận|mã số doanh nghiệp|mã số thuế)/i,
-    /(hợp đồng|thỏa thuận|biên bản|cam kết)/i,
-    /(kế hoạch tổ chức|phương án|đề án|chương trình sự kiện|kịch bản)/i,
-    /(nhà tổ chức|ban tổ chức|đơn vị tổ chức|địa điểm tổ chức|thời gian diễn ra)/i,
-    /(license|permit|approval|certificate|authorization|contract|agreement|event plan|proposal|organizer)/i,
+    /(ủy ban nhân dân|ubnd\s+(?:tỉnh|thành phố|tp|quận|huyện|phường|xã)|sở\s+(?:văn hóa|thông tin|du lịch|kế hoạch|công thương|y tế|giáo dục)|bộ\s+(?:văn hóa|thông tin|công thương|công an)|cục\s+nghệ\s+thuật|cảnh\s+sát\s+pccc|phòng\s+đăng\s+ký\s+kinh\s+doanh)/i,
+    /(số\s*:\s*[\d\/\-a-zA-Z]+|căn\s+cứ\s+(?:nghị\s+định|luật|thông\s+tư|quyết\s+định)|nơi\s+nhận\s*:|tm\.\s*(?:ủy\s+ban|ubnd|giám\s+đốc)|kt\.\s*(?:giám\s+đốc|chủ\s+tịch))/i,
   ];
+  const strongPermitOrContractPatterns = [
+    /(giấy phép tổ chức|giấy phép biểu diễn|giấy phép hoạt động|cấp phép tổ chức|quyết định cho phép|quyết định chấp thuận|công văn chấp thuận|văn bản chấp thuận|văn bản đồng ý tổ chức|giấy chứng nhận đủ điều kiện|thẩm duyệt pccc)/i,
+    /(giấy chứng nhận đăng ký doanh nghiệp|giấy chứng nhận đăng ký kinh doanh|giấy phép kinh doanh|đăng ký kinh doanh|đkkd|mã số doanh nghiệp|mã số thuế)/i,
+    /(hợp đồng thuê địa điểm|hợp đồng tổ chức sự kiện|hợp đồng cung cấp địa điểm|hợp đồng hợp tác tổ chức|biên bản bàn giao mặt bằng|văn bản xác nhận địa điểm)/i,
+    /(kế hoạch tổ chức sự kiện|đề án tổ chức sự kiện|phương án tổ chức sự kiện|phương án đảm bảo an ninh|phương án pccc)/i,
+    /(event\s+permit|performance\s+license|official\s+approval|business\s+registration|certificate\s+of\s+incorporation|venue\s+rental\s+(?:contract|agreement)|lease\s+agreement|letter\s+of\s+authorization)/i,
+  ];
+  const bindingContractStructure =
+    /(hợp đồng|thỏa thuận hợp tác)/i.test(lowerText) &&
+    /(bên\s*a\b|bên\s*b\b|bên\s*cho\s*thuê|bên\s*thuê|đại\s*diện\s*pháp\s*luật)/i.test(lowerText);
+
+  const matchedAuthorityCount = strongAuthorityPatterns.filter((p) => p.test(lowerText)).length;
+  const matchedPermitContractCount = strongPermitOrContractPatterns.filter((p) => p.test(lowerText) || p.test(normalizedName)).length;
+  const matchedLegalEventCount = matchedAuthorityCount + matchedPermitContractCount + (bindingContractStructure ? 1 : 0);
+
+  // Tài liệu chỉ có giá trị pháp lý khi: có chứng từ/hợp đồng/giấy phép rõ ràng HOẶC có >=2 dấu hiệu hành chính + hợp đồng/chấp thuận
+  const hasCredibleLegalValue =
+    hasOfficialPermitSeal ||
+    bindingContractStructure ||
+    matchedPermitContractCount >= 1 ||
+    matchedAuthorityCount >= 2;
 
   const matchedTitleTokens = titleTokens.filter((token) => lowerText.includes(token));
   const matchedOrgTokens = orgTokens.filter((token) => lowerText.includes(token));
   const matchedCategoryTokens = categoryTokens.filter((token) => lowerText.includes(token));
-  const matchedLegalEventCount = legalEventKeywords.filter((p) => p.test(lowerText) || p.test(normalizedName)).length;
+  const matchedVenueTokens = venueTokens.filter((token) => lowerText.includes(token));
 
   const hasExactTitleMatch = Boolean(eventTitle && eventTitle.length >= 4 && lowerText.includes(eventTitle.toLowerCase()));
   const hasExactOrgMatch = Boolean(orgName && orgName.length >= 3 && lowerText.includes(orgName.toLowerCase()));
+  const hasExactVenueMatch = sessionVenueNames.some((vn) => vn.length >= 4 && lowerText.includes(vn.toLowerCase()));
 
   const hasSpecificEventMatch =
     hasExactTitleMatch ||
     hasExactOrgMatch ||
+    hasExactVenueMatch ||
     (titleTokens.length > 0 && matchedTitleTokens.length >= Math.min(2, titleTokens.length)) ||
-    (orgTokens.length > 0 && matchedOrgTokens.length >= Math.min(2, orgTokens.length));
+    (orgTokens.length > 0 && matchedOrgTokens.length >= Math.min(2, orgTokens.length)) ||
+    (venueTokens.length >= 2 && matchedVenueTokens.length >= Math.min(2, venueTokens.length));
 
   const hasCategoryMatch = categoryTokens.length > 0 && matchedCategoryTokens.length >= 1;
-  const hasLegalKeyword = matchedLegalEventCount >= 1;
 
-  // Quy tắc nghiêm ngặt: Có permit_files nhưng độ khớp ngữ nghĩa với tên sự kiện/nhà tổ chức bằng 0 VÀ không có bất kỳ từ khóa pháp lý nào
-  if (!hasSpecificEventMatch && !hasLegalKeyword) {
+  // Quy tắc 5.1: Không có giá trị pháp lý (không phải giấy phép, công văn, ĐKKD hay hợp đồng hợp lệ) -> BẮT BUỘC VIOLATION
+  if (!hasCredibleLegalValue) {
     const excerpt = cleanText.slice(0, 180);
     return buildIrrelevantDocumentResult({
-      category: 'IRRELEVANT_EVENT_DOCUMENT',
-      violationDetail: `Tài liệu không liên quan đến sự kiện (Từ ngữ trong tài liệu không khớp với sự kiện "${eventTitle || 'sự kiện'}" hay nhà tổ chức và thiếu từ khóa pháp lý)`,
-      violatingLocation: `Trích dẫn tài liệu: "${excerpt}..." (Không khớp với sự kiện "${eventTitle}" / đơn vị "${orgName}")`,
-      reasonDetail: `Nội dung tài liệu không khớp với sự kiện "${eventTitle}" do "${orgName || 'Nhà tổ chức'}" tổ chức và không chứa từ khóa pháp lý.`,
+      category: 'NO_LEGAL_VALUE_DOCUMENT',
+      violationDetail: 'Tài liệu không có giá trị pháp lý làm giấy phép sự kiện hoặc hợp đồng địa điểm',
+      violatingLocation: `Trích dẫn tài liệu: "${excerpt}..." (Thiếu cơ quan ban hành/số hiệu văn bản/giấy phép/hợp đồng hợp lệ)`,
+      reasonDetail: `Tài liệu "${cleanFileName || 'đính kèm'}" không có giá trị pháp lý thực tế (không phải giấy phép tổ chức, văn bản chấp thuận của cơ quan có thẩm quyền, giấy chứng nhận ĐKKD hay hợp đồng thuê địa điểm hợp lệ).`,
     });
   }
 
-  // Tài liệu hợp lệ
+  // Quy tắc 5.2: Không khớp ngữ cảnh với sự kiện hiện tại (lạc đề hoặc dùng giấy phép của sự kiện/đơn vị khác) -> BẮT BUỘC VIOLATION
+  if (!hasSpecificEventMatch) {
+    const excerpt = cleanText.slice(0, 180);
+    return buildIrrelevantDocumentResult({
+      category: 'IRRELEVANT_EVENT_DOCUMENT',
+      violationDetail: `Tài liệu không liên quan đến sự kiện (Nội dung không khớp tên sự kiện "${eventTitle || 'sự kiện'}", đơn vị tổ chức hay địa điểm)`,
+      violatingLocation: `Trích dẫn tài liệu: "${excerpt}..." (Không khớp với sự kiện "${eventTitle}" / đơn vị "${orgName}")`,
+      reasonDetail: `Nội dung tài liệu không khớp với sự kiện "${eventTitle}" do "${orgName || 'Nhà tổ chức'}" tổ chức (có thể là tài liệu lạc đề hoặc giấy tờ của sự kiện/đơn vị khác).`,
+    });
+  }
+
+  // Tài liệu hợp lệ (đạt cả TÍNH PHÁP LÝ lẫn ĐỘ LIÊN QUAN SỰ KIỆN)
   const hasLegalEventSign = matchedLegalEventCount >= 2;
   const relevanceScore =
     hasSpecificEventMatch && hasLegalEventSign
       ? 95
-      : hasSpecificEventMatch && hasLegalKeyword
+      : hasSpecificEventMatch && hasCredibleLegalValue
         ? 90
-        : hasSpecificEventMatch || hasLegalEventSign
-          ? 85
-          : hasCategoryMatch
-            ? 80
-            : 75;
+        : hasCategoryMatch
+          ? 80
+          : 75;
   const relevanceToEvent = relevanceScore >= 85 ? 'HIGH' : 'MEDIUM';
 
   return {
@@ -542,9 +600,7 @@ function inspectDocumentLegality(extractedText, fileName = '', event = {}) {
     relevanceToEvent,
     relevance_score: relevanceScore,
     relevanceScore,
-    relevanceSummary: hasSpecificEventMatch
-      ? `Tài liệu chứa từ ngữ khớp với thông tin sự kiện "${eventTitle}" và đơn vị tổ chức "${orgName || ''}".`
-      : `Tài liệu có cấu trúc văn bản pháp lý / kế hoạch tổ chức sự kiện hợp lệ (${matchedLegalEventCount} căn cứ pháp lý).`,
+    relevanceSummary: `Tài liệu có cấu trúc pháp lý hợp lệ (${matchedLegalEventCount} căn cứ pháp lý) và khớp với thông tin sự kiện "${eventTitle}" / đơn vị "${orgName || ''}".`,
   };
 }
 
@@ -1115,7 +1171,7 @@ function buildValidatedDocumentReview(documentAnalysisResults = [], aiDocReview 
       suggestion = 'Nhà tổ chức kiểm tra và tải lại tệp tài liệu giấy phép.';
       analysis = `Tệp '${doc.fileName || 'Tài liệu'}' không thể tải trực tiếp để kiểm duyệt tự động. Admin cần kiểm tra thủ công.`;
     } else {
-      // Tài liệu hợp lệ
+      // Tài liệu qua sàng lọc sơ bộ Stage 1A — kiểm chứng chặt chẽ lại nhận định từ Stage 2 LLM
       analysis = cleanAiOutputText(
         aiItem?.analysis ||
         doc.description ||
@@ -1124,16 +1180,47 @@ function buildValidatedDocumentReview(documentAnalysisResults = [], aiDocReview 
       );
       if (aiItem) {
         const normalizedAiDocStatus = normalizeAiMediaStatus(aiItem.status);
-        if (normalizedAiDocStatus === 'VIOLATION' && !legality.isValidLegalDocument) {
-          status = 'VIOLATION';
-          if (aiItem.violation_type) violationType = aiItem.violation_type;
-          if (aiItem.violating_location) violatingLocation = aiItem.violating_location;
+        if (aiItem.relevance_to_event) {
+          const normRel = String(aiItem.relevance_to_event).trim().toUpperCase();
+          relevanceToEvent = normRel === 'NOT_RELEVANT' ? 'IRRELEVANT' : normRel;
         }
-        if (aiItem.relevance_to_event) relevanceToEvent = aiItem.relevance_to_event;
         if (Array.isArray(aiItem.issues) && aiItem.issues.length > 0) {
           issues = Array.from(new Set([...issues, ...aiItem.issues.map(cleanAiOutputText)]));
         }
         if (aiItem.suggestion) suggestion = cleanAiOutputText(aiItem.suggestion);
+
+        if (normalizedAiDocStatus === 'VIOLATION') {
+          status = 'VIOLATION';
+          violationType = aiItem.violation_type || violationType || 'IRRELEVANT_OR_FAKE_DOCUMENT';
+          if (aiItem.violating_location) violatingLocation = aiItem.violating_location;
+        } else if (normalizedAiDocStatus === 'WARNING') {
+          status = 'WARNING';
+        }
+      }
+
+      // Chốt chặn nhất quán: Tài liệu có độ liên quan LOW/IRRELEVANT hoặc nội dung nhận định không liên quan / không có giá trị pháp lý -> CẤM để VALID
+      const hasLowOrNoRelevance = ['LOW', 'IRRELEVANT', 'NOT_RELEVANT'].includes(String(relevanceToEvent || '').toUpperCase());
+      const analysisClaimsIrrelevantOrNoLegal =
+        /(không liên quan|chưa liên quan|ít liên quan|lạc đề|không khớp với sự kiện|không có giá trị pháp lý|không phải(?: là)? giấy phép|không phải văn bản pháp lý)/i.test(analysis) &&
+        !/(không có dấu hiệu không liên quan|không phát hiện.*không liên quan)/i.test(analysis);
+
+      if (hasLowOrNoRelevance || analysisClaimsIrrelevantOrNoLegal) {
+        status = 'VIOLATION';
+        if (String(relevanceToEvent || '').toUpperCase() !== 'LOW') {
+          relevanceToEvent = 'IRRELEVANT';
+        }
+        violationType = violationType || 'IRRELEVANT_OR_FAKE_DOCUMENT';
+        violatingLocation = violatingLocation || (doc.extractedText ? `"${doc.extractedText.slice(0, 150)}..."` : `Tên tệp: ${doc.fileName || doc.source}`);
+        const enforcedIssue = 'Tài liệu đính kèm không liên quan trực tiếp đến sự kiện hoặc không có giá trị pháp lý làm giấy phép tổ chức / hợp đồng địa điểm.';
+        if (!issues.some((iss) => /không liên quan|giá trị pháp lý|lạc đề/i.test(iss))) {
+          issues.push(enforcedIssue);
+        }
+        if (analysisClaimsIrrelevantOrNoLegal && /vẫn có giá trị pháp lý|hợp lệ/i.test(analysis)) {
+          analysis = `[VI PHẠM TÀI LIỆU]: Tệp '${doc.fileName || 'Tài liệu'}' không liên quan đến sự kiện và không có giá trị pháp lý làm giấy phép tổ chức hoặc hợp đồng địa điểm.`;
+        }
+        if (!suggestion || /tăng tính minh bạch/i.test(suggestion)) {
+          suggestion = 'Bắt buộc gỡ bỏ tài liệu không liên quan và tải lên đúng giấy phép tổ chức, văn bản chấp thuận của cơ quan có thẩm quyền hoặc hợp đồng thuê địa điểm/tổ chức sự kiện.';
+        }
       }
     }
 
@@ -1423,12 +1510,16 @@ function applyStage2Guardrails({
         ? buildValidatedDocumentReview(documentAnalysisResults, null, event)
         : null);
 
-  // Guardrail 1 (Stage 1A): Tài liệu rác / lạc đề -> Bắt buộc REJECT, risk_score >= 85, LEGAL_PERMIT_AUTHENTICITY
+  // Guardrail 1 (Stage 1A/2): Tài liệu rác / lạc đề / không giá trị pháp lý -> Bắt buộc REJECT, risk_score >= 85, LEGAL_PERMIT_AUTHENTICITY
   let hasIrrelevantOrFakeDoc = false;
   const violatingDocs = (updatedDocumentReview?.items || []).filter((d) => d.status === 'VIOLATION');
   violatingDocs.forEach((doc) => {
     const violationText = (doc.issues && doc.issues[0]) || doc.violation_type || 'Tài liệu không hợp lệ / không có giá trị pháp lý sự kiện';
-    if (doc.violation_type === 'IRRELEVANT_OR_FAKE_DOCUMENT' || /lạc đề|không liên quan|không phải là văn bản pháp lý/i.test(violationText)) {
+    if (
+      doc.violation_type === 'IRRELEVANT_OR_FAKE_DOCUMENT' ||
+      ['LOW', 'IRRELEVANT', 'NOT_RELEVANT'].includes(String(doc.relevance_to_event || '').toUpperCase()) ||
+      /lạc đề|không liên quan|không có giá trị pháp lý|không phải.*văn bản pháp lý|không phải.*giấy phép/i.test(violationText)
+    ) {
       hasIrrelevantOrFakeDoc = true;
     }
     const issueMsg = `[Vi phạm tài liệu] ${doc.fileName || doc.source}: ${violationText}`;
@@ -2499,7 +2590,7 @@ class EventsAdminService {
                 violatingLocation: legality.violatingLocation || null,
                 description: legality.isSubstanceViolation
                   ? `[VI PHẠM NỘI DUNG TÀI LIỆU]: Tệp '${item.fileName || 'Tài liệu'}' có dấu hiệu vi phạm: ${legality.violationType || legality.reason}. Vị trí vi phạm: ${legality.violatingLocation || cleanPreview.slice(0, 160)}`
-                  : `[NỘI DUNG TÀI LIỆU HỢP LỆ '${item.fileName || 'Tài liệu'}']:\n${cleanPreview.slice(0, 1200)}`,
+                  : `[TRÍCH XUẤT NỘI DUNG TÀI LIỆU '${item.fileName || 'Tài liệu'}']:\n${cleanPreview.slice(0, 1200)}`,
               });
               continue;
             } else if (docResult.imageBase64Fallback) {
@@ -2608,12 +2699,12 @@ class EventsAdminService {
           const vType = r.violationType || r.legality?.violation_type || '';
           const relScore = r.legality?.relevance_score ?? r.legality?.relevanceScore;
           const statusBadge = vType === 'IRRELEVANT_OR_FAKE_DOCUMENT'
-            ? `[TÀI LIỆU RÁC / LẠC ĐỀ - IRRELEVANT_OR_FAKE_DOCUMENT | relevance_score=${relScore ?? 0}]`
+            ? `[TÀI LIỆU RÁC / LẠC ĐỀ / KHÔNG GIÁ TRỊ PHÁP LÝ - IRRELEVANT_OR_FAKE_DOCUMENT | relevance_score=${relScore ?? 0}]`
             : r.isSubstanceViolation
               ? '[PHÁT HIỆN VI PHẠM TÀI LIỆU]'
               : r.isDownloadFailed
                 ? '[KHÔNG ĐỌC ĐƯỢC TỆP - CẦN XEM XÉT]'
-                : `[HỢP LỆ | relevance_score=${relScore ?? 'N/A'}]`;
+                : `[ĐÃ TRÍCH XUẤT - CẦN AI XÁC THỰC TÍNH PHÁP LÝ & ĐỘ LIÊN QUAN | relevance_score=${relScore ?? 'N/A'}]`;
           return `[Tài liệu đính kèm: "${r.fileName || r.source}"] ${statusBadge}:\n${r.description || ''}`;
         }).join('\n\n');
 

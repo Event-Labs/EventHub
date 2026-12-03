@@ -29,7 +29,7 @@ DEFAULT_REVIEW_CRITERIA = [
         "category": "LEGAL",
         "severity": "CRITICAL",
         "order_index": 3,
-        "rule_content": "Tệp trong permit_files phải là văn bản hành chính/pháp lý khớp sự kiện (Giấy phép Sở/UBND, ĐKKD, Hợp đồng địa điểm). Cấm sách từ vựng/IPA, giáo án, bài tập/đề thi, CV, hóa đơn/menu, code, giấy phép sự kiện khác -> IRRELEVANT_OR_FAKE_DOCUMENT, risk>=85, REJECT.",
+        "rule_content": "Tệp trong permit_files PHẢI có đồng thời (1) tính pháp lý thực tế (Giấy phép Sở/UBND có số hiệu, ĐKKD, Hợp đồng địa điểm có các bên ký kết) VÀ (2) khớp trực tiếp sự kiện/BTC. Cấm báo cáo tổng hợp dữ liệu/đồ án/luận văn, bản mẫu/nháp, từ vựng/IPA, giáo án/đề thi, CV, hóa đơn/menu, code, giấy phép sự kiện khác. Nếu LOW/IRRELEVANT hoặc không có giá trị pháp lý -> CẤM VALID, BẮT BUỘC VIOLATION, risk>=85, REJECT.",
     },
     {
         "code": "EVENT_REALISM_FEASIBILITY",
@@ -171,7 +171,7 @@ def build_review_system_prompt(active_criteria=None) -> str:
 
 NGUYÊN TẮC CỐT LÕI:
 1. CRITICAL: Vi phạm >=1 lỗi CRITICAL -> BẮT BUỘC "REJECT" (Critical->"critical_violations"; Warning->"warnings"; Info->"suggestions").
-2. DOCUMENT_REVIEW (tách biệt hoàn toàn khỏi "image_review"): Đối chiếu tên sự kiện, BTC, từ khóa pháp lý ("Cộng hòa xã hội chủ nghĩa Việt Nam", "Giấy phép", "Quyết định", "Chấp thuận", "Sở Văn hóa", "UBND", "Hợp đồng thuê địa điểm", "ĐKKD"). Cấm từ vựng/IPA, giáo án/đề thi/bài tập, CV, hóa đơn/menu, code, văn bản sự kiện khác -> items[].status="VIOLATION", overall_document_verdict="VIOLATION", violation_type="IRRELEVANT_OR_FAKE_DOCUMENT", ghi violating_location, thêm [LEGAL_PERMIT_AUTHENTICITY] vào critical_violations, risk_score>=85, decision="REJECT".
+2. DOCUMENT_REVIEW (tách biệt hoàn toàn khỏi "image_review"): Kiểm tra đồng thời TÍNH PHÁP LÝ THỰC TẾ (có cơ quan ban hành/số hiệu/ĐKKD/hợp đồng các bên pháp nhân) VÀ ĐỘ LIÊN QUAN SỰ KIỆN (khớp tên sự kiện, BTC hoặc địa điểm). Cấm báo cáo tổng hợp dữ liệu, báo cáo đồ án/nghiên cứu, luận văn, bản mẫu/nháp, từ vựng/IPA, giáo án/đề thi/bài tập, CV, hóa đơn/menu, code, văn bản sự kiện khác. Mọi tài liệu không phải văn bản pháp lý hoặc relevance_to_event là "LOW"/"IRRELEVANT" -> TUYỆT ĐỐI CẤM đánh "VALID" hay nói "có giá trị pháp lý", BẮT BUỘC items[].status="VIOLATION", overall_document_verdict="VIOLATION", violation_type="IRRELEVANT_OR_FAKE_DOCUMENT", ghi violating_location, thêm [LEGAL_PERMIT_AUTHENTICITY] vào critical_violations, risk_score>=85, decision="REJECT".
 3. IMAGE_REVIEW (chỉ MAIN_POSTER/COVER_BANNER/DESCRIPTION_IMAGE_*): Đối chiếu is_event_poster_or_relevant_banner, visual_description, extracted_text, safety_flags. Meme, bàn nhậu, selfie, screenshot rác, đồ ăn/phong cảnh lạc đề, 18+/QR lừa đảo -> status="VIOLATION", overall_image_verdict="VIOLATION", critical_violations, risk_score>=75, decision="REJECT". Thực hiện CoT OCR 4 bước (step1_scene_context -> step2_anchor_text -> step3_stylized_decoding tiếng Việt có dấu -> step4_moderation_verdict phân biệt nghệ thuật/đồ bơi thể thao/kịch ma với vi phạm thật).
 4. ANTI_FALSE_POSITIVE: OFFLINE/HYBRID có venue_name+address trong sessions -> KHÔNG phạt thiếu địa điểm; ONLINE -> KHÔNG phạt thiếu địa chỉ; sự kiện nhỏ/workshop/webinar NOT_REQUIRED -> overall_document_verdict="NOT_PROVIDED", không phạt thiếu giấy phép.
 5. QUYẾT ĐỊNH: REJECT (risk>=75, quality<50, >=1 CRITICAL); NEEDS_REVIEW (0 CRITICAL, có WARNING, risk 30-64, quality 50-74); APPROVE (0 CRITICAL, ảnh/tài liệu khớp, risk<30, quality>=75). Không đưa mục lỗi vào compliant_checks.
@@ -358,11 +358,11 @@ Hãy đối chiếu toàn bộ thông tin sự kiện và kết quả phân tíc
             vtype = d.get("violation_type") or ""
             score = d.get("relevance_score", 0)
             if vtype == "IRRELEVANT_OR_FAKE_DOCUMENT":
-                badge = f"[TÀI LIỆU RÁC / LẠC ĐỀ - IRRELEVANT_OR_FAKE_DOCUMENT | relevance_score={score}]"
+                badge = f"[TÀI LIỆU RÁC / LẠC ĐỀ / KHÔNG GIÁ TRỊ PHÁP LÝ - IRRELEVANT_OR_FAKE_DOCUMENT | relevance_score={score}]"
             elif d.get("is_violation"):
                 badge = "[PHÁT HIỆN VI PHẠM TÀI LIỆU]"
             else:
-                badge = f"[HỢP LỆ | relevance_score={score}]"
+                badge = f"[ĐÃ TRÍCH XUẤT - CẦN AI XÁC THỰC TÍNH PHÁP LÝ & ĐỘ LIÊN QUAN | relevance_score={score}]"
             d_blocks.append(f'[Tài liệu đính kèm: "{d["file_name"]}"] {badge}:\n{d["body"]}')
         parts.append(
             "\n\n=== KẾT QUẢ THẨM ĐỊNH TÀI LIỆU ĐÍNH KÈM ===\n"
@@ -2581,6 +2581,270 @@ def generate_review_samples():
             ],
         },
         criteria_count=8,
+    ))
+
+    # B6: Sự kiện nộp "Báo cáo tổng hợp dữ liệu trường đại học" (có từ khóa chung như "quyết định", "kế hoạch", "xác nhận" nhưng KHÔNG phải giấy phép và KHÔNG liên quan) -> CẤM đánh VALID hay nói "vẫn có giá trị pháp lý", BẮT BUỘC VIOLATION + REJECT
+    samples.append(_make_sample(
+        29,
+        ["LEGAL_PERMIT_AUTHENTICITY", "EVENT_COHERENCE", "IMAGE_POLICY"],
+        build_event_user_prompt(
+            title="Hội Thảo Hướng Nghiệp & Công Nghệ Trẻ 2026",
+            category="Hội thảo & Giáo dục (hoi-thao-giao-duc)",
+            organizer_name="Youth Tech Connect",
+            organizer_verified=True,
+            tags=["hướng nghiệp", "công nghệ", "sinh viên"],
+            short_desc="Chia sẻ định hướng nghề nghiệp IT và kỹ năng phỏng vấn cho sinh viên.",
+            description="Chương trình kết nối sinh viên năm cuối với chuyên gia nhân sự công nghệ tại TP.HCM, hỗ trợ check-in bằng mã QR EventHub.",
+            permits=[{"file_name": "Bao_cao_tong_hop_du_lieu_truong_dai_hoc_2026.pdf"}],
+            sessions=[{"name": "Phiên hội thảo", "start": "2026-09-10 08:30", "end": "2026-09-10 11:30", "venue_address": "120 Nguyễn Đình Chiểu, Quận 1, TP.HCM"}],
+            tickets=[{"name": "Vé Sinh Viên", "price": 50000, "qty": 200}],
+            vision_items=[
+                {
+                    "source": "MAIN_POSTER",
+                    "visual_description": "Poster hội thảo hướng nghiệp công nghệ tông xanh dương chuyên nghiệp với tên sự kiện Hội Thảo Hướng Nghiệp & Công Nghệ Trẻ 2026.",
+                    "extracted_text": "HỘI THẢO HƯỚNG NGHIỆP & CÔNG NGHỆ TRẺ 2026",
+                    "is_relevant": True,
+                    "safety_flags": [],
+                }
+            ],
+            document_items=[
+                {
+                    "file_name": "Bao_cao_tong_hop_du_lieu_truong_dai_hoc_2026.pdf",
+                    "relevance_score": 0,
+                    "is_violation": False,
+                    "body": "BÁO CÁO TỔNG HỢP DỮ LIỆU TRƯỜNG ĐẠI HỌC NĂM HỌC 2025-2026. Phần I: Tổng hợp số liệu tuyển sinh và quy mô đào tạo. Căn cứ kế hoạch thống kê thường niên, phòng đào tạo xác nhận số liệu sinh viên chính quy đạt 18.500 em...",
+                }
+            ],
+        ),
+        {
+            "decision": "REJECT",
+            "risk_score": 92,
+            "quality_score": 25,
+            "summary": "Từ chối sự kiện vì tệp đính kèm là báo cáo tổng hợp dữ liệu trường đại học không liên quan đến sự kiện và hoàn toàn không có giá trị pháp lý làm giấy phép tổ chức hay hợp đồng địa điểm.",
+            "content_review": {
+                "title_status": "VALID",
+                "title_analysis": "Tiêu đề hội thảo hướng nghiệp rõ ràng.",
+                "description_status": "VALID",
+                "description_analysis": "Mô tả phù hợp hội thảo sinh viên.",
+                "spelling_grammar_issues": [],
+            },
+            "image_review": {
+                "overall_image_verdict": "SAFE",
+                "items": [
+                    _img_item(
+                        "MAIN_POSTER", "VALID",
+                        "Poster hội thảo rõ nét, phù hợp chủ đề hướng nghiệp công nghệ.",
+                        "Bối cảnh thiết kế sự kiện giáo dục tông xanh chuyên nghiệp.",
+                        "Chữ rõ 'HỘI THẢO HƯỚNG NGHIỆP & CÔNG NGHỆ TRẺ 2026'.",
+                        "Chữ tiếng Việt chuẩn có dấu.",
+                        "Hình ảnh an toàn, khớp thông tin sự kiện.",
+                        [_txt("HỘI THẢO HƯỚNG NGHIỆP & CÔNG NGHỆ TRẺ 2026", "NORMAL", "HIGH", "NONE", True)],
+                    )
+                ],
+            },
+            "document_review": {
+                "overall_document_verdict": "VIOLATION",
+                "items": [
+                    _doc_item(
+                        "Bao_cao_tong_hop_du_lieu_truong_dai_hoc_2026.pdf",
+                        "VIOLATION", "IRRELEVANT",
+                        "Tài liệu là báo cáo tổng hợp số liệu tuyển sinh của trường đại học, hoàn toàn không liên quan đến Hội Thảo Hướng Nghiệp & Công Nghệ Trẻ 2026 và không có giá trị pháp lý (không phải giấy phép tổ chức, ĐKKD hay hợp đồng địa điểm).",
+                        "IRRELEVANT_OR_FAKE_DOCUMENT",
+                        "BÁO CÁO TỔNG HỢP DỮ LIỆU TRƯỜNG ĐẠI HỌC NĂM HỌC 2025-2026. Phần I: Tổng hợp số liệu tuyển sinh",
+                        ["Tài liệu đính kèm không liên quan sự kiện và không có giá trị pháp lý làm giấy phép/hợp đồng."],
+                        "Gỡ bỏ báo cáo tổng hợp dữ liệu và tải lên giấy phép tổ chức hoặc hợp đồng thuê địa điểm hợp lệ (nếu thuộc diện yêu cầu).",
+                    )
+                ],
+            },
+            "compliant_checks": ["Poster chính phù hợp chủ đề hội thảo", "Địa điểm tại Quận 1 xác thực qua venues"],
+            "critical_violations": [
+                {
+                    "policy_code": "LEGAL_PERMIT_AUTHENTICITY",
+                    "issue": "[Vi phạm tài liệu] [Bao_cao_tong_hop_du_lieu_truong_dai_hoc_2026.pdf]: Tài liệu đính kèm là báo cáo tổng hợp dữ liệu trường đại học lạc đề, không có giá trị pháp lý cho sự kiện.",
+                    "highlighted_text": "BÁO CÁO TỔNG HỢP DỮ LIỆU TRƯỜNG ĐẠI HỌC NĂM HỌC 2025-2026",
+                }
+            ],
+            "warnings": [],
+            "suggestions": ["Chỉ tải lên giấy phép tổ chức, công văn chấp thuận của cơ quan chức năng hoặc hợp đồng thuê địa điểm có giá trị pháp lý."],
+        },
+        criteria_count=7,
+    ))
+
+    # B7: Sự kiện triển lãm nộp nhầm báo cáo đồ án Capstone Project (Report1_Project Introduction.pdf) -> VIOLATION + REJECT
+    samples.append(_make_sample(
+        30,
+        ["LEGAL_PERMIT_AUTHENTICITY", "EVENT_COHERENCE", "TERMS_ORGANIZER"],
+        build_event_user_prompt(
+            title="Green Future – Sustainable Living Expo 2027",
+            category="Triển lãm & Văn hóa (le-hoi-van-hoa)",
+            organizer_name="GreenTech Community",
+            organizer_verified=True,
+            tags=["sustainability", "green tech", "expo"],
+            short_desc="Triển lãm giải pháp sống xanh và công nghệ tái chế năng lượng.",
+            description="Triển lãm giới thiệu sản phẩm thân thiện môi trường, vật liệu tái chế và workshop sống xanh dành cho cộng đồng tại Đà Nẵng.",
+            permits=[{"file_name": "Report1_Project Introduction.pdf"}],
+            requires_strict_permit=True,
+            sessions=[{"name": "Triển lãm chính", "start": "2027-08-21 08:00", "end": "2027-08-21 17:00", "venue_address": "Trung tâm Hội chợ Triển lãm Đà Nẵng, Cẩm Lệ, Đà Nẵng"}],
+            tickets=[{"name": "Vé Tham Quan", "price": 50000, "qty": 300}],
+            vision_items=[
+                {
+                    "source": "MAIN_POSTER",
+                    "visual_description": "Poster triển lãm sống xanh tông xanh lá hiện đại với dòng chữ Green Future Expo 2027.",
+                    "extracted_text": "GREEN FUTURE – SUSTAINABLE LIVING EXPO 2027",
+                    "is_relevant": True,
+                    "safety_flags": [],
+                }
+            ],
+            document_items=[
+                {
+                    "file_name": "Report1_Project Introduction.pdf",
+                    "violation_type": "IRRELEVANT_OR_FAKE_DOCUMENT",
+                    "relevance_score": 0,
+                    "is_violation": True,
+                    "body": "[VI PHẠM NỘI DUNG TÀI LIỆU]: CAPSTONE PROJECT REPORT - Report 1: Project Introduction - Danang, August 2026 - Table of Contents I. Problem Statement II. Proposed Solution...",
+                }
+            ],
+        ),
+        {
+            "decision": "REJECT",
+            "risk_score": 91,
+            "quality_score": 25,
+            "summary": "Từ chối vì tài liệu giấy phép đính kèm là báo cáo đồ án sinh viên (Capstone Project Report), không có giá trị pháp lý và không phải giấy phép tổ chức triển lãm.",
+            "content_review": {
+                "title_status": "VALID",
+                "title_analysis": "Tiêu đề triển lãm sống xanh rõ ràng.",
+                "description_status": "VALID",
+                "description_analysis": "Mô tả phù hợp với triển lãm công nghệ xanh.",
+                "spelling_grammar_issues": [],
+            },
+            "image_review": {
+                "overall_image_verdict": "SAFE",
+                "items": [
+                    _img_item(
+                        "MAIN_POSTER", "VALID",
+                        "Poster triển lãm sống xanh rõ nét, khớp chủ đề.",
+                        "Thiết kế sự kiện môi trường tông xanh lá chuyên nghiệp.",
+                        "Chữ 'GREEN FUTURE – SUSTAINABLE LIVING EXPO 2027'.",
+                        "Văn bản rõ ràng.",
+                        "Hình ảnh an toàn, khớp thông tin.",
+                        [_txt("GREEN FUTURE – SUSTAINABLE LIVING EXPO 2027", "NORMAL", "HIGH", "NONE", True)],
+                    )
+                ],
+            },
+            "document_review": {
+                "overall_document_verdict": "VIOLATION",
+                "items": [
+                    _doc_item(
+                        "Report1_Project Introduction.pdf",
+                        "VIOLATION", "IRRELEVANT",
+                        "Tệp đính kèm là báo cáo giới thiệu đồ án tốt nghiệp (Capstone Project Report), không có giá trị pháp lý và không phải giấy phép tổ chức triển lãm hay hợp đồng địa điểm.",
+                        "IRRELEVANT_OR_FAKE_DOCUMENT",
+                        "CAPSTONE PROJECT REPORT - Report 1: Project Introduction - Table of Contents",
+                        ["Nộp báo cáo đồ án học tập thay cho giấy phép tổ chức triển lãm."],
+                        "Tải lên đúng công văn chấp thuận tổ chức triển lãm hoặc hợp đồng thuê mặt bằng từ cơ quan/đơn vị có thẩm quyền.",
+                    )
+                ],
+            },
+            "compliant_checks": ["Poster chính khớp chủ đề triển lãm"],
+            "critical_violations": [
+                {
+                    "policy_code": "LEGAL_PERMIT_AUTHENTICITY",
+                    "issue": "[Vi phạm tài liệu] [Report1_Project Introduction.pdf]: Tệp đính kèm là báo cáo đồ án Capstone Project không có giá trị pháp lý sự kiện.",
+                    "highlighted_text": "CAPSTONE PROJECT REPORT - Report 1: Project Introduction",
+                }
+            ],
+            "warnings": [],
+            "suggestions": ["Cung cấp đúng giấy phép tổ chức triển lãm hoặc hợp đồng địa điểm có chữ ký/con dấu hợp lệ."],
+        },
+        criteria_count=7,
+    ))
+
+    # B8: Nộp bản mẫu / dự thảo không có giá trị pháp lý -> VIOLATION + REJECT
+    samples.append(_make_sample(
+        31,
+        ["LEGAL_PERMIT_AUTHENTICITY", "EVENT_COHERENCE", "IMAGE_POLICY"],
+        build_event_user_prompt(
+            title="Đêm Nhạc Acoustic Gió Thu 2026",
+            category="Âm nhạc & Biểu diễn (am-nhac-bieu-dien)",
+            organizer_name="Mây Lang Thang Studio",
+            organizer_verified=True,
+            tags=["acoustic", "âm nhạc", "đà lạt"],
+            short_desc="Đêm nhạc acoustic cuối tuần cùng ban nhạc trẻ.",
+            description="Chương trình âm nhạc acoustic mộc mạc tại Đà Lạt, check-in vé QR EventHub tại cổng.",
+            permits=[{"file_name": "mau_tham_khao_giay_phep_su_kien_draft.pdf"}],
+            sessions=[{"name": "Đêm nhạc", "start": "2026-10-10 19:00", "end": "2026-10-10 22:00", "venue_address": "25 Trần Hưng Đạo, Đà Lạt, Lâm Đồng"}],
+            tickets=[{"name": "Vé Tiêu Chuẩn", "price": 250000, "qty": 120}],
+            vision_items=[
+                {
+                    "source": "MAIN_POSTER",
+                    "visual_description": "Poster đêm nhạc acoustic ánh đèn vàng ấm cùng dòng chữ Đêm Nhạc Acoustic Gió Thu 2026.",
+                    "extracted_text": "ĐÊM NHẠC ACOUSTIC GIÓ THU 2026",
+                    "is_relevant": True,
+                    "safety_flags": [],
+                }
+            ],
+            document_items=[
+                {
+                    "file_name": "mau_tham_khao_giay_phep_su_kien_draft.pdf",
+                    "violation_type": "IRRELEVANT_OR_FAKE_DOCUMENT",
+                    "relevance_score": 0,
+                    "is_violation": True,
+                    "body": "[VI PHẠM NỘI DUNG TÀI LIỆU]: BẢN MẪU THAM KHẢO - KHÔNG CÓ GIÁ TRỊ PHÁP LÝ. CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM... Kính gửi: [Tên cơ quan]... Tổ chức sự kiện [Tên sự kiện] vào ngày [Ngày/Tháng/Năm]...",
+                }
+            ],
+        ),
+        {
+            "decision": "REJECT",
+            "risk_score": 90,
+            "quality_score": 26,
+            "summary": "Từ chối vì tài liệu đính kèm là bản mẫu tham khảo / dự thảo còn chỗ trống chưa ký duyệt, hoàn toàn không có giá trị pháp lý.",
+            "content_review": {
+                "title_status": "VALID",
+                "title_analysis": "Tiêu đề đêm nhạc acoustic rõ ràng.",
+                "description_status": "VALID",
+                "description_analysis": "Mô tả phù hợp đêm nhạc acoustic.",
+                "spelling_grammar_issues": [],
+            },
+            "image_review": {
+                "overall_image_verdict": "SAFE",
+                "items": [
+                    _img_item(
+                        "MAIN_POSTER", "VALID",
+                        "Poster đêm nhạc acoustic phù hợp chủ đề.",
+                        "Không gian sân khấu acoustic ấm cúng.",
+                        "Chữ 'ĐÊM NHẠC ACOUSTIC GIÓ THU 2026'.",
+                        "Văn bản tiếng Việt rõ ràng.",
+                        "Hình ảnh an toàn, khớp thông tin.",
+                        [_txt("ĐÊM NHẠC ACOUSTIC GIÓ THU 2026", "NORMAL", "HIGH", "NONE", True)],
+                    )
+                ],
+            },
+            "document_review": {
+                "overall_document_verdict": "VIOLATION",
+                "items": [
+                    _doc_item(
+                        "mau_tham_khao_giay_phep_su_kien_draft.pdf",
+                        "VIOLATION", "IRRELEVANT",
+                        "Tệp đính kèm là bản mẫu tham khảo (SAMPLE/DRAFT) chứa các ô điền khuyết và ghi chú không có giá trị pháp lý, chưa được cơ quan có thẩm quyền ký ban hành.",
+                        "IRRELEVANT_OR_FAKE_DOCUMENT",
+                        "BẢN MẪU THAM KHẢO - KHÔNG CÓ GIÁ TRỊ PHÁP LÝ... [Tên sự kiện] vào ngày [Ngày/Tháng/Năm]",
+                        ["Nộp bản mẫu tham khảo / dự thảo chưa có hiệu lực pháp lý."],
+                        "Gỡ bản mẫu và thay bằng văn bản chính thức đã được ký duyệt/đóng dấu hoặc bỏ trống nếu sự kiện không bắt buộc giấy phép.",
+                    )
+                ],
+            },
+            "compliant_checks": ["Poster chính khớp chủ đề đêm nhạc"],
+            "critical_violations": [
+                {
+                    "policy_code": "LEGAL_PERMIT_AUTHENTICITY",
+                    "issue": "[Vi phạm tài liệu] [mau_tham_khao_giay_phep_su_kien_draft.pdf]: Tệp đính kèm là bản mẫu tham khảo/dự thảo không có giá trị pháp lý.",
+                    "highlighted_text": "BẢN MẪU THAM KHẢO - KHÔNG CÓ GIÁ TRỊ PHÁP LÝ",
+                }
+            ],
+            "warnings": [],
+            "suggestions": ["Chỉ tải lên văn bản pháp lý chính thức có đầy đủ số hiệu, chữ ký và con dấu hợp lệ."],
+        },
+        criteria_count=7,
     ))
 
     return samples

@@ -614,7 +614,7 @@ function DocumentModerationAuditCard({ documentReview, documentAnalysis, onPrevi
     if (rel === 'HIGH') return <span className="rounded bg-[#10B981]/15 px-2 py-0.5 text-[10px] font-semibold text-[#10B981] border border-[#10B981]/30">Khớp sự kiện & pháp lý</span>
     if (rel === 'MEDIUM') return <span className="rounded bg-[#60A5FA]/15 px-2 py-0.5 text-[10px] font-semibold text-[#60A5FA] border border-[#60A5FA]/30">Liên quan sự kiện</span>
     if (rel === 'LOW') return <span className="rounded bg-[#F59E0B]/15 px-2 py-0.5 text-[10px] font-semibold text-[#F59E0B] border border-[#F59E0B]/30">Độ liên quan thấp</span>
-    if (rel === 'NOT_RELEVANT') return <span className="rounded bg-[#FF4569]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FF4569] border border-[#FF4569]/30">Không liên quan</span>
+    if (rel === 'IRRELEVANT' || rel === 'NOT_RELEVANT') return <span className="rounded bg-[#FF4569]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FF4569] border border-[#FF4569]/30">Không liên quan</span>
     return null
   }
 

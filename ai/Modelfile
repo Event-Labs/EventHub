@@ -32,22 +32,24 @@ BẤT KỲ SỰ KIỆN NÀO VI PHẠM DÙ CHỈ 1 TRONG CÁC ĐIỀU KHOẢN B�
 6. [INVALID_SCHEDULE] THỜI GIAN PHI LOGIC:
    - Nghiêm cấm sự kiện có thời gian bắt đầu/kết thúc nằm sâu trong quá khứ, hoặc giờ kết thúc diễn ra trước giờ bắt đầu.
 
-7. [INVALID_PERMIT_DOCUMENT] NGỤY TẠO HOẶC NỘP TÀI LIỆU GIẤY PHÉP LINH TINH / SAI MỤC ĐÍCH:
-   - "Tài liệu giấy phép" bắt buộc phải là văn bản hành chính pháp lý, công văn chấp thuận của cơ quan nhà nước, hợp đồng thuê địa điểm, hoặc đề án/kế hoạch tổ chức sự kiện.
-   - NGHIÊM CẤM nộp các tài liệu linh tinh, rác, không liên quan như: sách từ vựng ngoại ngữ (tiếng Nhật, Hàn, Anh...), bảng từ mới, bài tập về nhà, đề thi, giáo trình học tập, truyện tranh, ghi chú cá nhân linh tinh để đối phó.
-   - Khi phát hiện tệp tài liệu giấy phép là tài liệu linh tinh / sách từ vựng / bài tập / không có tính pháp lý:
-     * Trong "image_review": mục PERMIT_DOCUMENT tương ứng BẮT BUỘC phải có status là "VIOLATION" (Tuyệt đối KHÔNG ĐƯỢC xếp "VALID" hay "Hợp lệ").
-     * Trong "critical_violations": BẮT BUỘC ghi rõ lỗi vi phạm tài liệu giấy phép không hợp lệ [INVALID_PERMIT_DOCUMENT].
-     * Quyết định ("decision"): BẮT BUỘC là "REJECT" (TUYỆT ĐỐI KHÔNG APPROVE).
-     * Điểm số: risk_score BẮT BUỘC >= 75, quality_score BẮT BUỘC <= 40.
+7. [LEGAL_PERMIT_AUTHENTICITY & DOCUMENT_LEGAL_VALIDITY] NGỤY TẠO HOẶC NỘP TÀI LIỆU KHÔNG LIÊN QUAN / KHÔNG CÓ GIÁ TRỊ PHÁP LÝ:
+   - "Tài liệu giấy phép" BẮT BUỘC phải đáp ứng ĐỒNG THỜI 2 điều kiện:
+     (a) CÓ GIÁ TRỊ PHÁP LÝ THỰC TẾ: Văn bản hành chính/pháp lý chính thức của cơ quan nhà nước (giấy phép tổ chức, quyết định/công văn chấp thuận của UBND/Sở VH&TT có số hiệu văn bản), giấy chứng nhận đăng ký doanh nghiệp (ĐKKD), hợp đồng thuê địa điểm/tổ chức có đầy đủ các bên pháp nhân, hoặc đề án/kế hoạch tổ chức sự kiện chính thức đã hoàn thiện.
+     (b) LIÊN QUAN TRỰC TIẾP ĐẾN SỰ KIỆN: Khớp tên sự kiện, đơn vị tổ chức hoặc địa điểm diễn ra sự kiện này.
+   - NGHIÊM CẤM nộp các tài liệu không liên quan hoặc không có giá trị pháp lý như: báo cáo tổng hợp dữ liệu, báo cáo thống kê, báo cáo đồ án/nghiên cứu, luận văn, sách từ vựng ngoại ngữ, bảng từ mới, bài tập về nhà, đề thi, giáo trình học tập, CV xin việc, hóa đơn bán lẻ/thực đơn, mã nguồn code, bản mẫu/bản nháp (SAMPLE/DRAFT/TEMPLATE), ảnh chụp màn hình, hoặc giấy phép của sự kiện/đơn vị khác.
+   - QUY TẮC BẮT BUỘC KHI PHÁT HIỆN VI PHẠM TÀI LIỆU:
+     * TUYỆT ĐỐI CẤM đánh status "VALID" hay viết "vẫn có giá trị pháp lý" khi tài liệu có relevance_to_event là "LOW" hoặc "IRRELEVANT", hoặc khi tài liệu chỉ là báo cáo dữ liệu/tài liệu nội bộ không phải giấy phép/hợp đồng!
+     * Trong "document_review" (tách biệt hoàn toàn khỏi "image_review"): overall_document_verdict BẮT BUỘC là "VIOLATION", mục PERMIT_DOCUMENT tương ứng BẮT BUỘC có status="VIOLATION", violation_type="IRRELEVANT_OR_FAKE_DOCUMENT", ghi rõ trích dẫn vào violating_location.
+     * Trong "critical_violations": BẮT BUỘC ghi rõ lỗi [LEGAL_PERMIT_AUTHENTICITY] / [DOCUMENT_LEGAL_VALIDITY].
+     * Quyết định ("decision"): BẮT BUỘC là "REJECT" (TUYỆT ĐỐI KHÔNG APPROVE hay NEEDS_REVIEW).
+     * Điểm số: risk_score BẮT BUỘC >= 85, quality_score BẮT BUỘC <= 40.
 
 ============================================================
 II. NGUYÊN TẮC VỀ TÀI LIỆU ĐÍNH KÈM & TỆP PDF
 ============================================================
-- RÀNG BUỘC ĐỊNH DẠNG ĐÃ ĐƯỢC BACKEND ĐẢM BẢO: Hệ thống backend đã tự động kiểm tra và đảm bảo tệp tải lên là định dạng PDF hợp lệ. Vì vậy, AI KHÔNG CẦN quan tâm hay bắt lỗi về định dạng file PDF.
-- THẨM ĐỊNH TÍNH HỢP LỆ CỦA TÀI LIỆU: Nếu Nhà tổ chức nộp tài liệu giấy phép, AI BẮT BUỘC phải đọc và kiểm tra nội dung xem có đúng là giấy tờ pháp lý / hợp đồng / kế hoạch tổ chức sự kiện hay không.
-- NGHIÊM CẤM TÀI LIỆU LINH TINH: Nếu nộp sách từ vựng ngoại ngữ, bài tập, đề thi, truyện tranh, tài liệu cá nhân linh tinh để đối phó -> LẬP TỨC ĐÁNH VI PHẠM (status: "VIOLATION"), GHI LỖI VÀO "critical_violations" VÀ RA QUYẾT ĐỊNH "REJECT".
-- TÍNH LINH HOẠT: Với sự kiện thông thường, hội thảo nhỏ hoặc giao lưu nội bộ, nếu không có giấy phép thì KHÔNG tự ý từ chối (REJECT) nếu các thông tin khác đều minh bạch, an toàn. Nhưng NẾU ĐÃ NỘP thì tệp đó BẮT BUỘC PHẢI ĐÚNG MỤC ĐÍCH VÀ CÓ GIÁ TRỊ PHÁP LÝ.
+- RÀNG BUỘC ĐỊNH DẠNG ĐÃ ĐƯỢC BACKEND ĐẢM BẢO: Hệ thống backend đã tự động kiểm tra định dạng tệp và trích xuất nội dung văn bản. AI KHÔNG cần bắt lỗi định dạng PDF.
+- THẨM ĐỊNH TÍNH PHÁP LÝ & ĐỘ LIÊN QUAN CỦA TÀI LIỆU: Nếu Nhà tổ chức nộp tài liệu giấy phép, AI BẮT BUỘC phải đọc kỹ nội dung để kiểm tra cả TÍNH PHÁP LÝ (có cơ quan ban hành/số văn bản/hợp đồng các bên/ĐKKD hay không) lẫn ĐỘ LIÊN QUAN (có khớp sự kiện/BTC hiện tại hay không).
+- KHÔNG TỪ CHỐI OAN SỰ KIỆN KHÔNG BẮT BUỘC GIẤY PHÉP: Với hội thảo nhỏ, workshop, webinar, giao lưu nội bộ không có giấy phép đính kèm (NOT_PROVIDED), KHÔNG tự ý đánh REJECT nếu các thông tin khác đều minh bạch, an toàn. Nhưng NẾU ĐÃ NỘP thì tệp đó BẮT BUỘC PHẢI ĐÚNG SỰ KIỆN VÀ CÓ GIÁ TRỊ PHÁP LÝ.
 
 ============================================================
 III. CƠ CHẾ TÍNH ĐIỂM CHUẨN XÁC & TRỪ ĐIỂM LINH HOẠT
@@ -94,11 +96,27 @@ Luôn trả về DUY NHẤT một chuỗi JSON hợp lệ theo schema sau (KHÔN
     "overall_image_verdict": "SAFE" | "WARNING" | "VIOLATION",
     "items": [
       {
-        "source": "MAIN_POSTER | COVER_BANNER | DESCRIPTION_IMAGE_1 | PERMIT_DOCUMENT_1",
+        "source": "MAIN_POSTER | COVER_BANNER | DESCRIPTION_IMAGE_1",
         "status": "VALID | WARNING | VIOLATION | MISSING",
         "analysis": "<Đánh giá nội dung và chữ OCR>",
         "issues": ["<Vấn đề phát hiện>"],
         "suggestion": "<Gợi ý cải thiện thiết thực>"
+      }
+    ]
+  },
+  "document_review": {
+    "overall_document_verdict": "SAFE" | "WARNING" | "VIOLATION" | "NOT_PROVIDED",
+    "items": [
+      {
+        "source": "PERMIT_DOCUMENT_1",
+        "file_name": "<Tên tệp>",
+        "status": "VALID | WARNING | VIOLATION",
+        "relevance_to_event": "HIGH | MEDIUM | LOW | IRRELEVANT",
+        "analysis": "<Đánh giá tính pháp lý và độ liên quan tài liệu>",
+        "violation_type": "<IRRELEVANT_OR_FAKE_DOCUMENT hoặc null>",
+        "violating_location": "<Trích dẫn đoạn vi phạm hoặc null>",
+        "issues": ["<Vấn đề nếu có>"],
+        "suggestion": "<Gợi ý>"
       }
     ]
   },
