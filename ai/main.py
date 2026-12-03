@@ -270,12 +270,30 @@ def _get_local_ollama_summary() -> Dict[str, Any]:
     return {"modelsCount": models_count, "loadedModels": loaded_models}
 
 
+def _read_env_file_key(key_name: str) -> str:
+    for env_path in (BASE_DIR / ".env", BASE_DIR.parent / "backend" / ".env"):
+        try:
+            if not env_path.exists():
+                continue
+            for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == key_name:
+                    return v.strip().strip('"').strip("'")
+        except Exception:
+            continue
+    return ""
+
+
 @app.get("/internal/metrics")
 def internal_metrics(request: Request):
     provided_key = (request.headers.get("x-internal-key") or "").strip()
     expected_key = (
         os.environ.get("INTERNAL_METRICS_KEY")
         or os.environ.get("AI_INTERNAL_KEY")
+        or _read_env_file_key("INTERNAL_METRICS_KEY")
         or ""
     ).strip()
     if not provided_key or not expected_key or not hmac.compare_digest(provided_key, expected_key):
