@@ -54,6 +54,9 @@ const envSchema = z.object({
     IOT_PENDING_SECRET_TTL_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
     IOT_HEARTBEAT_ONLINE_THRESHOLD_SEC: z.coerce.number().int().min(15).max(3600).default(90),
     IOT_POLL_INTERVAL_SEC: z.coerce.number().int().min(1).max(60).default(4),
+
+    INTERNAL_METRICS_KEY: z.preprocess((val) => (val === undefined ? '' : cleanEnvValue(val)), z.string()),
+    SERVER_NODES: z.preprocess((val) => (val === undefined ? '' : cleanEnvValue(val)), z.string()),
 });
 
 const TEST_ENV_DEFAULTS = {

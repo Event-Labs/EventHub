@@ -57,6 +57,7 @@ const AdminProfilePage = lazyNamed(() => import('@/pages/admin/AdminPages.jsx'),
 const AdminEventReviewDetailPage = lazyNamed(() => import('@/pages/admin/AdminPages.jsx'), 'AdminEventReviewDetailPage')
 const AdminEventCancellationDetailPage = lazyNamed(() => import('@/pages/admin/AdminPages.jsx'), 'AdminEventCancellationDetailPage')
 const AdminDevicesPage = lazyNamed(() => import('@/pages/admin/AdminPages.jsx'), 'AdminDevicesPage')
+const AdminServerHealthPage = lazyNamed(() => import('@/pages/admin/AdminPages.jsx'), 'AdminServerHealthPage')
 const AdminDisputesPage = lazyNamed(() => import('@/pages/admin/AdminDisputesPage.jsx'), 'AdminDisputesPage')
 
 // Organizer
@@ -158,6 +159,10 @@ export const router = createBrowserRouter([
       {
         path: 'devices',
         element: <AdminDevicesPage />,
+      },
+      {
+        path: 'server-health',
+        element: <AdminServerHealthPage />,
       },
       {
         path: 'platform-fee',

@@ -10,6 +10,7 @@ const path = require('path');
 const cookieParser = require('cookie-parser');
 const securityMiddlewares = require('./middlewares/security.middleware');
 const gzipMiddleware = require('./middlewares/compression.middleware');
+const { appLatencyMiddleware } = require('./middlewares/appLatency.middleware');
 const errorMiddleware = require('./middlewares/error.middleware');
 const authRoutes = require('./modules/auth/auth.routes');
 const adminEventCategoryRoutes = require('./modules/admin/eventCategories.routes');
@@ -23,6 +24,8 @@ const adminOrganizerRoutes = require('./modules/admin/organizers.routes');
 const adminProfileRoutes = require('./modules/admin/profile.routes');
 const adminComplaintRoutes = require('./modules/admin/complaints.routes');
 const adminDevicesRoutes = require('./modules/admin/devices.routes');
+const adminServerHealthRoutes = require('./modules/admin/serverHealth.routes');
+const serverHealthController = require('./modules/admin/serverHealth.controller');
 const iotRoutes = require('./modules/iot/iot.routes');
 const complaintRoutes = require('./modules/complaints/complaints.routes');
 const organizerRequestRoutes = require('./modules/organizer-requests/organizerRequests.routes');
@@ -59,6 +62,7 @@ app.use((req, res, next) => {
     res.setHeader('X-Server-Id', os.hostname());
     next();
 });
+app.use(appLatencyMiddleware);
 
 // Security Middlewares
 securityMiddlewares(app);
@@ -86,6 +90,7 @@ app.use('/api/admin/organizers', adminOrganizerRoutes);
 app.use('/api/admin/profile', adminProfileRoutes);
 app.use('/api/admin/complaints', adminComplaintRoutes);
 app.use('/api/admin/devices', adminDevicesRoutes);
+app.use('/api/admin/servers-health', adminServerHealthRoutes);
 
 // IoT hardware routes (/api/iot/v1/... and /v1/... alias)
 app.use('/api/iot/v1', iotRoutes);
@@ -119,6 +124,9 @@ app.use('/api/promotions', promotionRoutes);
 app.use('/api/operations', operationsRoutes);
 
 const { getRedisStatus } = require('./infrastructure/redis/redis.client');
+
+// Internal server-to-server health & latency metrics (authenticated via x-internal-key)
+app.get('/internal/metrics', serverHealthController.getInternalMetrics);
 
 // Health check
 app.get('/health', (req, res) => {
