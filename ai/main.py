@@ -287,15 +287,20 @@ def _read_env_file_key(key_name: str) -> str:
     return ""
 
 
+def _resolve_internal_metrics_key() -> str:
+    return (
+        os.environ.get("INTERNAL_METRICS_KEY")
+        or _read_env_file_key("INTERNAL_METRICS_KEY")
+        or os.environ.get("AI_INTERNAL_KEY")
+        or _read_env_file_key("AI_INTERNAL_KEY")
+        or ""
+    ).strip()
+
+
 @app.get("/internal/metrics")
 def internal_metrics(request: Request):
     provided_key = (request.headers.get("x-internal-key") or "").strip()
-    expected_key = (
-        os.environ.get("INTERNAL_METRICS_KEY")
-        or os.environ.get("AI_INTERNAL_KEY")
-        or _read_env_file_key("INTERNAL_METRICS_KEY")
-        or ""
-    ).strip()
+    expected_key = _resolve_internal_metrics_key()
     if not provided_key or not expected_key or not hmac.compare_digest(provided_key, expected_key):
         return JSONResponse(status_code=403, content={"success": False, "message": "Forbidden"})
 
