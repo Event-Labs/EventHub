@@ -30,12 +30,12 @@ Hành vi nghiêm cấm (Treo đầu dê bán thịt chó & Lạc đề):
     severity: 'CRITICAL',
     order_index: 3,
     rule_content: `Thẩm định tính chân thực & tính hợp pháp của tài liệu giấy phép đính kèm:
-1. Tài liệu giấy phép hợp lệ: Bắt buộc phải là văn bản hành chính nhà nước (giấy phép tổ chức, công văn chấp thuận của Sở/Bộ/UBND), giấy chứng nhận đăng ký kinh doanh/pháp nhân, hợp đồng thuê địa điểm, hoặc kế hoạch/đề án tổ chức sự kiện chính thức.
-2. Hành vi nghiêm cấm (Tài liệu linh tinh / ngụy tạo / đối phó):
-- NGHIÊM CẤM tải lên tài liệu linh tinh, không liên quan như: sách từ vựng ngoại ngữ (tiếng Nhật, Hàn, Anh...), bảng từ mới, bài tập về nhà, đề thi, giáo trình học tập, truyện tranh, công thức nấu ăn, ghi chú cá nhân linh tinh để đối phó.
+1. Tài liệu giấy phép hợp lệ: Bắt buộc phải có ĐỒNG THỜI (a) giá trị pháp lý thực tế (giấy phép tổ chức, công văn chấp thuận của Sở/Bộ/UBND có số hiệu văn bản, giấy chứng nhận đăng ký doanh nghiệp/pháp nhân, hợp đồng thuê địa điểm/tổ chức có đầy đủ các bên ký kết, hoặc kế hoạch/đề án tổ chức sự kiện chính thức) VÀ (b) nội dung khớp trực tiếp với sự kiện hoặc đơn vị tổ chức.
+2. Hành vi nghiêm cấm (Tài liệu linh tinh / báo cáo không có giá trị pháp lý / ngụy tạo / đối phó):
+- NGHIÊM CẤM tải lên tài liệu linh tinh, không liên quan hoặc không có giá trị pháp lý như: báo cáo tổng hợp dữ liệu, báo cáo thống kê, báo cáo đồ án/nghiên cứu, luận văn, sách từ vựng ngoại ngữ, bảng từ mới, bài tập về nhà, đề thi, giáo trình học tập, CV, hóa đơn/thực đơn, mã nguồn code, hoặc giấy phép của sự kiện/đơn vị khác.
 - NGHIÊM CẤM tài liệu chứa mã độc, lừa đảo, giả mạo con dấu/chữ ký cơ quan chức năng hoặc văn bản vô nghĩa rác.
-3. Xử lý vi phạm: Nếu phát hiện tệp tài liệu giấy phép là sách từ vựng, tài liệu học tập, bài tập, hoặc tài liệu linh tinh không có giá trị pháp lý -> BẮT BUỘC xếp vào "critical_violations" (LEGAL_PERMIT_AUTHENTICITY), trong "image_review" tệp này BẮT BUỘC có status là "VIOLATION" (TUYỆT ĐỐI KHÔNG để VALID), và BẮT BUỘC RA QUYẾT ĐỊNH REJECT!
-4. Lưu ý: Sự kiện quy mô nhỏ, meetup nội bộ không bắt buộc nộp giấy phép. Nhưng nếu đã nộp tệp thì tệp đó BẮT BUỘC phải hợp lệ, nghiêm cấm nộp tệp linh tinh.`,
+3. Xử lý vi phạm: Nếu tài liệu không liên quan (LOW hoặc IRRELEVANT) hoặc không có giá trị pháp lý -> TUYỆT ĐỐI CẤM đánh status "VALID" hay nói "có giá trị pháp lý". BẮT BUỘC xếp vào "critical_violations" (LEGAL_PERMIT_AUTHENTICITY), trong "document_review" tệp này BẮT BUỘC có status là "VIOLATION", overall_document_verdict là "VIOLATION", và BẮT BUỘC RA QUYẾT ĐỊNH REJECT!
+4. Lưu ý: Sự kiện quy mô nhỏ, meetup nội bộ không bắt buộc nộp giấy phép. Nhưng nếu đã nộp tệp thì tệp đó BẮT BUỘC phải liên quan trực tiếp và có giá trị pháp lý thật.`,
   },
   {
     code: 'DOCUMENT_LEGAL_VALIDITY',

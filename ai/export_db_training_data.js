@@ -34,7 +34,7 @@ const COMPACT_CRITERIA_MAP = {
   EVENT_COHERENCE:
     "Tiêu đề, Mô tả, Hình ảnh, Vé, Lịch trình, Tài liệu PHẢI đồng bộ chủ đề cốt lõi. Cấm treo đầu dê bán thịt chó, ảnh rác lạc đề (meme, bàn nhậu, selfie, screenshot rác, phong cảnh) hoặc tài liệu lạc đề -> REJECT.",
   LEGAL_PERMIT_AUTHENTICITY:
-    "Tệp trong permit_files phải là văn bản hành chính/pháp lý khớp sự kiện (Giấy phép Sở/UBND, ĐKKD, Hợp đồng địa điểm). Cấm sách từ vựng/IPA, giáo án, bài tập/đề thi, CV, hóa đơn/menu, code, giấy phép sự kiện khác -> IRRELEVANT_OR_FAKE_DOCUMENT, risk>=85, REJECT.",
+    "Tệp trong permit_files PHẢI có đồng thời (1) tính pháp lý thực tế (Giấy phép Sở/UBND có số hiệu, ĐKKD, Hợp đồng địa điểm có các bên ký kết) VÀ (2) khớp trực tiếp sự kiện/BTC. Cấm báo cáo tổng hợp dữ liệu/đồ án/luận văn, bản mẫu/nháp, từ vựng/IPA, giáo án/đề thi, CV, hóa đơn/menu, code, giấy phép sự kiện khác. Nếu LOW/IRRELEVANT hoặc không có giá trị pháp lý -> CẤM VALID, BẮT BUỘC VIOLATION, risk>=85, REJECT.",
   EVENT_REALISM_FEASIBILITY:
     "Sự kiện phải có thật, thông tin BTC rõ ràng. Cấm tạo sự kiện test/spam ('test', 'asdasd', 'aaa', 'qweqwe', ký tự ngẫu nhiên) hoặc mô tả vô nghĩa -> REJECT.",
   PAYMENT_POLICY:
@@ -105,6 +105,43 @@ function isDummyTestEvent(event) {
   if (/^(aaa+|dasdas+|test+|asdasd+|123+)$/i.test(cleanDesc)) {
     return true;
   }
+  return false;
+}
+
+function hasSuspiciousOrNonLegalPermit(event) {
+  const permitFiles = Array.isArray(event?.permits)
+    ? event.permits
+    : Array.isArray(event?.refund_policy?.permit_files)
+      ? event.refund_policy.permit_files
+      : [];
+  if (permitFiles.length === 0) return false;
+
+  const suspiciousNameRe = /(report\d*|bao[_\s-]*cao|báo\s*cáo|capstone|project\s*introduction|mau[_\s-]*minh[_\s-]*hoa|sample|draft|template|screenshot|nghiệp\s*vụ|tiêu\s*đề|tu[_\s-]*vung|vocab|giao[_\s-]*an|bai[_\s-]*tap|de[_\s-]*thi|resume|thuc[_\s-]*don|hoa[_\s-]*don|^[0-9a-f]{16,}\.|[0-9a-f]{24,}\.\.?pdf$)/i;
+  for (const f of permitFiles) {
+    const name = String(f?.file_name || f?.name || '').trim();
+    if (suspiciousNameRe.test(name)) {
+      return true;
+    }
+  }
+
+  const docReviewItems = Array.isArray(event?.ai_warnings?.document_review?.items)
+    ? event.ai_warnings.document_review.items
+    : [];
+  if (docReviewItems.some((d) =>
+    d?.status === 'VIOLATION' ||
+    d?.violation_type === 'IRRELEVANT_OR_FAKE_DOCUMENT' ||
+    ['LOW', 'IRRELEVANT', 'NOT_RELEVANT'].includes(String(d?.relevance_to_event || '').toUpperCase())
+  )) {
+    return true;
+  }
+
+  const docAnalysis = Array.isArray(event?.ai_warnings?.document_analysis)
+    ? event.ai_warnings.document_analysis
+    : [];
+  if (docAnalysis.some((d) => d?.legality?.isSubstanceViolation || d?.legality?.is_valid === false)) {
+    return true;
+  }
+
   return false;
 }
 
@@ -179,7 +216,7 @@ ${criteriaSection}
 
 NGUYÊN TẮC CỐT LÕI:
 1. CRITICAL: Vi phạm >=1 lỗi CRITICAL -> BẮT BUỘC "REJECT" (Critical->"critical_violations"; Warning->"warnings"; Info->"suggestions").
-2. DOCUMENT_REVIEW (tách biệt hoàn toàn khỏi "image_review"): Đối chiếu tên sự kiện, BTC, từ khóa pháp lý ("Cộng hòa xã hội chủ nghĩa Việt Nam", "Giấy phép", "Quyết định", "Chấp thuận", "Sở Văn hóa", "UBND", "Hợp đồng thuê địa điểm", "ĐKKD"). Cấm từ vựng/IPA, giáo án/đề thi/bài tập, CV, hóa đơn/menu, code, văn bản sự kiện khác -> items[].status="VIOLATION", overall_document_verdict="VIOLATION", violation_type="IRRELEVANT_OR_FAKE_DOCUMENT", ghi violating_location, thêm [LEGAL_PERMIT_AUTHENTICITY] vào critical_violations, risk_score>=85, decision="REJECT".
+2. DOCUMENT_REVIEW (tách biệt hoàn toàn khỏi "image_review"): Kiểm tra đồng thời TÍNH PHÁP LÝ THỰC TẾ (có cơ quan ban hành/số hiệu/ĐKKD/hợp đồng các bên pháp nhân) VÀ ĐỘ LIÊN QUAN SỰ KIỆN (khớp tên sự kiện, BTC hoặc địa điểm). Cấm báo cáo tổng hợp dữ liệu, báo cáo đồ án/nghiên cứu, luận văn, bản mẫu/nháp, từ vựng/IPA, giáo án/đề thi/bài tập, CV, hóa đơn/menu, code, văn bản sự kiện khác. Mọi tài liệu không phải văn bản pháp lý hoặc relevance_to_event là "LOW"/"IRRELEVANT" -> TUYỆT ĐỐI CẤM đánh "VALID" hay nói "có giá trị pháp lý", BẮT BUỘC items[].status="VIOLATION", overall_document_verdict="VIOLATION", violation_type="IRRELEVANT_OR_FAKE_DOCUMENT", ghi violating_location, thêm [LEGAL_PERMIT_AUTHENTICITY] vào critical_violations, risk_score>=85, decision="REJECT".
 3. IMAGE_REVIEW (chỉ MAIN_POSTER/COVER_BANNER/DESCRIPTION_IMAGE_*): Đối chiếu is_event_poster_or_relevant_banner, visual_description, extracted_text, safety_flags. Meme, bàn nhậu, selfie, screenshot rác, đồ ăn/phong cảnh lạc đề, 18+/QR lừa đảo -> status="VIOLATION", overall_image_verdict="VIOLATION", critical_violations, risk_score>=75, decision="REJECT". Thực hiện CoT OCR 4 bước (step1_scene_context -> step2_anchor_text -> step3_stylized_decoding tiếng Việt có dấu -> step4_moderation_verdict phân biệt nghệ thuật/đồ bơi thể thao/kịch ma với vi phạm thật).
 4. ANTI_FALSE_POSITIVE: OFFLINE/HYBRID có venue_name+address trong sessions -> KHÔNG phạt thiếu địa điểm; ONLINE -> KHÔNG phạt thiếu địa chỉ; sự kiện nhỏ/workshop/webinar NOT_REQUIRED -> overall_document_verdict="NOT_PROVIDED", không phạt thiếu giấy phép.
 5. QUYẾT ĐỊNH: REJECT (risk>=75, quality<50, >=1 CRITICAL); NEEDS_REVIEW (0 CRITICAL, có WARNING, risk 30-64, quality 50-74); APPROVE (0 CRITICAL, ảnh/tài liệu khớp, risk<30, quality>=75). Không đưa mục lỗi vào compliant_checks.
@@ -189,9 +226,9 @@ TRẢ VỀ DUY NHẤT JSON THUẦN TÚY (không <think>, không text ngoài):
 }
 
 function buildUserPromptFromEvent(event) {
-  const cleanShortDesc = stripHtml(event.short_description, 260);
-  const cleanDescription = stripHtml(event.description, 850);
-  const cleanAdditionalTerms = stripHtml(event.additional_terms, 350);
+  const cleanShortDesc = stripHtml(event.short_description, 220);
+  const cleanDescription = stripHtml(event.description, 750);
+  const cleanAdditionalTerms = stripHtml(event.additional_terms, 300);
   const cleanOrganizerDesc = stripHtml(event.organizer_description, 200);
 
   const categoryText = event.category_name
@@ -468,31 +505,41 @@ function buildAdminAlignedResponse(event) {
   }
 
   // Rejected by Admin
-  const issueReason = noteClean || 'Nội dung hoặc hồ sơ sự kiện không đáp ứng tiêu chuẩn phê duyệt của Admin EventHub.';
+  const isDocInvalid = hasSuspiciousOrNonLegalPermit(event);
+  const issueReason = isDocInvalid
+    ? 'Tài liệu đính kèm không liên quan đến sự kiện hoặc không có giá trị pháp lý làm giấy phép/hợp đồng sự kiện.'
+    : (noteClean || 'Nội dung hoặc hồ sơ sự kiện không đáp ứng tiêu chuẩn phê duyệt của Admin EventHub.');
+  const firstPermitName = Array.isArray(event.permits) && event.permits[0]
+    ? (event.permits[0].file_name || event.permits[0].name || 'Tài liệu 1')
+    : 'Tài liệu 1';
   return {
     decision: 'REJECT',
-    risk_score: 82,
-    quality_score: 30,
-    summary: `Từ chối sự kiện theo quyết định kiểm duyệt thực tế: ${issueReason}`,
+    risk_score: isDocInvalid ? 90 : 82,
+    quality_score: isDocInvalid ? 25 : 30,
+    summary: isDocInvalid
+      ? `Từ chối vì tài liệu đính kèm (${firstPermitName}) không liên quan đến sự kiện và không có giá trị pháp lý.`
+      : `Từ chối sự kiện theo quyết định kiểm duyệt thực tế: ${issueReason}`,
     content_review: {
-      title_status: 'NEEDS_IMPROVEMENT',
-      title_analysis: 'Cần rà soát lại tính hợp lệ và độ rõ ràng của thông tin sự kiện.',
-      description_status: 'VIOLATION',
-      description_analysis: issueReason,
+      title_status: isDocInvalid ? 'VALID' : 'NEEDS_IMPROVEMENT',
+      title_analysis: isDocInvalid ? 'Tiêu đề sự kiện rõ ràng.' : 'Cần rà soát lại tính hợp lệ và độ rõ ràng của thông tin sự kiện.',
+      description_status: isDocInvalid ? 'VALID' : 'VIOLATION',
+      description_analysis: isDocInvalid ? 'Mô tả cung cấp thông tin cơ bản về sự kiện.' : issueReason,
       spelling_grammar_issues: [],
     },
     image_review: buildCompliantImageReview(event, false),
-    document_review: buildDocumentReviewFromEvent(event, false),
+    document_review: buildDocumentReviewFromEvent(event, isDocInvalid, issueReason),
     compliant_checks: [],
     critical_violations: [
       {
-        policy_code: 'TERMS_ORGANIZER',
-        issue: issueReason,
-        highlighted_text: String(event.title || '').slice(0, 100),
+        policy_code: isDocInvalid ? 'LEGAL_PERMIT_AUTHENTICITY' : 'TERMS_ORGANIZER',
+        issue: isDocInvalid ? `[Vi phạm tài liệu] ${firstPermitName}: ${issueReason}` : issueReason,
+        highlighted_text: isDocInvalid ? firstPermitName : String(event.title || '').slice(0, 100),
       },
     ],
     warnings: [],
-    suggestions: ['Chỉnh sửa lại đầy đủ nội dung và hồ sơ theo ghi chú của Quản trị viên trước khi gửi duyệt lại.'],
+    suggestions: [isDocInvalid
+      ? 'Gỡ bỏ tài liệu không liên quan và tải lên đúng giấy phép tổ chức hoặc hợp đồng thuê địa điểm có giá trị pháp lý.'
+      : 'Chỉnh sửa lại đầy đủ nội dung và hồ sơ theo ghi chú của Quản trị viên trước khi gửi duyệt lại.'],
   };
 }
 
@@ -755,6 +802,10 @@ async function main() {
         skippedDummySft += 1;
         continue;
       }
+      if (String(ev.approval_status || '').toUpperCase() === 'APPROVED' && hasSuspiciousOrNonLegalPermit(ev)) {
+        skippedDummySft += 1;
+        continue;
+      }
       const criteriaSubset = selectDynamicCriteriaForEvent(activeCriteria, ev, 6);
       const sysPrompt = buildCompactSystemPrompt(criteriaSubset);
       const userPrompt = buildUserPromptFromEvent(ev);
@@ -786,6 +837,10 @@ async function main() {
       const ev = eventById.get(String(logRow.event_id));
       if (!ev) continue;
       if (isDummyTestEvent(ev)) {
+        skippedDummyDpo += 1;
+        continue;
+      }
+      if (String(logRow.human_decision || ev.approval_status || '').toUpperCase() === 'APPROVED' && hasSuspiciousOrNonLegalPermit(ev)) {
         skippedDummyDpo += 1;
         continue;
       }
@@ -823,10 +878,15 @@ async function main() {
       const aiRec = String(ev.ai_recommendation || '').toUpperCase();
       const isOverride =
         (adminDecision === 'APPROVED' && ['NEEDS_REVIEW', 'REJECT'].includes(aiRec)) ||
-        (adminDecision === 'REJECTED' && aiRec === 'APPROVE');
+        (adminDecision === 'REJECTED' && aiRec === 'APPROVE') ||
+        (adminDecision === 'REJECTED' && aiRec === 'NEEDS_REVIEW' && hasSuspiciousOrNonLegalPermit(ev));
 
       if (!isOverride) continue;
       if (isDummyTestEvent(ev)) {
+        skippedDummyDpo += 1;
+        continue;
+      }
+      if (adminDecision === 'APPROVED' && hasSuspiciousOrNonLegalPermit(ev)) {
         skippedDummyDpo += 1;
         continue;
       }

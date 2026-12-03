@@ -1713,8 +1713,20 @@ function AiReviewAssistantCard({ event, onApplyFeedback }) {
                       </span>
                       <div className="flex items-center gap-1.5">
                         {doc.relevance_to_event && (
-                          <span className="rounded bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-300 border border-indigo-500/30">
-                            {doc.relevance_to_event === 'HIGH' ? 'Khớp sự kiện & pháp lý' : doc.relevance_to_event === 'NOT_RELEVANT' ? 'Không liên quan' : 'Liên quan một phần'}
+                          <span className={`rounded px-2 py-0.5 text-[10px] font-semibold border ${
+                            doc.relevance_to_event === 'IRRELEVANT' || doc.relevance_to_event === 'NOT_RELEVANT'
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                              : doc.relevance_to_event === 'LOW'
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30'
+                          }`}>
+                            {doc.relevance_to_event === 'HIGH'
+                              ? 'Khớp sự kiện & pháp lý'
+                              : (doc.relevance_to_event === 'IRRELEVANT' || doc.relevance_to_event === 'NOT_RELEVANT')
+                                ? 'Không liên quan'
+                                : doc.relevance_to_event === 'LOW'
+                                  ? 'Độ liên quan thấp'
+                                  : 'Liên quan một phần'}
                           </span>
                         )}
                         <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold border ${doc.status === 'VIOLATION'
