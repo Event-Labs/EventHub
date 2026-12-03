@@ -314,22 +314,12 @@ async function checkSingleServerNode(node, internalKey) {
         const pingMs = Number((Number(process.hrtime.bigint() - startNs) / 1e6).toFixed(1));
 
         if (!response.ok) {
-            let detail = `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
-            if (response.status === 404) {
-                detail = 'HTTP 404: Endpoint /internal/metrics chưa tồn tại (server chưa cập nhật code mới)';
-            } else if (response.status === 403) {
-                detail = 'HTTP 403: Sai hoặc thiếu INTERNAL_METRICS_KEY';
-            } else if (response.status === 530) {
-                detail = 'HTTP 530: Cloudflare Tunnel hoặc origin server đang offline';
-            } else if (response.status === 502 || response.status === 503 || response.status === 504) {
-                detail = `HTTP ${response.status}: Origin server không phản hồi qua gateway`;
-            }
             return {
                 id: node.id,
                 url: node.url,
                 status: 'DOWN',
                 pingMs: null,
-                error: detail,
+                error: `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`,
             };
         }
 
