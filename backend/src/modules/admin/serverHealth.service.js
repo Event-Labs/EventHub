@@ -447,7 +447,7 @@ async function checkSingleServerNode(node, internalKey, { type = 'backend' } = {
         const pingMs = Number((Number(process.hrtime.bigint() - startNs) / 1e6).toFixed(1));
 
         if (!response.ok) {
-            if (type === 'ai' && response.status === 404) {
+            if (type === 'ai' && (response.status === 404 || response.status === 502 || response.status === 503)) {
                 return probeOllamaFallback(node);
             }
             return {
