@@ -6,6 +6,7 @@ Loads ai/models/seatmap_yolo_best.pt and serves /api/seatmap/predict on port 800
 
 from collections import deque
 import ctypes
+from ctypes import wintypes
 import hmac
 import json
 import os
@@ -72,7 +73,8 @@ app.add_middleware(
 
 PROCESS_START_TIME = time.time()
 LATENCY_SAMPLES: deque[float] = deque(maxlen=50)
-_prev_linux_cpu: Optional[tuple[int, int]] = None
+_prev_cpu_sample: Optional[tuple[int, int, float]] = None
+_last_cpu_percent: Optional[float] = None
 
 
 @app.middleware("http")
@@ -132,27 +134,75 @@ def _read_linux_cpu_totals() -> Optional[tuple[int, int]]:
         return None
 
 
+def _read_windows_cpu_totals() -> Optional[tuple[int, int]]:
+    try:
+        idle_ft = wintypes.FILETIME()
+        kernel_ft = wintypes.FILETIME()
+        user_ft = wintypes.FILETIME()
+        if not ctypes.windll.kernel32.GetSystemTimes(
+            ctypes.byref(idle_ft), ctypes.byref(kernel_ft), ctypes.byref(user_ft)
+        ):
+            return None
+
+        def _ft_to_int(ft: wintypes.FILETIME) -> int:
+            return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+
+        idle = _ft_to_int(idle_ft)
+        # Note: GetSystemTimes kernelTime already includes idleTime
+        total = _ft_to_int(kernel_ft) + _ft_to_int(user_ft)
+        return (total, idle)
+    except Exception:
+        return None
+
+
+def _read_cpu_totals() -> Optional[tuple[int, int]]:
+    if sys.platform.startswith("linux"):
+        return _read_linux_cpu_totals()
+    if sys.platform == "win32":
+        return _read_windows_cpu_totals()
+    return None
+
+
 def _get_cpu_metrics() -> tuple[float, float, int]:
-    global _prev_linux_cpu
+    global _prev_cpu_sample, _last_cpu_percent
     cores = os.cpu_count() or 1
     cpu_percent = 0.0
+    now = time.time()
 
-    if sys.platform.startswith("linux"):
-        curr = _read_linux_cpu_totals()
-        if curr is not None:
-            if _prev_linux_cpu is None:
-                _prev_linux_cpu = curr
-                time.sleep(0.12)
-                curr = _read_linux_cpu_totals() or curr
-            total_delta = curr[0] - _prev_linux_cpu[0]
-            idle_delta = curr[1] - _prev_linux_cpu[1]
-            _prev_linux_cpu = curr
+    curr = _read_cpu_totals()
+    if curr is not None:
+        if (
+            _prev_cpu_sample is not None
+            and _last_cpu_percent is not None
+            and (now - _prev_cpu_sample[2]) < 0.5
+        ):
+            cpu_percent = _last_cpu_percent
+        elif _prev_cpu_sample is not None and (now - _prev_cpu_sample[2]) <= 15.0:
+            total_delta = curr[0] - _prev_cpu_sample[0]
+            idle_delta = curr[1] - _prev_cpu_sample[1]
             if total_delta > 0:
-                cpu_percent = round(max(0.0, min(100.0, ((total_delta - idle_delta) / total_delta) * 100.0)), 1)
-        load_1m = round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else round((cpu_percent / 100.0) * cores, 2)
-        return cpu_percent, load_1m, cores
+                cpu_percent = round(
+                    max(0.0, min(100.0, ((total_delta - idle_delta) / total_delta) * 100.0)), 1
+                )
+            _prev_cpu_sample = (curr[0], curr[1], now)
+            _last_cpu_percent = cpu_percent
+        else:
+            start_snap = curr
+            time.sleep(0.15)
+            end_snap = _read_cpu_totals() or start_snap
+            total_delta = end_snap[0] - start_snap[0]
+            idle_delta = end_snap[1] - start_snap[1]
+            if total_delta > 0:
+                cpu_percent = round(
+                    max(0.0, min(100.0, ((total_delta - idle_delta) / total_delta) * 100.0)), 1
+                )
+            _prev_cpu_sample = (end_snap[0], end_snap[1], time.time())
+            _last_cpu_percent = cpu_percent
 
-    load_1m = round((cpu_percent / 100.0) * cores, 2)
+    if sys.platform != "win32" and hasattr(os, "getloadavg"):
+        load_1m = round(os.getloadavg()[0], 2)
+    else:
+        load_1m = round((cpu_percent / 100.0) * cores, 2)
     return cpu_percent, load_1m, cores
 
 
