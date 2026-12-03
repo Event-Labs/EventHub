@@ -1,103 +1,56 @@
 import { http } from '@/services/http.js'
 
+const MB = 1024 * 1024
+
+function assertMaxFileSize(file, maxMb, label) {
+  if (file.size > maxMb * MB) {
+    throw new Error(`Dung lượng ${label} không được vượt quá ${maxMb}MB`)
+  }
+}
+
+async function postMultipartUpload(endpoint, formData, fallbackError) {
+  try {
+    const response = await http.post(endpoint, formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    })
+    return response.data.data
+  } catch (err) {
+    const msg = err?.response?.data?.message || err?.message || fallbackError
+    throw new Error(msg)
+  }
+}
+
 export async function uploadEventImage(file, type = 'banner') {
   if (!file) return null
+  assertMaxFileSize(file, 10, 'ảnh sự kiện')
 
-  const signatureResponse = await http.post('/uploads/cloudinary/event-image/signature', {
-    type,
-  })
-  const { upload_url: uploadUrl, fields } = signatureResponse.data.data
   const formData = new FormData()
-
-  Object.entries(fields).forEach(([key, value]) => {
-    formData.append(key, value)
-  })
+  formData.append('type', type)
   formData.append('file', file)
 
-  const uploadResponse = await fetch(uploadUrl, {
-    method: 'POST',
-    body: formData,
-  })
-
-  if (!uploadResponse.ok) {
-    throw new Error('Không thể tải ảnh sự kiện lên Cloudinary')
-  }
-
-  const data = await uploadResponse.json()
-
-  return {
-    public_id: data.public_id,
-    type,
-    url: data.secure_url,
-    secure_url: data.secure_url,
-    width: data.width,
-    height: data.height,
-    format: data.format,
-  }
+  return postMultipartUpload('/uploads/event-image', formData, 'Không thể tải ảnh sự kiện lên hệ thống')
 }
 
 export async function uploadAvatar(file) {
   if (!file) return null
+  assertMaxFileSize(file, 5, 'ảnh đại diện')
 
-  const signatureResponse = await http.post('/uploads/cloudinary/avatar/signature')
-  const { upload_url: uploadUrl, fields } = signatureResponse.data.data
   const formData = new FormData()
-
-  Object.entries(fields).forEach(([key, value]) => {
-    formData.append(key, value)
-  })
   formData.append('file', file)
 
-  const uploadResponse = await fetch(uploadUrl, {
-    method: 'POST',
-    body: formData,
-  })
-
-  if (!uploadResponse.ok) {
-    const errorData = await uploadResponse.json().catch(() => ({}))
-    console.error('Cloudinary upload error:', errorData)
-    throw new Error(errorData.error?.message || 'Không thể tải ảnh đại diện lên Cloudinary')
-  }
-
-  const data = await uploadResponse.json()
-
-  return {
-    public_id: data.public_id,
-    url: data.secure_url,
-    secure_url: data.secure_url,
-  }
+  return postMultipartUpload('/uploads/avatar', formData, 'Không thể tải ảnh đại diện lên hệ thống')
 }
 
 export async function uploadOrganizerAvatar(file) {
   if (!file) return null
+  assertMaxFileSize(file, 5, 'ảnh đại diện Ban tổ chức')
 
-  const signatureResponse = await http.post('/uploads/cloudinary/organizer-avatar/signature')
-  const { upload_url: uploadUrl, fields } = signatureResponse.data.data
   const formData = new FormData()
-
-  Object.entries(fields).forEach(([key, value]) => {
-    formData.append(key, value)
-  })
   formData.append('file', file)
 
-  const uploadResponse = await fetch(uploadUrl, {
-    method: 'POST',
-    body: formData,
-  })
-
-  if (!uploadResponse.ok) {
-    const errorData = await uploadResponse.json().catch(() => ({}))
-    console.error('Cloudinary upload error:', errorData)
-    throw new Error(errorData.error?.message || 'Không thể tải ảnh tổ chức lên Cloudinary')
-  }
-
-  const data = await uploadResponse.json()
-
-  return {
-    public_id: data.public_id,
-    url: data.secure_url,
-    secure_url: data.secure_url,
-  }
+  return postMultipartUpload('/uploads/organizer-avatar', formData, 'Không thể tải ảnh tổ chức lên hệ thống')
 }
 
 const ORGANIZER_DOCUMENT_TYPES = [
@@ -116,6 +69,7 @@ const ORGANIZER_IMAGE_DOCUMENT_TYPES = [
 
 export async function uploadOrganizerDocument(file, options = {}) {
   if (!file) return null
+  assertMaxFileSize(file, 10, 'tài liệu xác minh / giấy phép')
 
   const allowedTypes = options.imageOnly ? ORGANIZER_IMAGE_DOCUMENT_TYPES : ORGANIZER_DOCUMENT_TYPES
   if (!allowedTypes.includes(file.type)) {
@@ -126,37 +80,17 @@ export async function uploadOrganizerDocument(file, options = {}) {
     )
   }
 
-  const signatureResponse = await http.post('/uploads/cloudinary/organizer-document/signature')
-  const { upload_url: uploadUrl, fields } = signatureResponse.data.data
   const formData = new FormData()
-
-  Object.entries(fields).forEach(([key, value]) => {
-    formData.append(key, value)
-  })
+  if (options.imageOnly) {
+    formData.append('imageOnly', 'true')
+  }
   formData.append('file', file)
 
-  const uploadResponse = await fetch(uploadUrl, {
-    method: 'POST',
-    body: formData,
-  })
-
-  if (!uploadResponse.ok) {
-    const errorData = await uploadResponse.json().catch(() => ({}))
-    console.error('Cloudinary organizer document upload error:', errorData)
-    throw new Error(errorData.error?.message || 'Không thể tải tài liệu minh chứng lên Cloudinary')
-  }
-
-  const data = await uploadResponse.json()
-
-  return {
-    public_id: data.public_id,
-    url: data.secure_url,
-    secure_url: data.secure_url,
-    file_name: file.name,
-    file_size: file.size,
-    mime_type: file.type,
-    format: data.format,
-  }
+  return postMultipartUpload(
+    '/uploads/organizer-document',
+    formData,
+    'Không thể tải tài liệu minh chứng lên hệ thống bảo mật',
+  )
 }
 
 const POLICY_DOCUMENT_TYPES = [
@@ -167,41 +101,16 @@ const POLICY_DOCUMENT_TYPES = [
 
 export async function uploadPolicyDocument(file) {
   if (!file) return null
+  assertMaxFileSize(file, 15, 'tài liệu chính sách')
 
   if (!POLICY_DOCUMENT_TYPES.includes(file.type)) {
     throw new Error('Vui lòng chọn file PDF, DOCX hoặc TXT')
   }
 
-  const signatureResponse = await http.post('/uploads/cloudinary/policy-pdf/signature')
-  const { upload_url: uploadUrl, fields } = signatureResponse.data.data
   const formData = new FormData()
-
-  Object.entries(fields).forEach(([key, value]) => {
-    formData.append(key, value)
-  })
   formData.append('file', file)
 
-  const uploadResponse = await fetch(uploadUrl, {
-    method: 'POST',
-    body: formData,
-  })
-
-  if (!uploadResponse.ok) {
-    const errorData = await uploadResponse.json().catch(() => ({}))
-    throw new Error(errorData.error?.message || 'Khong the tai tai lieu len Cloudinary')
-  }
-
-  const data = await uploadResponse.json()
-
-  return {
-    public_id: data.public_id,
-    url: data.secure_url,
-    secure_url: data.secure_url,
-    file_name: file.name,
-    file_size: file.size,
-    mime_type: file.type,
-    format: data.format,
-  }
+  return postMultipartUpload('/uploads/policy-pdf', formData, 'Không thể tải tài liệu chính sách lên hệ thống')
 }
 
 export const uploadPolicyPdf = uploadPolicyDocument
@@ -228,47 +137,18 @@ const ANNOUNCEMENT_ATTACHMENT_TYPES = [
   'image/webp',
   'application/zip',
   'application/x-zip-compressed',
-  'application/x-rar-compressed',
 ]
 
 export async function uploadAnnouncementAttachment(file) {
   if (!file) return null
+  assertMaxFileSize(file, 25, 'tệp đính kèm')
 
-  // Max 25MB file
-  const maxSize = 25 * 1024 * 1024
-  if (file.size > maxSize) {
-    throw new Error('Dung lượng tệp đính kèm không được vượt quá 25MB')
+  if (file.type && !ANNOUNCEMENT_ATTACHMENT_TYPES.includes(file.type)) {
+    throw new Error('Định dạng tệp đính kèm không được hỗ trợ (chỉ chấp nhận PDF, Office, TXT, JPG/PNG/WEBP, ZIP)')
   }
 
-  const signatureResponse = await http.post('/uploads/cloudinary/announcement-attachment/signature')
-  const { upload_url: uploadUrl, fields } = signatureResponse.data.data
   const formData = new FormData()
-
-  Object.entries(fields).forEach(([key, value]) => {
-    formData.append(key, value)
-  })
   formData.append('file', file)
 
-  const uploadResponse = await fetch(uploadUrl, {
-    method: 'POST',
-    body: formData,
-  })
-
-  if (!uploadResponse.ok) {
-    const errorData = await uploadResponse.json().catch(() => ({}))
-    throw new Error(errorData.error?.message || 'Không thể tải tệp đính kèm lên đám mây')
-  }
-
-  const data = await uploadResponse.json()
-
-  return {
-    public_id: data.public_id,
-    filename: file.name,
-    path: data.secure_url,
-    url: data.secure_url,
-    secure_url: data.secure_url,
-    size: file.size,
-    contentType: file.type || 'application/octet-stream',
-    format: data.format,
-  }
+  return postMultipartUpload('/uploads/announcement-attachment', formData, 'Không thể tải tệp đính kèm lên hệ thống')
 }

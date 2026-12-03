@@ -7,6 +7,19 @@ const notificationsService = require('../notifications/notifications.service');
 const db = require('../../infrastructure/database/db.client');
 const { sendEmail } = require('../../infrastructure/email/email.service');
 const { escapeHtml } = require('../../core/security/htmlSanitizer');
+const {
+  unwrapPrivateDocumentUrl,
+  signDocumentUrlForView,
+} = require('../uploads/uploads.service');
+
+function mapComplaintEvidence(complaint) {
+  if (!complaint) return complaint;
+  if (!Array.isArray(complaint.evidence_urls)) return complaint;
+  return {
+    ...complaint,
+    evidence_urls: complaint.evidence_urls.map((u) => signDocumentUrlForView(u)),
+  };
+}
 
 class ComplaintsService {
   async createComplaint(userId, payload) {
@@ -96,7 +109,9 @@ class ComplaintsService {
       category,
       title: title.trim(),
       description: description.trim(),
-      evidenceUrls: Array.isArray(evidenceUrls) ? evidenceUrls : [],
+      evidenceUrls: Array.isArray(evidenceUrls)
+        ? evidenceUrls.map((u) => unwrapPrivateDocumentUrl(u)).filter(Boolean)
+        : [],
       contactEmail: finalContactEmail,
       contactPhone: finalContactPhone,
     });
@@ -153,23 +168,39 @@ class ComplaintsService {
       })();
     }
 
-    return complaint;
+    return mapComplaintEvidence(complaint);
   }
 
   async getMyComplaints(userId) {
-    return complaintsRepository.findCustomerComplaints(userId);
+    const list = await complaintsRepository.findCustomerComplaints(userId);
+    return Array.isArray(list) ? list.map(mapComplaintEvidence) : list;
   }
 
   async getAdminComplaints(filters) {
-    return complaintsRepository.findComplaints(filters);
+    const data = await complaintsRepository.findComplaints(filters);
+    if (data && Array.isArray(data.items)) {
+      return { ...data, items: data.items.map(mapComplaintEvidence) };
+    }
+    return data;
   }
 
-  async getComplaintById(id) {
+  async getComplaintById(id, actor = null) {
     const complaint = await complaintsRepository.findComplaintById(id);
     if (!complaint) {
       throw new AppError('Không tìm thấy khiếu nại.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
-    return complaint;
+    if (actor) {
+      const roles = (Array.isArray(actor.roles) ? actor.roles : [actor.role])
+        .filter(Boolean)
+        .map((r) => String(r).toUpperCase());
+      const isAdmin = roles.includes('ADMIN') || roles.includes('SUPER_ADMIN');
+      const actorId = actor.sub || actor.id;
+      const isOwner = Boolean(actorId && String(complaint.customer_id) === String(actorId));
+      if (!isAdmin && !isOwner) {
+        throw new AppError('Bạn không có quyền xem khiếu nại này.', 403, ErrorCodes.AUTH_FORBIDDEN);
+      }
+    }
+    return mapComplaintEvidence(complaint);
   }
 
   async updateComplaintStatus(id, { status, adminNote, adminUserId }) {
@@ -237,13 +268,20 @@ class ComplaintsService {
               </p>
             </div>
           `;
-          await sendEmail({
-            email: targetEmail,
-            subject: emailSubject,
-            message: `Phản hồi khiếu nại #${existing.id.slice(0, 8)}: ${statusLabel}\n\nNội dung phản hồi: ${adminNote || 'Đã xử lý'}`,
-            html: emailHtml,
+          setImmediate(() => {
+            sendEmail({
+              email: targetEmail,
+              subject: emailSubject,
+              message: `Phản hồi khiếu nại #${existing.id.slice(0, 8)}: ${statusLabel}\n\nNội dung phản hồi: ${adminNote || 'Đã xử lý'}`,
+              html: emailHtml,
+            })
+              .then(() => {
+                logger.info(`[ComplaintsService] Sent resolution email to ${targetEmail} for complaint #${existing.id}`);
+              })
+              .catch((mailErr) => {
+                logger.warn(`[ComplaintsService] Failed to send complaint resolution email: ${mailErr.message}`);
+              });
           });
-          logger.info(`[ComplaintsService] Sent resolution email to ${targetEmail} for complaint #${existing.id}`);
         } catch (mailErr) {
           logger.warn(`[ComplaintsService] Failed to send complaint resolution email: ${mailErr.message}`);
         }

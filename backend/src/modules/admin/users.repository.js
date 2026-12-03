@@ -1,5 +1,17 @@
 const db = require('../../infrastructure/database/db.client');
 
+const SAFE_USER_COLUMNS = `
+  u.id, u.email, u.full_name, u.phone, u.avatar_url, u.bio,
+  u.status, u.email_verified, u.two_factor_enabled,
+  u.address, u.dob, u.city,
+  u.lock_reason, u.locked_at, u.locked_until, u.locked_by,
+  u.last_login_at, u.last_login_ip, u.last_login_user_agent, u.last_login_device,
+  u.password_changed_at, u.last_security_check_at, u.security_check_result,
+  u.locale, u.created_at, u.updated_at
+`.trim();
+
+const SAFE_USER_RETURNING = SAFE_USER_COLUMNS.replace(/\bu\./g, '');
+
 class UserRepository {
   async getStats() {
     const query = `
@@ -34,7 +46,7 @@ class UserRepository {
 
   async findAll({ search, role, status, limit = 10, offset = 0, sortBy = 'created_at', sortOrder = 'DESC' }) {
     let query = `
-      SELECT u.*, array_agg(DISTINCT r.name) FILTER (WHERE r.name IS NOT NULL) as roles
+      SELECT ${SAFE_USER_COLUMNS}, array_agg(DISTINCT r.name) FILTER (WHERE r.name IS NOT NULL) as roles
       FROM users u
       LEFT JOIN user_roles ur ON u.id = ur.user_id
       LEFT JOIN roles r ON ur.role_id = r.id
@@ -109,7 +121,7 @@ class UserRepository {
 
   async findById(id) {
     const query = `
-      SELECT u.*, array_agg(DISTINCT r.name) FILTER (WHERE r.name IS NOT NULL) as roles,
+      SELECT ${SAFE_USER_COLUMNS}, array_agg(DISTINCT r.name) FILTER (WHERE r.name IS NOT NULL) as roles,
       (SELECT COUNT(*) FROM events WHERE organizer_id = u.id) as events_created,
       (SELECT COUNT(*) FROM orders WHERE user_id = u.id AND status IN ('PAID', 'CONFIRMED')) as tickets_bought,
       (SELECT SUM(total_amount) FROM orders WHERE user_id = u.id AND status = 'PAID') as total_spent,
@@ -135,7 +147,7 @@ class UserRepository {
           locked_by = $6,
           updated_at = NOW()
       WHERE id = $1
-      RETURNING *
+      RETURNING ${SAFE_USER_RETURNING}
     `;
     const { rows } = await db.query(query, [id, status, lock_reason, locked_at, locked_until, locked_by]);
     return rows[0];
@@ -151,7 +163,7 @@ class UserRepository {
           locked_by = NULL,
           updated_at = NOW()
       WHERE id = $1
-      RETURNING *
+      RETURNING ${SAFE_USER_RETURNING}
     `;
     const { rows } = await db.query(query, [id]);
     return rows[0];

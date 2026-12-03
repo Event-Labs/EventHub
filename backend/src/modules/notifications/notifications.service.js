@@ -121,12 +121,23 @@ class NotificationsService {
     });
 
     if (options.email) {
-      await sendEmailSafely({
-        email: options.email,
-        subject: options.subject || payload.title,
-        message: options.message || payload.content,
-        html: options.html || `<div>${sanitizeRichHtml(payload.content)}</div>`,
-      });
+      const dispatchEmail = () =>
+        sendEmailSafely({
+          email: options.email,
+          subject: options.subject || payload.title,
+          message: options.message || options.text || payload.content,
+          html: options.html || `<div>${sanitizeRichHtml(payload.content)}</div>`,
+          attachments: options.attachments,
+        });
+
+      // Dispatch email in background so SMTP latency never stalls SSE or parallel admin notifications.
+      if (options.awaitEmail === true) {
+        await dispatchEmail();
+      } else {
+        setImmediate(() => {
+          dispatchEmail().catch(() => {});
+        });
+      }
     }
 
     return mapped;
@@ -135,19 +146,22 @@ class NotificationsService {
   async notifyAdmins(payload, options = {}) {
     const adminIds = await notificationsRepository.getAdminUserIds();
     if (!adminIds || adminIds.length === 0) return [];
-    const results = [];
-    for (const adminId of adminIds) {
-      const notif = await this.createAndDispatch(
-        {
-          ...payload,
-          userId: adminId,
-          targetRole: 'ADMIN',
-        },
-        options,
-      );
-      if (notif) results.push(notif);
-    }
-    return results;
+    const results = await Promise.all(
+      adminIds.map((adminId) =>
+        this.createAndDispatch(
+          {
+            ...payload,
+            userId: adminId,
+            targetRole: 'ADMIN',
+          },
+          options,
+        ).catch((err) => {
+          logger.warn(`[NOTIFY_ADMIN_FAIL] adminId=${adminId} ${err.message}`);
+          return null;
+        }),
+      ),
+    );
+    return results.filter(Boolean);
   }
 
   async notifyOrganizer(organizerUserId, payload, options = {}) {
@@ -741,21 +755,21 @@ class NotificationsService {
         feedbackLink,
       });
 
-      // 1. Send email safely to customer email
-      await sendEmailSafely({
-        email: row.email,
-        subject: emailSubject,
-        message,
-        html,
-      });
-
-      // 2. Create in-app notification & dispatch via SSE
+      // 1. Create in-app notification & dispatch via SSE immediately
       await this.createAndDispatch({
         userId: row.user_id,
         eventId: row.event_id,
         title: notifTitle,
         content: notifContent,
         type: 'EVENT',
+      });
+
+      // 2. Send email safely to customer email without blocking prior SSE delivery
+      await sendEmailSafely({
+        email: row.email,
+        subject: emailSubject,
+        message,
+        html,
       });
 
       return true;

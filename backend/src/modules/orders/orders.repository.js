@@ -1208,7 +1208,7 @@ class OrdersRepository {
       }
 
       // 8. Create order with CONFIRMED status and FREE payment method
-      const orderCode = `ORD_${Date.now()}_${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      const orderCode = `ORD_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
       const auditTrail = [
         {
           action: 'STAFF_COMPLIMENTARY_BOOKING',
@@ -1278,7 +1278,7 @@ class OrdersRepository {
           const attendee = attendees[attendeeIndex] || {};
           attendeeIndex++;
 
-          const ticketCode = `TK_${orderCode.slice(4)}_${Math.random().toString(36).slice(2, 6).toUpperCase()}_${i + 1}`;
+          const ticketCode = `TK_${orderCode.slice(4)}_${crypto.randomBytes(3).toString('hex').toUpperCase()}_${i + 1}`;
           const qrCode = `EH_TK_${ticketCode}`;
 
           const { rows: [ticket] } = await client.query(
@@ -2719,6 +2719,10 @@ class OrdersRepository {
         issuedTickets = ticketResult.rows;
       }
 
+      if (order.user_id && !order.created_by_staff_id && !order.staff_user_id) {
+        await this.syncUserPhoneIfMissing(client, order.user_id, order.buyer_phone);
+      }
+
       await client.query('COMMIT');
       return { order, issuedTickets };
     } catch (error) {
@@ -3391,6 +3395,8 @@ class OrdersRepository {
           `,
           [order.id, userId, eventId],
         );
+
+        await this.syncUserPhoneIfMissing(client, userId, buyer?.phone);
       }
 
       await client.query('COMMIT');
@@ -3461,6 +3467,26 @@ class OrdersRepository {
     );
 
     return { reverted: true, promoCode: promo?.code };
+  }
+
+  /**
+   * Saves a buyer's contact phone onto their user profile the first time a purchase succeeds.
+   */
+  async syncUserPhoneIfMissing(client, userId, rawPhone) {
+    const trimmed = String(rawPhone || '').trim();
+    if (!userId || !trimmed) return false;
+    const normalizedPhone = trimmed.startsWith('+84') ? `0${trimmed.slice(3)}` : trimmed;
+    const result = await client.query(
+      `
+      UPDATE users
+      SET phone = $2, updated_at = now()
+      WHERE id = $1
+        AND deleted_at IS NULL
+        AND NULLIF(BTRIM(COALESCE(phone, '')), '') IS NULL
+      `,
+      [userId, normalizedPhone],
+    );
+    return (result.rowCount || 0) > 0;
   }
 }
 

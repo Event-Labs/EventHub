@@ -1,6 +1,8 @@
-import { memo } from 'react'
+import { memo, useRef } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Calendar, Heart, MapPin } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
+import { fetchEventDetail } from '@/services/events.js'
 import { cn } from '@/lib/utils.js'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { getCategoryName } from '@/i18n/categoryNames.js'
@@ -100,17 +102,36 @@ function EventCardComponent({
   const { isEnglish } = useLanguage()
   const item = normalizeEvent(event, isEnglish)
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const prefetchedRef = useRef(false)
   const detailPath = `/events/${item.id}`
+
+  const prefetchDetail = () => {
+    if (!item.id || prefetchedRef.current) return
+    prefetchedRef.current = true
+    queryClient
+      .prefetchQuery({
+        queryKey: ['event-detail', String(item.id)],
+        queryFn: () => fetchEventDetail(item.id),
+        staleTime: 30 * 1000,
+      })
+      .catch(() => {
+        prefetchedRef.current = false
+      })
+  }
 
   const openDetail = (clickEvent) => {
     if (clickEvent?.target?.closest?.('[data-card-action]')) return
-    navigate(detailPath)
+    prefetchDetail()
+    navigate(detailPath, { state: { eventPreview: event } })
   }
 
   return (
     <article
       role="link"
       tabIndex={0}
+      onMouseEnter={prefetchDetail}
+      onFocus={prefetchDetail}
       onClick={openDetail}
       onKeyDown={(keyEvent) => {
         if (keyEvent.key === 'Enter' || keyEvent.key === ' ') {

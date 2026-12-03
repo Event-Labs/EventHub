@@ -1454,6 +1454,90 @@ function getGroupedMapItems(seatMap) {
   return [...seatedItems, ...standingItems]
 }
 
+function findTicketForMapGroup(sessionTickets, group) {
+  return (sessionTickets || []).find((tt) => {
+    if (group.isSeated && Boolean(tt.is_seated)) {
+      if (group.zoneIds.some((id) => id === tt.zone_id || (tt.zone_ids || []).includes(id))) {
+        return true
+      }
+    }
+    if (!group.isSeated && !tt.is_seated) {
+      if (group.standingAreaIds.some((id) => id === tt.standing_area_id || (tt.standing_area_ids || []).includes(id))) {
+        return true
+      }
+    }
+    return Boolean(
+      tt.name &&
+      group.name &&
+      tt.name.trim().toLowerCase() === group.name.trim().toLowerCase(),
+    )
+  })
+}
+
+function reconcileSessionTicketsWithMap(allTickets, targetSessionKey, seatMap, { preferExistingValues = true } = {}) {
+  const groups = getGroupedMapItems(seatMap)
+  const existingSessionTickets = (allTickets || []).filter(
+    (tt) => String(tt.session_key) === String(targetSessionKey),
+  )
+  const otherTickets = (allTickets || []).filter(
+    (tt) => String(tt.session_key) !== String(targetSessionKey),
+  )
+  const zoneAssignments = []
+  const usedMatchedKeys = new Set()
+
+  const resolvedTickets = groups.map((group) => {
+    const available = existingSessionTickets.filter(
+      (tt) => !usedMatchedKeys.has(tt.id || tt.clientKey),
+    )
+    const matched = findTicketForMapGroup(available, group)
+    const clientKey = matched ? (matched.clientKey || matched.id || newClientKey()) : newClientKey()
+    if (matched) usedMatchedKeys.add(matched.id || matched.clientKey)
+
+    group.zoneIds.forEach((zId) => {
+      zoneAssignments.push({
+        zone_id: zId,
+        ticket_type_local_id: clientKey,
+      })
+    })
+
+    if (matched && preferExistingValues) {
+      return {
+        ...matched,
+        clientKey,
+        session_key: targetSessionKey,
+        name: matched.name || group.name,
+        quantity: group.totalQuantity > 0 ? group.totalQuantity : (matched.quantity || 1),
+        is_seated: group.isSeated,
+        zone_ids: group.zoneIds,
+        standing_area_ids: group.standingAreaIds,
+        zone_id: group.zoneIds[0] || matched.zone_id || null,
+        standing_area_id: group.standingAreaIds[0] || matched.standing_area_id || null,
+      }
+    }
+
+    return {
+      clientKey,
+      session_key: targetSessionKey,
+      name: group.name,
+      description: '',
+      price: '',
+      quantity: group.totalQuantity,
+      is_seated: group.isSeated,
+      zone_ids: group.zoneIds,
+      standing_area_ids: group.standingAreaIds,
+      zone_id: group.zoneIds[0] || null,
+      standing_area_id: group.standingAreaIds[0] || null,
+    }
+  })
+
+  return {
+    nextTickets: [...otherTickets, ...resolvedTickets],
+    zoneAssignments,
+    resolvedTickets,
+    existingSessionTickets,
+  }
+}
+
 function TicketDescriptionModal({ isOpen, ticketName, initialDescription, onSave, onClose }) {
   const { isEnglish } = useLanguage()
   const [desc, setDesc] = useState(initialDescription || '')
@@ -1667,6 +1751,7 @@ function Step3TicketsSeats({
   isEditMode = false,
   eventId = '',
   occupiedSlots = [],
+  seatMapCacheRef = null,
 }) {
   const { isEnglish } = useLanguage()
   const toast = useToast()
@@ -1800,89 +1885,68 @@ function Step3TicketsSeats({
   }, [activeSession?.venue_id])
 
   useEffect(() => {
-    if (seatingType !== 'ASSIGNED' || !activeSession?.seat_map_id) {
-      setLoadedSeatMap(null)
-      return
-    }
-    setLoadingMaps(true)
-    getSeatMap(activeSession.seat_map_id)
-      .then((sm) => {
-        setLoadedSeatMap(sm)
-        if (sessionKey) {
-          const groups = getGroupedMapItems(sm)
-          setFormData((p) => {
-            const currentSessionTickets = p.ticketTypes.filter((tt) => String(tt.session_key) === String(sessionKey))
+    let cancelled = false
+    setLoadedSeatMap(null)
 
-            // Match existing tickets with groups by zone_id, standing_area_id or name
-            let hasChanges = false
-            const updatedExistingTickets = p.ticketTypes.map((tt) => {
-              if (String(tt.session_key) !== String(sessionKey)) return tt
-              const matchedGroup = groups.find((g) => {
-                if (g.isSeated !== Boolean(tt.is_seated)) return false
-                if (g.isSeated) {
-                  const matchId = g.zoneIds.some((id) => id === tt.zone_id || (tt.zone_ids || []).includes(id))
-                  if (matchId) return true
-                } else {
-                  const matchId = g.standingAreaIds.some(
-                    (id) => id === tt.standing_area_id || (tt.standing_area_ids || []).includes(id),
-                  )
-                  if (matchId) return true
-                }
-                return tt.name && g.name && tt.name.trim().toLowerCase() === g.name.trim().toLowerCase()
+    if (seatingType !== 'ASSIGNED' || !activeSession?.seat_map_id) {
+      return () => {
+        cancelled = true
+      }
+    }
+
+    const mapId = activeSession.seat_map_id
+    const cachedMap = seatMapCacheRef?.current?.[String(mapId)]
+    const mapPromise = cachedMap ? Promise.resolve(cachedMap) : getSeatMap(mapId)
+
+    setLoadingMaps(true)
+    mapPromise
+      .then((sm) => {
+        if (cancelled) return
+        if (seatMapCacheRef?.current && sm) {
+          seatMapCacheRef.current[String(mapId)] = sm
+        }
+        setLoadedSeatMap(sm)
+
+        if (sessionKey && sm) {
+          setFormData((p) => {
+            const { nextTickets, existingSessionTickets, resolvedTickets } = reconcileSessionTicketsWithMap(
+              p.ticketTypes,
+              sessionKey,
+              sm,
+            )
+
+            const sameTickets =
+              existingSessionTickets.length === resolvedTickets.length &&
+              resolvedTickets.every((rt, idx) => {
+                const et = existingSessionTickets[idx]
+                return (
+                  et &&
+                  String(et.id || et.clientKey) === String(rt.id || rt.clientKey) &&
+                  Boolean(et.is_seated) === Boolean(rt.is_seated) &&
+                  Number(et.quantity) === Number(rt.quantity) &&
+                  String(et.zone_id || '') === String(rt.zone_id || '') &&
+                  JSON.stringify(et.zone_ids || []) === JSON.stringify(rt.zone_ids || []) &&
+                  JSON.stringify(et.standing_area_ids || []) === JSON.stringify(rt.standing_area_ids || [])
+                )
               })
 
-              if (matchedGroup) {
-                hasChanges = true
-                return {
-                  ...tt,
-                  quantity: tt.quantity || matchedGroup.totalQuantity,
-                  is_seated: matchedGroup.isSeated,
-                  zone_ids: matchedGroup.zoneIds,
-                  standing_area_ids: matchedGroup.standingAreaIds,
-                  zone_id: tt.zone_id || matchedGroup.zoneIds[0] || null,
-                  standing_area_id: tt.standing_area_id || matchedGroup.standingAreaIds[0] || null,
-                }
-              }
-              return tt
-            })
-
-            const missingGroups = groups.filter((group) => !updatedExistingTickets.some((ticket) => {
-              if (String(ticket.session_key) !== String(sessionKey)) return false
-              if (group.isSeated !== Boolean(ticket.is_seated)) return false
-              if (group.isSeated) {
-                if (group.zoneIds.some((id) => id === ticket.zone_id || (ticket.zone_ids || []).includes(id))) return true
-              } else {
-                if (group.standingAreaIds.some((id) => id === ticket.standing_area_id || (ticket.standing_area_ids || []).includes(id))) return true
-              }
-              return ticket.name && group.name && ticket.name.trim().toLowerCase() === group.name.trim().toLowerCase()
-            }))
-
-            if (missingGroups.length === 0 && !hasChanges) return p
-
-            const newTickets = missingGroups.map((g) => ({
-              clientKey: newClientKey(),
-              session_key: sessionKey,
-              name: g.name,
-              description: '',
-              price: '',
-              quantity: g.totalQuantity,
-              is_seated: g.isSeated,
-              zone_ids: g.zoneIds,
-              standing_area_ids: g.standingAreaIds,
-              zone_id: g.zoneIds[0] || null,
-              standing_area_id: g.standingAreaIds[0] || null,
-            }))
-
+            if (sameTickets) return p
             return {
               ...p,
-              ticketTypes: [...updatedExistingTickets, ...newTickets],
+              ticketTypes: nextTickets,
             }
           })
         }
       })
       .catch(console.error)
-      .finally(() => setLoadingMaps(false))
-  }, [activeSession?.seat_map_id, sessionKey])
+      .finally(() => {
+        if (!cancelled) setLoadingMaps(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [activeSession?.seat_map_id, sessionKey, seatingType, seatMapCacheRef])
 
   const updateActiveSession = (updates) => {
     if (!sessionKey) return
@@ -1951,64 +2015,14 @@ function Step3TicketsSeats({
   const handleSeatMapSelect = async (seatMapId) => {
     if (!sessionKey || !seatMapId) return
     try {
-      const sm = await getSeatMap(seatMapId)
+      const sm = seatMapCacheRef?.current?.[String(seatMapId)] || (await getSeatMap(seatMapId))
+      if (seatMapCacheRef?.current && sm) {
+        seatMapCacheRef.current[String(seatMapId)] = sm
+      }
       setLoadedSeatMap(sm)
-      const groups = getGroupedMapItems(sm)
-      const zoneAssignments = []
 
       setFormData((p) => {
-        const existingSessionTickets = p.ticketTypes.filter((tt) => String(tt.session_key) === String(sessionKey))
-        const otherTickets = p.ticketTypes.filter((tt) => String(tt.session_key) !== String(sessionKey))
-
-        const resolvedTickets = groups.map((group) => {
-          // Check if there is an existing ticket matching zone_id or name
-          const matched = existingSessionTickets.find((tt) => {
-            if (group.isSeated !== Boolean(tt.is_seated)) return false
-            if (group.isSeated) {
-              if (group.zoneIds.some((id) => id === tt.zone_id || (tt.zone_ids || []).includes(id))) return true
-            } else {
-              if (group.standingAreaIds.some((id) => id === tt.standing_area_id || (tt.standing_area_ids || []).includes(id))) return true
-            }
-            return tt.name && group.name && tt.name.trim().toLowerCase() === group.name.trim().toLowerCase()
-          })
-
-          const clientKey = matched ? (matched.clientKey || matched.id || newClientKey()) : newClientKey()
-
-          group.zoneIds.forEach((zId) => {
-            zoneAssignments.push({
-              zone_id: zId,
-              ticket_type_local_id: clientKey,
-            })
-          })
-
-          if (matched) {
-            return {
-              ...matched,
-              clientKey,
-              session_key: sessionKey,
-              quantity: matched.quantity || group.totalQuantity,
-              is_seated: group.isSeated,
-              zone_ids: group.zoneIds,
-              standing_area_ids: group.standingAreaIds,
-              zone_id: matched.zone_id || group.zoneIds[0] || null,
-              standing_area_id: matched.standing_area_id || group.standingAreaIds[0] || null,
-            }
-          }
-
-          return {
-            clientKey,
-            session_key: sessionKey,
-            name: group.name,
-            description: '',
-            price: '',
-            quantity: group.totalQuantity,
-            is_seated: group.isSeated,
-            zone_ids: group.zoneIds,
-            standing_area_ids: group.standingAreaIds,
-            zone_id: group.zoneIds[0] || null,
-            standing_area_id: group.standingAreaIds[0] || null,
-          }
-        })
+        const { nextTickets, zoneAssignments } = reconcileSessionTicketsWithMap(p.ticketTypes, sessionKey, sm)
 
         return {
           ...p,
@@ -2017,7 +2031,7 @@ function Step3TicketsSeats({
               ? { ...s, seating_type: 'ASSIGNED', seat_map_id: seatMapId, zone_assignments: zoneAssignments }
               : s
           ),
-          ticketTypes: [...otherTickets, ...resolvedTickets],
+          ticketTypes: nextTickets,
         }
       })
     } catch (err) {
@@ -4477,6 +4491,7 @@ export function CreateEventPage() {
   }, [isEnglish, isEditMode])
   const completeness = useMemo(() => calculateEventCompleteness(formData, isEnglish), [formData, isEnglish])
   const pageTopRef = useRef(null)
+  const seatMapCacheRef = useRef({})
 
   const scrollToTop = useCallback(() => {
     if (pageTopRef.current) {
@@ -4902,6 +4917,25 @@ export function CreateEventPage() {
           }
         }
         const tickets = formData.ticketTypes.filter((tt) => String(tt.session_key) === String(key))
+        if (seatingType === 'ASSIGNED' && s.seat_map_id) {
+          const cachedSeatMap = seatMapCacheRef.current[String(s.seat_map_id)]
+          if (cachedSeatMap) {
+            const groups = getGroupedMapItems(cachedSeatMap)
+            for (const group of groups) {
+              const matched = findTicketForMapGroup(tickets, group)
+              if (!matched || matched.price === '' || matched.price === null || matched.price === undefined || isNaN(Number(matched.price))) {
+                return isEnglish
+                  ? `${sName}: Please enter a price for zone "${group.name}".`
+                  : `${sName}: Vui lòng nhập giá vé cho khu vực "${group.name}".`
+              }
+              if (Number(matched.price) < 0) {
+                return isEnglish
+                  ? `${sName}: Price for "${matched.name || group.name}" must be >= 0.`
+                  : `${sName}: Giá vé "${matched.name || group.name}" phải >= 0.`
+              }
+            }
+          }
+        }
         if (!tickets.length) return isEnglish ? `${sName} requires at least 1 ticket tier.` : `${sName} cần ít nhất 1 loại vé.`
         for (const tt of tickets) {
           const tierLabel = tt.name || (isEnglish ? 'ticket tier' : 'loại vé')
@@ -5028,26 +5062,74 @@ export function CreateEventPage() {
     }
   }
 
+  const ensureAssignedSeatMapsCached = async () => {
+    const missingIds = [
+      ...new Set(
+        (formData.sessions || [])
+          .filter((s) => {
+            const sType = s.seating_type === 'ASSIGNED_SEATS' ? 'ASSIGNED' : (s.seating_type || 'GENERAL')
+            return sType === 'ASSIGNED' && s.seat_map_id && !seatMapCacheRef.current[String(s.seat_map_id)]
+          })
+          .map((s) => String(s.seat_map_id)),
+      ),
+    ]
+    if (!missingIds.length) return
+    await Promise.all(
+      missingIds.map(async (id) => {
+        try {
+          const sm = await getSeatMap(id)
+          if (sm) seatMapCacheRef.current[id] = sm
+        } catch (err) {
+          console.warn('[CreateEventPage] Could not prefetch seat map for validation:', id, err)
+        }
+      }),
+    )
+  }
+
   const syncZoneAssignments = async (targetEventId = eventId) => {
     if (!targetEventId) return
     try {
       const refreshed = await fetchOrganizerEvent(targetEventId)
       for (const s of formData.sessions) {
-        if (s.seating_type !== 'ASSIGNED' || !s.seat_map_id) continue
-        const refreshedSession = refreshed.sessions?.find((rs) => String(rs.id) === String(s.id))
+        const sType = s.seating_type === 'ASSIGNED_SEATS' ? 'ASSIGNED' : (s.seating_type || 'GENERAL')
+        if (sType !== 'ASSIGNED' || !s.seat_map_id) continue
+        const sKey = s.id || s.clientKey
+        const refreshedSession = refreshed.sessions?.find(
+          (rs) => (s.id && String(rs.id) === String(s.id)) || (rs.session_name === s.session_name && String(rs.venue_id) === String(s.venue_id)),
+        )
         if (!refreshedSession) continue
+
+        const cachedSm = seatMapCacheRef.current[String(s.seat_map_id)]
         const oldTickets = formData.ticketTypes.filter(
-          (tt) => String(tt.session_key) === String(s.id) && tt.zone_id,
+          (tt) => String(tt.session_key) === String(sKey) && tt.is_seated,
         )
         const savedTickets = (refreshed.ticket_types || []).filter(
           (tt) => String(tt.event_session_id) === String(refreshedSession.id),
         )
-        const assignments = oldTickets
-          .map((ot) => {
-            const saved = savedTickets.find((st) => st.name?.trim().toLowerCase() === ot.name?.trim().toLowerCase())
-            return saved ? { zone_id: ot.zone_id, ticket_type_id: saved.id } : null
+        const assignments = []
+        oldTickets.forEach((ot) => {
+          const saved = savedTickets.find(
+            (st) =>
+              (ot.id && String(st.id) === String(ot.id)) ||
+              st.name?.trim().toLowerCase() === ot.name?.trim().toLowerCase(),
+          )
+          if (!saved) return
+          let zoneIds = Array.isArray(ot.zone_ids) && ot.zone_ids.length > 0
+            ? ot.zone_ids
+            : (ot.zone_id ? [ot.zone_id] : [])
+
+          if (zoneIds.length === 0 && cachedSm) {
+            const matchedGroup = getGroupedMapItems(cachedSm).find(
+              (g) => g.isSeated && g.name?.trim().toLowerCase() === ot.name?.trim().toLowerCase(),
+            )
+            if (matchedGroup?.zoneIds?.length) zoneIds = matchedGroup.zoneIds
+          }
+
+          zoneIds.forEach((zId) => {
+            assignments.push({ zone_id: zId, ticket_type_id: saved.id })
           })
-          .filter(Boolean)
+        })
+
         if (assignments.length || (s.disabled_seat_ids && s.disabled_seat_ids.length > 0)) {
           await assignZones(targetEventId, refreshedSession.id, {
             assignments,
@@ -5143,6 +5225,9 @@ export function CreateEventPage() {
   }
 
   const handleNext = async () => {
+    if (currentStep === 3) {
+      await ensureAssignedSeatMapsCached()
+    }
     const validationError = validateStep(currentStep)
     if (validationError) {
       setError(validationError)
@@ -5307,6 +5392,7 @@ export function CreateEventPage() {
   }
 
   const handleUpdateEvent = async () => {
+    await ensureAssignedSeatMapsCached()
     for (let step = 1; step <= 4; step += 1) {
       const validationError = validateStep(step)
       if (validationError) {
@@ -5713,6 +5799,7 @@ export function CreateEventPage() {
               isEditMode={isEditMode}
               eventId={routeEventId}
               occupiedSlots={occupiedSlots}
+              seatMapCacheRef={seatMapCacheRef}
             />
           )}
           {currentStep === 4 && (

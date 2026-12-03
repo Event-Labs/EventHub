@@ -1,7 +1,7 @@
 const express = require('express');
 const aiAssistantController = require('./aiAssistant.controller');
 const optionalAuth = require('../../middlewares/optionalAuth.middleware');
-const { protect } = require('../../middlewares/auth.middleware');
+const { protect, authorize } = require('../../middlewares/auth.middleware');
 const createRateLimiter = require('../../middlewares/rateLimiter.middleware');
 
 const router = express.Router();
@@ -18,6 +18,6 @@ router.get('/sessions', protect, aiAssistantController.getSessions);
 router.post('/sessions', protect, aiAssistantController.saveSession);
 router.post('/sessions/sync', protect, aiAssistantController.syncSessions);
 router.delete('/sessions/:sessionId', protect, aiAssistantController.deleteSession);
-router.get('/training-stats', protect, aiAssistantController.getTrainingStats);
+router.get('/training-stats', protect, authorize('ADMIN', 'SUPER_ADMIN'), aiAssistantController.getTrainingStats);
 
 module.exports = router;

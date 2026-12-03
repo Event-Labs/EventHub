@@ -8,6 +8,12 @@
  */
 
 const logger = require('../../core/logger');
+const { safeFetchExternal } = require('../../core/security/htmlSanitizer');
+const {
+  resolveFetchableDocumentUrl,
+  isPrivateCloudinaryUrl,
+  unwrapPrivateDocumentUrl,
+} = require('../../modules/uploads/uploads.service');
 
 /**
  * Trích xuất toàn bộ URL và chuỗi Base64 Image dạng text từ chuỗi HTML / Markdown / Plain text
@@ -175,11 +181,14 @@ async function fetchImageAsBase64(imageUrl, timeoutMs = 8000) {
       return trimmed.replace(/\s+/g, '');
     }
 
-    // 3. Nếu là URL HTTP / HTTPS (hỗ trợ Cloudinary CDN và các CDN khác)
+    // 3. Nếu là URL HTTP / HTTPS (hỗ trợ Cloudinary CDN, Private Cloudinary và các CDN khác)
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      let downloadUrl = trimmed;
+      const unwrapped = unwrapPrivateDocumentUrl(trimmed);
+      let downloadUrl = isPrivateCloudinaryUrl(unwrapped)
+        ? resolveFetchableDocumentUrl(unwrapped)
+        : unwrapped;
 
-      // Hỗ trợ Cloudinary CDN: tự động render trang 1 của PDF sang ảnh JPG nếu thuộc /image/upload/, hoặc tối ưu hóa kích thước ảnh
+      // Hỗ trợ Cloudinary CDN public: tự động render trang 1 của PDF sang ảnh JPG nếu thuộc /image/upload/, hoặc tối ưu hóa kích thước ảnh
       if (downloadUrl.includes('res.cloudinary.com')) {
         if (downloadUrl.toLowerCase().includes('.pdf')) {
           if (downloadUrl.includes('/image/upload/')) {
@@ -194,21 +203,23 @@ async function fetchImageAsBase64(imageUrl, timeoutMs = 8000) {
         }
       }
 
-      const response = await fetch(downloadUrl, {
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          'User-Agent': 'EventHub-AI-ImageModerator/1.0',
-          'Accept': 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+      const { response, buffer } = await safeFetchExternal(
+        downloadUrl,
+        {
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: {
+            'User-Agent': 'EventHub-AI-ImageModerator/1.0',
+            'Accept': 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+          },
         },
-      });
+        { maxBytes: 15 * 1024 * 1024, maxRedirects: 3 },
+      );
 
-      if (!response.ok) {
+      if (!response.ok || !buffer) {
         logger.warn(`[htmlImageParser] Failed to fetch image/document from Cloudinary/Web: ${trimmed.slice(0, 60)} (Status: ${response.status})`);
         return null;
       }
 
-      const arrayBuffer = await response.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
       return buffer.toString('base64');
     }
 
@@ -295,15 +306,20 @@ async function fetchDocumentContent(documentUrl, fileMeta = {}, timeoutMs = 1500
     const isDocxByExt = lowerUrl.includes('.docx') || lowerName.endsWith('.docx') || fileType.includes('word') || fileType.includes('openxmlformats');
     const isImageByExt = /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(lowerUrl) || /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(lowerName) || fileType.includes('image');
 
-    // 1. Tải binary buffer của tệp từ link Cloudinary / Web
-    const rawResponse = await fetch(trimmed, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'User-Agent': 'EventHub-AI-DocumentReader/1.0',
+    // 1. Tải binary buffer của tệp từ link Cloudinary / Private Storage / Web (SSRF & size guarded)
+    const fetchTargetUrl = resolveFetchableDocumentUrl(trimmed);
+    const { response: rawResponse, buffer } = await safeFetchExternal(
+      fetchTargetUrl,
+      {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          'User-Agent': 'EventHub-AI-DocumentReader/1.0',
+        },
       },
-    });
+      { maxBytes: 25 * 1024 * 1024, maxRedirects: 3 },
+    );
 
-    if (!rawResponse.ok) {
+    if (!rawResponse.ok || !buffer) {
       logger.warn(`[htmlImageParser] Không thể tải tệp từ link: ${trimmed.slice(0, 80)} (Status: ${rawResponse.status})`);
       return {
         type: 'DOWNLOAD_FAILED',
@@ -312,8 +328,6 @@ async function fetchDocumentContent(documentUrl, fileMeta = {}, timeoutMs = 1500
       };
     }
 
-    const arrayBuffer = await rawResponse.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
     const magic = buffer.subarray(0, 5).toString('latin1');
     const isActualPdf = magic.startsWith('%PDF-') || isPdfByExt;
     const isActualDocx = magic.startsWith('PK\x03\x04') || isDocxByExt;
@@ -409,13 +423,16 @@ async function fetchDocumentContent(documentUrl, fileMeta = {}, timeoutMs = 1500
         .replace(/\.pdf(\?.*)?$/i, '.jpg')
         .replace('/upload/', '/upload/w_1200,c_limit,q_auto:good,f_jpg,pg_1/');
       try {
-        const imgResp = await fetch(previewJpgUrl, {
-          signal: AbortSignal.timeout(8000),
-          headers: { 'User-Agent': 'EventHub-AI-Vision/1.0' },
-        });
-        if (imgResp.ok) {
-          const imgArr = await imgResp.arrayBuffer();
-          imageBase64Fallback = Buffer.from(imgArr).toString('base64');
+        const { response: imgResp, buffer: imgBuf } = await safeFetchExternal(
+          previewJpgUrl,
+          {
+            signal: AbortSignal.timeout(8000),
+            headers: { 'User-Agent': 'EventHub-AI-Vision/1.0' },
+          },
+          { maxBytes: 15 * 1024 * 1024, maxRedirects: 3 },
+        );
+        if (imgResp.ok && imgBuf) {
+          imageBase64Fallback = imgBuf.toString('base64');
         }
       } catch (e) {
         // ignore

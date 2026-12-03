@@ -1,8 +1,22 @@
 import { http } from '@/services/http.js'
+import { getStoredUser, updateStoredUser } from '@/lib/auth.js'
 
 export async function getProfile() {
   const response = await http.get('/users/me')
   return response.data.data
+}
+
+/**
+ * Syncs a buyer's phone into local user state and invalidates cached profile queries after a completed purchase.
+ */
+export function syncSavedPhoneAfterPurchase(queryClient, rawPhone) {
+  const trimmed = String(rawPhone || '').trim()
+  const normalizedPhone = trimmed.startsWith('+84') ? `0${trimmed.slice(3)}` : trimmed
+  const stored = getStoredUser()
+  if (normalizedPhone && stored && !String(stored.phone || '').trim()) {
+    updateStoredUser({ phone: normalizedPhone })
+  }
+  queryClient?.invalidateQueries?.({ queryKey: ['profile'] })
 }
 
 export async function updateProfile(data) {

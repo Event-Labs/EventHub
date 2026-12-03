@@ -55,7 +55,7 @@ class ComplaintsController {
   async getComplaintDetail(req, res, next) {
     try {
       const { id } = req.params;
-      const complaint = await complaintsService.getComplaintById(id);
+      const complaint = await complaintsService.getComplaintById(id, req.user);
       return res.status(200).json({
         success: true,
         data: complaint,

@@ -19,20 +19,14 @@ function isPayosPaid(paymentData, paymentOrder) {
 }
 
 class PaymentsService {
-  async sendTicketConfirmation(orderId) {
-    try {
-      logger.info(`[PAYMENT_EMAIL] preparing orderId=${orderId}`);
-      const details = await ordersRepository.findPaidOrderEmailDetails(orderId);
-      if (!details) {
-        logger.warn(`[PAYMENT_EMAIL] skipped orderId=${orderId} reason=paid_order_details_not_found`);
-        return false;
-      }
-      logger.info(`[PAYMENT_EMAIL] details loaded orderId=${orderId} ticketCount=${details.tickets.length} hasRecipient=${Boolean(details.order.buyer_email)}`);
-      const sent = await ticketConfirmationEmail.sendOrderConfirmation(details.order, details.tickets);
-      logger.info(`[PAYMENT_EMAIL] finished orderId=${orderId} sent=${sent}`);
+  async dispatchOrderPaidNotifications(details) {
+    if (!details?.order) return;
 
-      // Thông báo cho Customer đã mua vé thành công
-      if (details.order?.user_id) {
+    const tasks = [];
+
+    // Thông báo cho Customer đã mua vé thành công
+    if (details.order.user_id) {
+      tasks.push(
         notificationsService.notifyCustomer(details.order.user_id, {
           title: `Đặt vé thành công - Đơn hàng #${details.order.order_code}`,
           content: `Bạn đã thanh toán thành công đơn hàng #${details.order.order_code} (${details.tickets.length} vé) cho sự kiện "${details.order.event_title}". Vé đã sẵn sàng trong tài khoản của bạn.`,
@@ -44,14 +38,18 @@ class PaymentsService {
             event_id: details.order.event_id,
             action_url: '/my-tickets',
           },
-        }).catch((err) => logger.warn(`[NOTIFY_CUSTOMER_ORDER_PAID_FAIL] ${err.message}`));
-      }
+        }).catch((err) => logger.warn(`[NOTIFY_CUSTOMER_ORDER_PAID_FAIL] ${err.message}`)),
+      );
+    }
 
-      // Thông báo cho Organizer sự kiện có đơn hàng mới
-      if (details.order?.event_id) {
-        notificationsRepository.getOrganizerUserIdByEventId(details.order.event_id).then((orgUserId) => {
-          if (orgUserId) {
-            notificationsService.notifyOrganizer(orgUserId, {
+    // Thông báo cho Organizer sự kiện có đơn hàng mới
+    if (details.order.event_id) {
+      tasks.push(
+        notificationsRepository
+          .getOrganizerUserIdByEventId(details.order.event_id)
+          .then((orgUserId) => {
+            if (!orgUserId) return null;
+            return notificationsService.notifyOrganizer(orgUserId, {
               title: `Đơn hàng mới: Sự kiện "${details.order.event_title}"`,
               content: `Đơn hàng #${details.order.order_code} đã thanh toán thành công (${details.tickets.length} vé - ${Number(details.order.total_amount).toLocaleString('vi-VN')} VND).`,
               type: 'PAYMENT',
@@ -62,10 +60,62 @@ class PaymentsService {
                 event_id: details.order.event_id,
                 action_url: '/organizer/orders',
               },
-            }).catch((err) => logger.warn(`[NOTIFY_ORGANIZER_NEW_ORDER_FAIL] ${err.message}`));
-          }
-        }).catch((e) => logger.warn(`[GET_ORGANIZER_USER_FAIL] ${e.message}`));
+            });
+          })
+          .catch((err) => logger.warn(`[NOTIFY_ORGANIZER_NEW_ORDER_FAIL] ${err.message}`)),
+      );
+    }
+
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
+    }
+  }
+
+  async notifyAndQueueTicketConfirmation(orderId) {
+    try {
+      logger.info(`[PAYMENT_EMAIL] preparing orderId=${orderId}`);
+      const details = await ordersRepository.findPaidOrderEmailDetails(orderId);
+      if (!details) {
+        logger.warn(`[PAYMENT_EMAIL] skipped orderId=${orderId} reason=paid_order_details_not_found`);
+        return false;
       }
+
+      // Dispatch instant SSE + DB notifications before slow SMTP delivery.
+      await this.dispatchOrderPaidNotifications(details);
+
+      setImmediate(() => {
+        logger.info(`[PAYMENT_EMAIL] details loaded orderId=${orderId} ticketCount=${details.tickets.length} hasRecipient=${Boolean(details.order.buyer_email)}`);
+        ticketConfirmationEmail
+          .sendOrderConfirmation(details.order, details.tickets)
+          .then((sent) => {
+            logger.info(`[PAYMENT_EMAIL] finished orderId=${orderId} sent=${sent}`);
+          })
+          .catch((err) => {
+            logger.error(`[PAYMENT_EMAIL] failed orderId=${orderId} code=${err.code || 'unknown'} message=${JSON.stringify(err.message || '')}`);
+          });
+      });
+
+      return true;
+    } catch (error) {
+      logger.error(`[PAYMENT_NOTIFY] failed orderId=${orderId} message=${JSON.stringify(error.message || '')}`);
+      return false;
+    }
+  }
+
+  async sendTicketConfirmation(orderId) {
+    try {
+      logger.info(`[PAYMENT_EMAIL] preparing orderId=${orderId}`);
+      const details = await ordersRepository.findPaidOrderEmailDetails(orderId);
+      if (!details) {
+        logger.warn(`[PAYMENT_EMAIL] skipped orderId=${orderId} reason=paid_order_details_not_found`);
+        return false;
+      }
+
+      await this.dispatchOrderPaidNotifications(details);
+
+      logger.info(`[PAYMENT_EMAIL] details loaded orderId=${orderId} ticketCount=${details.tickets.length} hasRecipient=${Boolean(details.order.buyer_email)}`);
+      const sent = await ticketConfirmationEmail.sendOrderConfirmation(details.order, details.tickets);
+      logger.info(`[PAYMENT_EMAIL] finished orderId=${orderId} sent=${sent}`);
 
       return sent;
     } catch (error) {
@@ -78,11 +128,7 @@ class PaymentsService {
     logger.info(`[PAYMENT_CONFIRM] started providerOrderCode=${args.providerOrderCode || 'missing'} transactionId=${args.transactionId || 'missing'} amount=${args.amount ?? 'missing'}`);
     const result = await ordersRepository.confirmPayment(args);
     if (!result.alreadyPaid && !result.lateCancelledEvent) {
-      this.sendTicketConfirmation(result.order.id).then((emailSent) => {
-        logger.info(`[PAYMENT_CONFIRM] notification completed orderId=${result.order.id} emailSent=${emailSent}`);
-      }).catch((err) => {
-        logger.error(`[PAYMENT_CONFIRM] notification failed orderId=${result.order.id}`, err);
-      });
+      await this.notifyAndQueueTicketConfirmation(result.order.id);
     } else if (result.lateCancelledEvent) {
       logger.warn(`[PAYMENT_CONFIRM] late payment after event cancelled orderId=${result.order?.id}; auto refund request created`);
     } else {

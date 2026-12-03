@@ -50,8 +50,9 @@ const createRateLimiter = (windowMs, max, message = 'Too many requests from this
                 process.env.ALLOW_RATE_LIMIT_BYPASS === 'true';
             const userAgent = req.headers['user-agent'] || '';
             const bypassHeader = req.headers['x-bypass-rate-limit'];
+            const enforceInTest = req.headers['x-enforce-rate-limit'] === 'true';
             if (
-                process.env.NODE_ENV === 'test' ||
+                (!enforceInTest && process.env.NODE_ENV === 'test') ||
                 (allowPerfBypass && (
                     bypassHeader === 'true' ||
                     userAgent.includes('EventHub-Performance-Test') ||

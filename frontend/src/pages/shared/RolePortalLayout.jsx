@@ -5,10 +5,10 @@ import { Bell, CheckCheck, ChevronRight, Home, LogOut, Menu, Moon, Settings, Sun
 import { clearAuthSession, getAuthToken, isAdminUser } from '@/lib/auth.js'
 import {
   fetchNotifications,
-  getNotificationStreamUrl,
   markAllNotificationsRead,
   markNotificationRead,
 } from '@/services/notifications.js'
+import { useNotificationStream } from '@/hooks/useNotificationStream.js'
 import { formatNotificationDisplay, stripNotificationHtml } from '@/lib/notifications.js'
 import { CosmicSpaceBackground } from '@/components/CosmicSpaceBackground.jsx'
 import { PortalCloudsBackground } from '@/components/PortalCloudsBackground.jsx'
@@ -852,41 +852,10 @@ function PortalNotificationBell({ theme, portalRole: passedRole }) {
     },
   })
 
-  useEffect(() => {
-    if (!token) return undefined
-
-    const source = new EventSource(getNotificationStreamUrl(token))
-    const handleNotification = (event) => {
-      queryClient.invalidateQueries({ queryKey: ['notifications'] })
-      queryClient.invalidateQueries({ queryKey: ['notifications-unread-count'] })
-
-      try {
-        const data = JSON.parse(event.data)
-        if (data?.title) {
-          window.dispatchEvent(
-            new CustomEvent('eventhub:desktop-notification', {
-              detail: data,
-            }),
-          )
-        }
-      } catch {
-        // ignore JSON parse error
-      }
-    }
-
-    const refreshCount = () => {
-      queryClient.invalidateQueries({ queryKey: ['notifications'] })
-      queryClient.invalidateQueries({ queryKey: ['notifications-unread-count'] })
-    }
-
-    source.addEventListener('notification', handleNotification)
-    source.addEventListener('unread_count', refreshCount)
-    source.onerror = () => {
-      source.close()
-    }
-
-    return () => source.close()
-  }, [token, queryClient, portalRole])
+  useNotificationStream({
+    enabled: Boolean(token),
+    token,
+  })
 
   const handleNotificationClick = (notification) => {
     if (!notification.is_read) {

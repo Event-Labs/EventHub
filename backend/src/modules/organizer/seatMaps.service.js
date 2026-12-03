@@ -3,6 +3,7 @@ const ErrorCodes = require('../../core/errors/errorCodes');
 const db = require('../../infrastructure/database/db.client');
 const seatMapsRepository = require('./seatMaps.repository');
 const subscriptionGuard = require('../organizer-subscriptions/subscriptionGuard.service');
+const { validateUploadedFile } = require('../../core/security/fileValidator');
 
 const MAX_SEATS = 2000;
 
@@ -127,6 +128,8 @@ class SeatMapsService {
       throw new AppError('Vui lòng chọn file ảnh sơ đồ ghế (PNG, JPG, WEBP).', 400, ErrorCodes.INVALID_INPUT);
     }
 
+    const validated = validateUploadedFile(file, 'seatmap_image');
+
     const localUrl = (process.env.SEATMAP_AI_URL || 'http://127.0.0.1:8001').replace(/\/+$/, '');
     const remoteUrl = (process.env.AI_SERVICE_URL || localUrl).replace(/\/+$/, '');
     const candidateUrls = localUrl !== remoteUrl ? [localUrl, remoteUrl] : [localUrl];
@@ -137,8 +140,8 @@ class SeatMapsService {
     for (const baseUrl of candidateUrls) {
       usedServiceUrl = baseUrl;
       const formData = new FormData();
-      const blob = new Blob([file.buffer], { type: file.mimetype || 'image/png' });
-      formData.append('file', blob, file.originalname || 'seatmap.png');
+      const blob = new Blob([file.buffer], { type: validated.mimeType });
+      formData.append('file', blob, validated.safeFilename);
       try {
         response = await fetch(`${baseUrl}/api/seatmap/predict`, {
           method: 'POST',

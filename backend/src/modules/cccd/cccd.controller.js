@@ -4,6 +4,7 @@
 
 const ApiResponse = require('../../core/response/ApiResponse');
 const cccdService = require('./cccd.service');
+const { validateUploadedFile } = require('../../core/security/fileValidator');
 
 class CCCDController {
   scanCccd = async (req, res, next) => {
@@ -20,9 +21,11 @@ class CCCDController {
           );
       }
 
+      const validated = validateUploadedFile(req.file, 'cccd_image');
+
       const result = await cccdService.scanCccdImage(
         req.file.buffer,
-        req.file.mimetype,
+        validated.mimeType,
         req.user?.sub || 'system'
       );
 

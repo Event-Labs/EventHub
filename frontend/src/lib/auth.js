@@ -144,26 +144,38 @@ export function isAdminUser(user) {
   )
 }
 
+export function sanitizeRedirectPath(redirectPath = '/') {
+  if (!redirectPath || typeof redirectPath !== 'string') return '/'
+  const trimmed = redirectPath.trim()
+  // Only allow safe same-origin relative paths (reject //evil.com, /\evil.com, https://..., javascript:...)
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\') || trimmed.includes('\\') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return '/'
+  }
+  return trimmed
+}
+
 export function getPostLoginPath(user, redirectPath = '/') {
+  const safePath = sanitizeRedirectPath(redirectPath)
+
   if (isAdminUser(user)) {
-    return redirectPath?.startsWith('/admin') ? redirectPath : '/admin'
+    return safePath.startsWith('/admin') ? safePath : '/admin'
   }
 
   const roles = getUserRoles(user)
   if (roles.includes('organizer')) {
-    return redirectPath?.startsWith('/organizer') ? redirectPath : '/organizer'
+    return safePath.startsWith('/organizer') ? safePath : '/organizer'
   }
   if (roles.includes('staff')) {
-    return redirectPath?.startsWith('/staff') ? redirectPath : '/staff'
+    return safePath.startsWith('/staff') ? safePath : '/staff'
   }
 
   if (
-    redirectPath?.startsWith('/admin') ||
-    redirectPath?.startsWith('/organizer') ||
-    redirectPath?.startsWith('/staff')
+    safePath.startsWith('/admin') ||
+    safePath.startsWith('/organizer') ||
+    safePath.startsWith('/staff')
   ) {
     return '/'
   }
 
-  return redirectPath || '/'
+  return safePath || '/'
 }

@@ -257,15 +257,127 @@ class EventsRepository {
 
   async findPublicEventByIdentifier(identifier, userId = null) {
     await this.ensureRequireAttendeeInfoColumn();
-    const query = `
+    const rawIdentifier = String(identifier || '').trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawIdentifier);
+    const identifierClause = isUuid ? 'e.id = $2::uuid' : 'e.slug = $2';
+
+    const buildDetailQuery = (whereClause) => `
+      WITH target_event AS (
+        SELECT e.*
+        FROM events e
+        WHERE e.deleted_at IS NULL
+          AND e.approval_status = 'APPROVED'
+          AND e.visibility = 'PUBLIC'
+          AND ${whereClause}
+        LIMIT 1
+      ),
+      event_sessions_agg AS (
+        SELECT
+          es.id,
+          es.event_id,
+          es.session_name,
+          es.start_time,
+          es.end_time,
+          es.checkin_start_time,
+          es.direct_sale_start_time,
+          es.direct_sale_end_time,
+          es.status,
+          es.seat_map_id,
+          v.id AS venue_id,
+          v.name AS venue_name,
+          v.country AS venue_country,
+          v.city AS venue_city,
+          v.district AS venue_district,
+          v.ward AS venue_ward,
+          v.address_line AS venue_address_line,
+          v.description AS venue_description,
+          v.latitude AS venue_latitude,
+          v.longitude AS venue_longitude,
+          sm.config AS seat_map_config
+        FROM event_sessions es
+        JOIN target_event te ON te.id = es.event_id
+        JOIN venues v ON v.id = es.venue_id
+        LEFT JOIN seat_maps sm ON sm.id = es.seat_map_id
+        WHERE v.deleted_at IS NULL
+      ),
+      event_ticket_types AS (
+        SELECT
+          tt.id,
+          tt.event_session_id,
+          tt.name,
+          tt.description,
+          tt.price,
+          tt.quantity,
+          tt.max_per_order,
+          tt.sale_start,
+          tt.sale_end,
+          tt.is_seated,
+          esa.seat_map_config->'standingAreas' AS standing_areas
+        FROM event_sessions_agg esa
+        JOIN ticket_types tt ON tt.event_session_id = esa.id
+      ),
+      sold_by_tt AS (
+        SELECT
+          oi.ticket_type_id,
+          COALESCE(SUM(oi.quantity), 0)::int AS sold_quantity
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        WHERE oi.ticket_type_id IN (SELECT id FROM event_ticket_types)
+          AND o.status IN ('PAID', 'CONFIRMED')
+        GROUP BY oi.ticket_type_id
+      ),
+      holds_by_tt AS (
+        SELECT
+          th.ticket_type_id,
+          COALESCE(SUM(th.quantity), 0)::int AS active_hold_quantity
+        FROM ticket_holds th
+        WHERE th.ticket_type_id IN (SELECT id FROM event_ticket_types)
+          AND th.status = 'ACTIVE'
+          AND th.expires_at > now()
+        GROUP BY th.ticket_type_id
+      )
       SELECT
-        ${EVENT_CARD_SELECT},
+        e.id,
+        e.title,
+        e.slug,
+        e.short_description,
+        e.thumbnail_url,
+        e.banner_url,
+        e.status,
+        COALESCE(e.display_state, 'VISIBLE') AS display_state,
+        CASE
+          WHEN e.status IN ('COMPLETED', 'CANCELLED') THEN 'CLOSED'
+          WHEN COALESCE(time_summary.end_time, e.end_time) < NOW() THEN 'ENDED'
+          ELSE COALESCE(e.sales_status, 'ON_SALE')
+        END AS sales_status,
+        COALESCE(e.sales_blocks, '[]'::jsonb) AS sales_blocks,
+        e.cancel_reason_note,
+        e.cancel_reason_code,
+        COALESCE(time_summary.start_time, e.start_time) AS start_time,
+        COALESCE(time_summary.end_time, e.end_time) AS end_time,
+        e.created_at,
+        COALESCE(e.tags, ARRAY[]::text[]) AS tags,
+        c.id AS category_id,
+        c.name AS category_name,
+        c.slug AS category_slug,
+        organizer.id AS organizer_id,
+        COALESCE(organizer.organization_name, organizer_user.full_name) AS organizer_name,
+        COALESCE(organizer.organization_avatar_url, organizer_user.avatar_url) AS organizer_avatar_url,
+        COALESCE(org_sub.priority_support, false) AS is_priority_support,
+        org_sub.plan_name AS organizer_plan_name,
+        venue_summary.venue_name,
+        venue_summary.city,
+        venue_summary.district,
+        venue_summary.address_line,
+        price_summary.min_price,
+        price_summary.max_price,
         e.description,
         e.additional_terms,
         e.seating_rules,
         e.require_attendee_info,
         e.refund_policy,
         e.waiting_room_config,
+        CASE WHEN fav_user.id IS NOT NULL AND e.id = ANY(COALESCE(fav_user.favorite_event_ids, '{}')) THEN true ELSE false END AS is_favorited,
         json_build_object(
           'id', organizer.id,
           'full_name', COALESCE(organizer.organization_name, organizer_user.full_name),
@@ -274,97 +386,96 @@ class EventsRepository {
         ) AS organizer,
         COALESCE(sessions.sessions, '[]'::json) AS sessions,
         COALESCE(ticket_types.ticket_types, '[]'::json) AS ticket_types
-      FROM events e
-      ${EVENT_CARD_JOINS}
+      FROM target_event e
+      LEFT JOIN event_categories c ON c.id = e.category_id
+      LEFT JOIN organizers organizer ON organizer.id = e.organizer_id
+      LEFT JOIN users organizer_user ON organizer_user.id = organizer.user_id
+      LEFT JOIN LATERAL (
+        SELECT
+          s.name AS plan_name,
+          COALESCE(s.priority_support, false) AS priority_support
+        FROM organizer_subscriptions os
+        JOIN subscriptions s ON os.subscription_id = s.id
+        WHERE os.organizer_id = e.organizer_id
+          AND os.status = 'ACTIVE'
+          AND os.start_date <= now()
+          AND os.end_date >= now()
+          AND s.deleted_at IS NULL
+        ORDER BY s.priority_support DESC, os.start_date DESC
+        LIMIT 1
+      ) org_sub ON true
+      LEFT JOIN LATERAL (
+        SELECT MIN(start_time) AS start_time, MAX(end_time) AS end_time
+        FROM event_sessions_agg
+      ) time_summary ON true
+      LEFT JOIN LATERAL (
+        SELECT venue_name, venue_city AS city, venue_district AS district, venue_address_line AS address_line
+        FROM event_sessions_agg
+        ORDER BY start_time ASC
+        LIMIT 1
+      ) venue_summary ON true
+      LEFT JOIN LATERAL (
+        SELECT MIN(price) AS min_price, MAX(price) AS max_price
+        FROM event_ticket_types
+      ) price_summary ON true
+      LEFT JOIN users fav_user ON fav_user.id = $1
       LEFT JOIN LATERAL (
         SELECT json_agg(json_build_object(
-          'id', es.id,
-          'session_name', es.session_name,
-          'start_time', es.start_time,
-          'end_time', es.end_time,
-          'checkin_start_time', es.checkin_start_time,
-          'direct_sale_start_time', es.direct_sale_start_time,
-          'direct_sale_end_time', es.direct_sale_end_time,
-          'status', es.status,
-          'seat_map_id', es.seat_map_id,
-          'has_seat_map', (es.seat_map_id IS NOT NULL),
+          'id', esa.id,
+          'session_name', esa.session_name,
+          'start_time', esa.start_time,
+          'end_time', esa.end_time,
+          'checkin_start_time', esa.checkin_start_time,
+          'direct_sale_start_time', esa.direct_sale_start_time,
+          'direct_sale_end_time', esa.direct_sale_end_time,
+          'status', esa.status,
+          'seat_map_id', esa.seat_map_id,
+          'has_seat_map', (esa.seat_map_id IS NOT NULL),
           'venue', json_build_object(
-            'id', v.id,
-            'name', v.name,
-            'country', v.country,
-            'city', v.city,
-            'district', v.district,
-            'ward', v.ward,
-            'address_line', v.address_line,
-            'description', v.description,
-            'latitude', v.latitude,
-            'longitude', v.longitude
+            'id', esa.venue_id,
+            'name', esa.venue_name,
+            'country', esa.venue_country,
+            'city', esa.venue_city,
+            'district', esa.venue_district,
+            'ward', esa.venue_ward,
+            'address_line', esa.venue_address_line,
+            'description', esa.venue_description,
+            'latitude', esa.venue_latitude,
+            'longitude', esa.venue_longitude
           )
-        ) ORDER BY es.start_time ASC) AS sessions
-        FROM event_sessions es
-        JOIN venues v ON v.id = es.venue_id
-        WHERE es.event_id = e.id AND v.deleted_at IS NULL
+        ) ORDER BY esa.start_time ASC) AS sessions
+        FROM event_sessions_agg esa
       ) sessions ON true
       LEFT JOIN LATERAL (
         SELECT json_agg(json_build_object(
-          'id', tt.id,
-          'event_session_id', tt.event_session_id,
-          'name', tt.name,
-          'description', tt.description,
-          'price', tt.price,
-          'quantity', tt.quantity,
-          'sold_quantity', COALESCE(ticket_usage.sold_quantity, 0),
-          'active_hold_quantity', COALESCE(ticket_usage.active_hold_quantity, 0),
-          'available_quantity', GREATEST(tt.quantity - COALESCE(ticket_usage.sold_quantity, 0) - COALESCE(ticket_usage.active_hold_quantity, 0), 0),
-          'max_per_order', tt.max_per_order,
-          'sale_start', tt.sale_start,
-          'sale_end', tt.sale_end,
-          'is_seated', tt.is_seated,
-          'color', (
-            SELECT standing_area->>'color'
-            FROM jsonb_array_elements(
-              CASE
-                WHEN sm_tt.config IS NOT NULL
-                  AND jsonb_typeof(COALESCE((sm_tt.config::jsonb)->'standingAreas', '[]'::jsonb)) = 'array'
-                THEN COALESCE((sm_tt.config::jsonb)->'standingAreas', '[]'::jsonb)
-                ELSE '[]'::jsonb
-              END
-            ) AS standing_area
-            WHERE lower(trim(standing_area->>'name')) = lower(trim(tt.name))
-            LIMIT 1
-          )
-        ) ORDER BY tt.price ASC) AS ticket_types
-        FROM event_sessions es_tt
-        JOIN ticket_types tt ON tt.event_session_id = es_tt.id
-        LEFT JOIN seat_maps sm_tt ON sm_tt.id = es_tt.seat_map_id
-        LEFT JOIN LATERAL (
-          SELECT
-            COALESCE(SUM(oi.quantity) FILTER (WHERE o.status IN ('PAID', 'CONFIRMED')), 0)::int AS sold_quantity,
-            COALESCE((
-              SELECT SUM(th.quantity)::int
-              FROM ticket_holds th
-              WHERE th.ticket_type_id = tt.id
-                AND th.status = 'ACTIVE'
-                AND th.expires_at > now()
-            ), 0)::int AS active_hold_quantity
-          FROM order_items oi
-          JOIN orders o ON o.id = oi.order_id
-          WHERE oi.ticket_type_id = tt.id
-        ) ticket_usage ON true
-        WHERE es_tt.event_id = e.id
+          'id', ett.id,
+          'event_session_id', ett.event_session_id,
+          'name', ett.name,
+          'description', ett.description,
+          'price', ett.price,
+          'quantity', ett.quantity,
+          'sold_quantity', COALESCE(sb.sold_quantity, 0),
+          'active_hold_quantity', COALESCE(hb.active_hold_quantity, 0),
+          'available_quantity', GREATEST(ett.quantity - COALESCE(sb.sold_quantity, 0) - COALESCE(hb.active_hold_quantity, 0), 0),
+          'max_per_order', ett.max_per_order,
+          'sale_start', ett.sale_start,
+          'sale_end', ett.sale_end,
+          'is_seated', ett.is_seated,
+          'standing_areas', ett.standing_areas
+        ) ORDER BY ett.price ASC) AS ticket_types
+        FROM event_ticket_types ett
+        LEFT JOIN sold_by_tt sb ON sb.ticket_type_id = ett.id
+        LEFT JOIN holds_by_tt hb ON hb.ticket_type_id = ett.id
       ) ticket_types ON true
-      WHERE e.deleted_at IS NULL
-        AND e.approval_status = 'APPROVED'
-        AND e.visibility = 'PUBLIC'
-        AND (e.id::text = $2 OR e.slug = $2)
-      LIMIT 1
     `;
-    const { rows } = await db.query(query, [userId, identifier]);
+
+    const query = buildDetailQuery(identifierClause);
+    const { rows } = await db.query(query, [userId, rawIdentifier]);
     if (rows[0]) return rows[0];
 
     // Fallback: match by title, slug prefix, or key words
-    if (identifier && typeof identifier === 'string') {
-      const cleanTitle = identifier.replace(/[-_]+/g, ' ').trim();
+    if (rawIdentifier) {
+      const cleanTitle = rawIdentifier.replace(/[-_]+/g, ' ').trim();
       const noAcc = cleanTitle
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
@@ -395,9 +506,10 @@ class EventsRepository {
           END ASC
         LIMIT 1
       `;
-      const lookupRes = await db.query(lookupQuery, [identifier, cleanTitle, w1, w2]);
+      const lookupRes = await db.query(lookupQuery, [rawIdentifier, cleanTitle, w1, w2]);
       if (lookupRes.rows[0]) {
-        const fallbackRes = await db.query(query, [userId, lookupRes.rows[0].id]);
+        const fallbackQuery = buildDetailQuery('e.id = $2::uuid');
+        const fallbackRes = await db.query(fallbackQuery, [userId, lookupRes.rows[0].id]);
         return fallbackRes.rows[0] || null;
       }
     }
@@ -1031,6 +1143,11 @@ class EventsRepository {
       }
 
       const ticketTypeMap = new Map(ticketTypesResult.rows.map((row) => [row.id, row]));
+      const requestedQtyByType = new Map();
+      for (const item of payload.items) {
+        const key = String(item.ticket_type_id);
+        requestedQtyByType.set(key, (requestedQtyByType.get(key) || 0) + Number(item.quantity || 0));
+      }
       const now = Date.now();
 
       for (const item of payload.items) {
@@ -1114,7 +1231,8 @@ class EventsRepository {
         if ((ticketType.is_seated || selectedSeatIds.length > 0) && selectedSeatIds.length !== Number(item.quantity)) {
           throw new AppError('Số ghế đã chọn không khớp với số lượng vé.', 400, ErrorCodes.ORDER_INVALID_ITEMS);
         }
-        if (ticketType.max_per_order && Number(item.quantity) > Number(ticketType.max_per_order)) {
+        const totalRequestedForType = requestedQtyByType.get(String(item.ticket_type_id)) || Number(item.quantity);
+        if (ticketType.max_per_order && totalRequestedForType > Number(ticketType.max_per_order)) {
           throw new AppError(`Bạn chỉ được phép mua tối đa ${Number(ticketType.max_per_order)} vé cho loại vé này trong một đơn hàng.`, 400, ErrorCodes.ORDER_INVALID_ITEMS);
         }
       }
@@ -1273,8 +1391,9 @@ class EventsRepository {
           const otherHolds = Number(gaAvailabilityRes.rows[0]?.other_active_hold_quantity || 0);
           const totalQty = Number(ticketType.total_quantity || 0);
           const availableGA = totalQty - sold - otherHolds;
+          const totalRequestedForType = requestedQtyByType.get(String(item.ticket_type_id)) || Number(item.quantity);
 
-          if (Number(item.quantity) > availableGA) {
+          if (totalRequestedForType > availableGA) {
             throw new AppError(`Loại vé "${ticketType.name}" chỉ còn ${Math.max(0, availableGA)} vé khả dụng.`, 409, ErrorCodes.ORDER_TICKET_UNAVAILABLE);
           }
         }

@@ -355,7 +355,12 @@ class PayOSRefundService {
       toAccountNumber: String(targetAccountNumber).trim(),
     };
 
-    const idempotencyKey = crypto.randomUUID();
+    const retryIndex = Number(refundRequest?.retry_count || 0);
+    const idempotencyHex = crypto
+      .createHash('sha256')
+      .update(`eventhub:payos-refund:${refundId}:${retryIndex}`)
+      .digest('hex');
+    const idempotencyKey = `${idempotencyHex.slice(0, 8)}-${idempotencyHex.slice(8, 12)}-4${idempotencyHex.slice(13, 16)}-a${idempotencyHex.slice(17, 20)}-${idempotencyHex.slice(20, 32)}`;
     const headers = {
       'Content-Type': 'application/json',
       'x-client-id': activeClientId,

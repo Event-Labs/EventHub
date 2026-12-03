@@ -7,6 +7,23 @@ const reviewCriteriaRepository = require('./reviewCriteria.repository');
 const notificationsService = require('../notifications/notifications.service');
 const ollamaClient = require('../../infrastructure/ai/ollama.client');
 const { collectAllEventImages, fetchImageAsBase64, extractImagesFromHtml, fetchDocumentContent } = require('../../common/utils/htmlImageParser.util');
+const { signDocumentUrlForView } = require('../uploads/uploads.service');
+
+function signPermitListForAdmin(list) {
+  if (!Array.isArray(list)) return list;
+  return list.map((item) => {
+    if (!item) return item;
+    if (typeof item === 'string') return signDocumentUrlForView(item);
+    if (typeof item === 'object') {
+      return {
+        ...item,
+        ...(item.url ? { url: signDocumentUrlForView(item.url) } : {}),
+        ...(item.secure_url ? { secure_url: signDocumentUrlForView(item.secure_url) } : {}),
+      };
+    }
+    return item;
+  });
+}
 
 const REVIEWABLE_STATUSES  = new Set(['PENDING_REVIEW']);
 const HIDEABLE_STATUSES    = new Set(['PUBLISHED', 'COMPLETED']);
@@ -2106,8 +2123,16 @@ class EventsAdminService {
       null;
     const venue = event.venue || firstSessionVenue || null;
 
+    const signedPermits = Array.isArray(event.permits) ? signPermitListForAdmin(event.permits) : event.permits;
+    const signedRefundPolicy =
+      event.refund_policy && typeof event.refund_policy === 'object' && Array.isArray(event.refund_policy.permit_files)
+        ? { ...event.refund_policy, permit_files: signPermitListForAdmin(event.refund_policy.permit_files) }
+        : event.refund_policy;
+
     return {
       ...event,
+      permits: signedPermits,
+      refund_policy: signedRefundPolicy,
       venue_name: venueName,
       address,
       venue,

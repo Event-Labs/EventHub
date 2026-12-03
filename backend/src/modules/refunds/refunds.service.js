@@ -6,6 +6,10 @@ const {
   encryptRefundBankAccount,
   decryptRefundBankAccount,
 } = require('../../core/security/piiCrypto');
+const {
+  unwrapPrivateDocumentUrl,
+  signDocumentUrlForView,
+} = require('../uploads/uploads.service');
 const logger = require('../../core/logger');
 const refundsRepository = require('./refunds.repository');
 const refundRuleEngine = require('./refundRuleEngine');
@@ -325,24 +329,30 @@ class RefundsService {
       throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
 
-    if (userRole === 'ADMIN' || userRole === 'admin') {
+    const roleUpper = String(userRole || '').toUpperCase();
+
+    if (roleUpper === 'ADMIN' || roleUpper === 'SUPER_ADMIN') {
       return this.mapRefund(refund);
     }
 
-    if (userRole === 'CUSTOMER' || userRole === 'user') {
+    if (roleUpper === 'CUSTOMER' || roleUpper === 'USER') {
       if (refund.customer_id !== userId) {
         throw new AppError('Bạn không có quyền xem yêu cầu hoàn tiền này.', 403, ErrorCodes.AUTH_FORBIDDEN);
       }
-    } else if (userRole === 'ORGANIZER' || userRole === 'organizer') {
+      return this.mapRefund(refund);
+    }
+
+    if (roleUpper === 'ORGANIZER') {
       const isOwner =
         refund.organizer_id === userId ||
         (refund.event_id && (await refundsRepository.isEventOwnedByUser(refund.event_id, userId)));
       if (!isOwner) {
         throw new AppError('Yêu cầu hoàn tiền không thuộc sự kiện của bạn.', 403, ErrorCodes.AUTH_FORBIDDEN);
       }
+      return this.mapRefund(refund);
     }
 
-    return this.mapRefund(refund);
+    throw new AppError('Bạn không có quyền xem yêu cầu hoàn tiền này.', 403, ErrorCodes.AUTH_FORBIDDEN);
   }
 
   async getOrganizerRefunds(organizerUserId, filters = {}, userRole = 'ORGANIZER') {
@@ -463,7 +473,7 @@ class RefundsService {
         const isManual = action === 'REFUND' || action === 'CONFIRM_REFUNDED' || refund_method === 'MANUAL_BANK_TRANSFER' || Boolean(proof_url || transaction_ref);
 
         let finalTransactionRef = transaction_ref || null;
-        let finalProofUrl = proof_url || null;
+        let finalProofUrl = unwrapPrivateDocumentUrl(proof_url) || null;
         let finalNote = note;
 
         if (!isManual) {
@@ -705,7 +715,7 @@ class RefundsService {
       bank_account_number: bankAccountNumber,
       bank_account_name: row.bank_account_name,
       organizer_note: row.organizer_note,
-      proof_url: row.organizer_proof_url,
+      proof_url: signDocumentUrlForView(row.organizer_proof_url),
       transaction_ref: row.organizer_transaction_ref,
       processed_by_id: row.processed_by_id,
       execution_mode: row.execution_mode,
