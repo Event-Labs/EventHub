@@ -20,6 +20,7 @@ import logoSrc from '@/assets/eventhub-logo.webp'
 const NAV_LABEL_MAP = {
   'Tổng quan': { vi: 'Tổng quan', en: 'Overview' },
   'Bảng điều khiển': { vi: 'Bảng điều khiển', en: 'Dashboard' },
+  'Giám sát Server': { vi: 'Giám sát Server', en: 'Server Health' },
   'Quản lý người dùng': { vi: 'Quản lý người dùng', en: 'User Management' },
   'Người dùng': { vi: 'Người dùng', en: 'Users' },
   'Ban tổ chức': { vi: 'Ban tổ chức', en: 'Organizer' },

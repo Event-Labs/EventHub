@@ -1,4 +1,4 @@
-import { BriefcaseBusiness, Building2, Calendar, ClipboardList, Cpu, CreditCard, LayoutDashboard, ShieldAlert, ShieldCheck, Tags, Users } from 'lucide-react'
+import { Activity, BriefcaseBusiness, Building2, Calendar, ClipboardList, Cpu, CreditCard, LayoutDashboard, ShieldAlert, ShieldCheck, Tags, Users } from 'lucide-react'
 import { getStoredUser, isAdminUser } from '@/lib/auth.js'
 import { ProfileAvatar } from '@/pages/shared/ProfileAvatar.jsx'
 import { RolePortalLayout } from '@/pages/shared/RolePortalLayout.jsx'
@@ -6,7 +6,10 @@ import { RolePortalLayout } from '@/pages/shared/RolePortalLayout.jsx'
 const navSections = [
   {
     label: 'Tổng quan',
-    items: [{ label: 'Bảng điều khiển', to: '/admin', icon: LayoutDashboard, end: true }],
+    items: [
+      { label: 'Bảng điều khiển', to: '/admin', icon: LayoutDashboard, end: true },
+      { label: 'Giám sát Server', to: '/admin/server-health', icon: Activity },
+    ],
   },
   {
     label: 'Quản lý người dùng',
