@@ -78,6 +78,71 @@ function formatPlatformLabel(platform) {
   return platform
 }
 
+function getDownStatusInfo(rawError, isEnglish = false) {
+  const err = String(rawError || '').trim()
+  const lower = err.toLowerCase()
+  const httpMatch = err.match(/\bHTTP\s+(\d{3})\b/i)
+  const httpCode = httpMatch ? Number(httpMatch[1]) : null
+
+  if (lower.includes('timed out') || lower.includes('timeout') || lower.includes('abort')) {
+    return {
+      codeLabel: isEnglish ? 'TIMEOUT' : 'QUÁ HẠN',
+      title: isEnglish ? 'Response Timed Out' : 'Phản hồi quá thời gian',
+      description: isEnglish
+        ? 'The server did not respond within the 2-second health check threshold.'
+        : 'Máy chủ không phản hồi trong ngưỡng thời gian kiểm tra (2 giây).',
+    }
+  }
+
+  if (httpCode === 401 || httpCode === 403) {
+    return {
+      codeLabel: `HTTP ${httpCode}`,
+      title: isEnglish ? 'Authentication Failed' : 'Lỗi xác thực hệ thống',
+      description: isEnglish
+        ? 'Unable to verify internal access credentials for this server.'
+        : 'Không thể xác thực quyền truy cập dữ liệu vận hành trên máy chủ này.',
+    }
+  }
+
+  if (httpCode === 404) {
+    return {
+      codeLabel: 'HTTP 404',
+      title: isEnglish ? 'Monitoring Not Active' : 'Chưa kích hoạt giám sát',
+      description: isEnglish
+        ? 'This server has not enabled the health metrics endpoint yet.'
+        : 'Máy chủ chưa cập nhật phiên bản hỗ trợ cung cấp chỉ số hệ thống.',
+    }
+  }
+
+  if (httpCode === 530 || httpCode === 502 || httpCode === 503 || httpCode === 504) {
+    return {
+      codeLabel: `HTTP ${httpCode}`,
+      title: isEnglish ? 'Service Unavailable' : 'Máy chủ không khả dụng',
+      description: isEnglish
+        ? 'Unable to reach the target server. It may be offline or under maintenance.'
+        : 'Không thể thiết lập kết nối tới máy chủ. Dịch vụ có thể đang tạm ngưng hoặc bảo trì.',
+    }
+  }
+
+  if (httpCode) {
+    return {
+      codeLabel: `HTTP ${httpCode}`,
+      title: isEnglish ? 'Abnormal Response' : 'Phản hồi bất thường',
+      description: isEnglish
+        ? 'The server returned an unexpected status while collecting health metrics.'
+        : 'Máy chủ trả về trạng thái bất thường khi kiểm tra sức khỏe.',
+    }
+  }
+
+  return {
+    codeLabel: isEnglish ? 'OFFLINE' : 'NGOẠI TUYẾN',
+    title: isEnglish ? 'Connection Unreachable' : 'Mất kết nối máy chủ',
+    description: isEnglish
+      ? 'Unable to establish a connection to this server at the moment.'
+      : 'Không thể kết nối tới máy chủ ở thời điểm hiện tại.',
+  }
+}
+
 function getLatencyColor(ms) {
   const val = Number(ms)
   if (!Number.isFinite(val)) return 'text-slate-300'
@@ -210,28 +275,28 @@ export function ServerHealthMonitor() {
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-base font-bold text-white [html.light_&]:text-[#0D1B2A]">
-                {isEnglish ? 'Backend Cluster Health & Latency' : 'Giám sát sức khỏe & độ trễ Server'}
+                {isEnglish ? 'Backend Cluster Health & Latency' : 'Giám sát sức khỏe & độ trễ Máy chủ'}
               </h2>
               {!loading && (
                 <Badge tone={summaryBadgeTone}>
                   {fetchError?.isBackendUnreachable
                     ? isEnglish
                       ? 'Backend Unreachable'
-                      : 'Backend mất kết nối'
+                      : 'Hệ thống mất kết nối'
                     : isEnglish
                       ? `${summary.up}/${summary.total} Servers Online`
-                      : `${summary.up}/${summary.total} Server đang hoạt động`}
+                      : `${summary.up}/${summary.total} Máy chủ đang hoạt động`}
                 </Badge>
               )}
             </div>
             <p className="mt-0.5 text-xs font-medium text-subtle">
               {realtimeEnabled
                 ? isEnglish
-                  ? `On-demand fan-out monitoring · Realtime 10s ON · Last updated: ${checkedAtLabel}`
-                  : `Kiểm tra song song trực tiếp · Đang bật Realtime (10s) · Cập nhật lúc: ${checkedAtLabel}`
+                  ? `Auto-refreshing every 10s · Last updated: ${checkedAtLabel}`
+                  : `Đang tự động cập nhật mỗi 10s · Cập nhật lúc: ${checkedAtLabel}`
                 : isEnglish
-                  ? `On-demand fan-out monitoring · Manual mode (save LB quota) · Last updated: ${checkedAtLabel}`
-                  : `Kiểm tra song song trực tiếp · Chế độ thủ công (tiết kiệm quota LB) · Cập nhật lúc: ${checkedAtLabel}`}
+                  ? `Manual check mode · Last updated: ${checkedAtLabel}`
+                  : `Chế độ kiểm tra thủ công · Cập nhật lúc: ${checkedAtLabel}`}
             </p>
           </div>
         </div>
@@ -260,11 +325,11 @@ export function ServerHealthMonitor() {
             <span>
               {realtimeEnabled
                 ? isEnglish
-                  ? 'Realtime: ON (10s)'
-                  : 'Realtime: BẬT (10s)'
+                  ? 'Auto-refresh: ON (10s)'
+                  : 'Tự động làm mới: BẬT (10s)'
                 : isEnglish
-                  ? 'Realtime: OFF'
-                  : 'Realtime: TẮT'}
+                  ? 'Auto-refresh: OFF'
+                  : 'Tự động làm mới: TẮT'}
             </span>
           </button>
 
@@ -388,7 +453,13 @@ export function ServerHealthMonitor() {
 
                     <Badge tone={isUp ? 'green' : 'red'} className="shrink-0">
                       <span className={`size-1.5 rounded-full ${isUp ? 'bg-emerald-300 [html.light_&]:bg-emerald-600' : 'bg-rose-300 [html.light_&]:bg-rose-600'}`} />
-                      {server.status}
+                      {isUp
+                        ? isEnglish
+                          ? 'Online'
+                          : 'Hoạt động'
+                        : isEnglish
+                          ? 'Offline'
+                          : 'Ngưng hoạt động'}
                     </Badge>
                   </div>
 
@@ -399,7 +470,7 @@ export function ServerHealthMonitor() {
                         <div className="rounded-xl border border-white/5 bg-white/[0.03] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
                           <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
                             <Activity className="size-3" />
-                            <span>Ping</span>
+                            <span>{isEnglish ? 'Network Ping' : 'Độ trễ mạng'}</span>
                           </div>
                           <p className={`mt-0.5 text-sm font-black ${getLatencyColor(server.pingMs)}`}>
                             {server.pingMs} ms
@@ -409,7 +480,7 @@ export function ServerHealthMonitor() {
                         <div className="rounded-xl border border-white/5 bg-white/[0.03] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
                           <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
                             <Gauge className="size-3" />
-                            <span>App Latency</span>
+                            <span>{isEnglish ? 'App Latency' : 'Độ trễ ứng dụng'}</span>
                           </div>
                           <p className={`mt-0.5 text-sm font-black ${getLatencyColor(server.avgAppLatencyMs)}`}>
                             {server.avgAppLatencyMs} ms
@@ -449,8 +520,8 @@ export function ServerHealthMonitor() {
                                 {server.cpuUsagePercent}%
                               </p>
                               <p className="truncate text-[10px] font-semibold text-slate-400 [html.light_&]:text-slate-500">
-                                Load {server.cpuLoad1m}
-                                {server.cpuCores ? ` · ${server.cpuCores}c` : ''}
+                                {isEnglish ? 'Load' : 'Tải'} {server.cpuLoad1m}
+                                {server.cpuCores ? ` · ${server.cpuCores} ${isEnglish ? 'cores' : 'nhân'}` : ''}
                               </p>
                             </div>
                           ) : (
@@ -463,7 +534,7 @@ export function ServerHealthMonitor() {
                         <div className="rounded-xl border border-white/5 bg-white/[0.03] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
                           <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
                             <Clock className="size-3" />
-                            <span>Uptime</span>
+                            <span>{isEnglish ? 'Uptime' : 'Thời gian chạy'}</span>
                           </div>
                           <p className="mt-0.5 truncate text-xs font-black text-slate-200 [html.light_&]:text-[#0D1B2A]">
                             {formatUptime(server.uptimeSec, isEnglish)}
@@ -472,14 +543,42 @@ export function ServerHealthMonitor() {
                       </div>
                     </div>
                   ) : (
-                    <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 [html.light_&]:border-rose-200 [html.light_&]:bg-rose-50">
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-rose-300 [html.light_&]:text-rose-700">
-                        {isEnglish ? 'Error Details' : 'Chi tiết lỗi'}
-                      </p>
-                      <p className="mt-1 break-words text-xs font-semibold text-rose-200 [html.light_&]:text-rose-800">
-                        {server.error || (isEnglish ? 'Server unreachable' : 'Không thể kết nối tới server')}
-                      </p>
-                    </div>
+                    (() => {
+                      const downInfo = getDownStatusInfo(server.error, isEnglish)
+                      return (
+                        <div className="mt-4 space-y-2.5">
+                          <div className="rounded-xl border border-rose-500/25 bg-rose-500/[0.08] p-3.5 [html.light_&]:border-rose-200 [html.light_&]:bg-rose-50">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <AlertTriangle className="size-4 shrink-0 text-rose-400 [html.light_&]:text-rose-600" />
+                                <p className="text-xs font-extrabold text-rose-200 [html.light_&]:text-rose-900">
+                                  {downInfo.title}
+                                </p>
+                              </div>
+                              <span className="shrink-0 rounded-md border border-rose-400/30 bg-rose-500/15 px-2 py-0.5 text-[10px] font-black tracking-wider text-rose-300 [html.light_&]:border-rose-300 [html.light_&]:bg-white [html.light_&]:text-rose-700">
+                                {downInfo.codeLabel}
+                              </span>
+                            </div>
+                            <p className="mt-1.5 text-xs leading-relaxed text-rose-200/80 [html.light_&]:text-rose-800">
+                              {downInfo.description}
+                            </p>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 opacity-60">
+                            <div className="rounded-xl border border-white/5 bg-white/[0.02] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                {isEnglish ? 'Latency' : 'Độ trễ'}
+                              </span>
+                              <p className="mt-0.5 text-sm font-black text-slate-400">—</p>
+                            </div>
+                            <div className="rounded-xl border border-white/5 bg-white/[0.02] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">CPU / RAM</span>
+                              <p className="mt-0.5 text-sm font-black text-slate-400">—</p>
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })()
                   )}
                 </div>
 
