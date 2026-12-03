@@ -56,10 +56,30 @@ const envSchema = z.object({
     IOT_POLL_INTERVAL_SEC: z.coerce.number().int().min(1).max(60).default(4),
 });
 
-const result = envSchema.safeParse(process.env);
+const TEST_ENV_DEFAULTS = {
+    APP_URL: 'http://localhost:3000',
+    CLIENT_URL: 'http://localhost:5173',
+    DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/eventhub_test',
+    JWT_ACCESS_SECRET: 'test-jwt-access-secret-key-minimum-32-chars',
+    JWT_REFRESH_SECRET: 'test-jwt-refresh-secret-key-minimum-32-chars',
+    SMTP_HOST: 'localhost',
+    SMTP_PORT: '1025',
+    SMTP_USER: 'test-user',
+    SMTP_PASS: 'test-pass',
+    EMAIL_FROM: 'noreply@example.com',
+};
+
+const envInput = process.env.NODE_ENV === 'test'
+    ? { ...TEST_ENV_DEFAULTS, ...process.env }
+    : process.env;
+
+const result = envSchema.safeParse(envInput);
 
 if (!result.success) {
     console.error('❌ Invalid environment variables:', result.error.format());
+    if (process.env.NODE_ENV === 'test') {
+        throw new Error('Invalid environment variables in test mode');
+    }
     process.exit(1);
 }
 
