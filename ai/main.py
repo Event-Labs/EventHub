@@ -4,14 +4,24 @@ Located at EventHub/ai/main.py.
 Loads ai/models/seatmap_yolo_best.pt and serves /api/seatmap/predict on port 8001.
 """
 
+from collections import deque
+import ctypes
+import hmac
+import json
 import os
-import time
 from pathlib import Path
-from typing import Any, Dict
+import platform
+import socket
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional
+import urllib.request
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from ultralytics import YOLO
 
 from src.seatmap.reconstructor import reconstruct_seatmap_from_yolo
@@ -59,6 +69,189 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+PROCESS_START_TIME = time.time()
+LATENCY_SAMPLES: deque[float] = deque(maxlen=50)
+_prev_linux_cpu: Optional[tuple[int, int]] = None
+
+
+@app.middleware("http")
+async def track_app_latency(request: Request, call_next):
+    if request.url.path.rstrip("/") == "/internal/metrics":
+        return await call_next(request)
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    LATENCY_SAMPLES.append((time.perf_counter() - t0) * 1000.0)
+    return response
+
+
+def _get_ram_usage_percent() -> float:
+    if sys.platform.startswith("linux"):
+        try:
+            meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
+            total_kb = avail_kb = 0
+            for line in meminfo.splitlines():
+                if line.startswith("MemTotal:"):
+                    total_kb = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    avail_kb = int(line.split()[1])
+            if total_kb > 0:
+                return round(((total_kb - avail_kb) / total_kb) * 100.0, 1)
+        except Exception:
+            pass
+    elif sys.platform == "win32":
+        try:
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            stat = MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return float(stat.dwMemoryLoad)
+        except Exception:
+            pass
+    return 0.0
+
+
+def _read_linux_cpu_totals() -> Optional[tuple[int, int]]:
+    try:
+        first_line = Path("/proc/stat").read_text(encoding="utf-8").splitlines()[0]
+        parts = [int(x) for x in first_line.split()[1:]]
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        return (sum(parts), idle)
+    except Exception:
+        return None
+
+
+def _get_cpu_metrics() -> tuple[float, float, int]:
+    global _prev_linux_cpu
+    cores = os.cpu_count() or 1
+    cpu_percent = 0.0
+
+    if sys.platform.startswith("linux"):
+        curr = _read_linux_cpu_totals()
+        if curr is not None:
+            if _prev_linux_cpu is None:
+                _prev_linux_cpu = curr
+                time.sleep(0.12)
+                curr = _read_linux_cpu_totals() or curr
+            total_delta = curr[0] - _prev_linux_cpu[0]
+            idle_delta = curr[1] - _prev_linux_cpu[1]
+            _prev_linux_cpu = curr
+            if total_delta > 0:
+                cpu_percent = round(max(0.0, min(100.0, ((total_delta - idle_delta) / total_delta) * 100.0)), 1)
+        load_1m = round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else round((cpu_percent / 100.0) * cores, 2)
+        return cpu_percent, load_1m, cores
+
+    load_1m = round((cpu_percent / 100.0) * cores, 2)
+    return cpu_percent, load_1m, cores
+
+
+def _get_gpu_metrics() -> Optional[Dict[str, Any]]:
+    try:
+        out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=1.0,
+            text=True,
+        ).strip()
+        if not out:
+            return None
+        first = out.splitlines()[0]
+        parts = [p.strip() for p in first.split(",")]
+        if len(parts) < 4:
+            return None
+        name = parts[0]
+        util = float(parts[1])
+        mem_used = float(parts[2])
+        mem_total = float(parts[3])
+        temp = float(parts[4]) if len(parts) > 4 and parts[4] not in ("", "N/A", "[N/A]") else None
+        mem_pct = round((mem_used / mem_total) * 100.0, 1) if mem_total > 0 else 0.0
+        return {
+            "name": name,
+            "utilizationPercent": round(util, 1),
+            "memoryUsedMb": round(mem_used),
+            "memoryTotalMb": round(mem_total),
+            "memoryUsagePercent": mem_pct,
+            "temperatureC": round(temp) if temp is not None else None,
+        }
+    except Exception:
+        return None
+
+
+def _get_local_ollama_summary() -> Dict[str, Any]:
+    base_url = os.environ.get("OLLAMA_LOCAL_URL", "http://127.0.0.1:11434").rstrip("/")
+    models_count: Optional[int] = None
+    loaded_models: List[Dict[str, Any]] = []
+    try:
+        with urllib.request.urlopen(f"{base_url}/api/tags", timeout=0.4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data.get("models"), list):
+                models_count = len(data["models"])
+    except Exception:
+        pass
+    try:
+        with urllib.request.urlopen(f"{base_url}/api/ps", timeout=0.4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data.get("models"), list):
+                loaded_models = [
+                    {
+                        "name": m.get("name"),
+                        "sizeVramMb": round(float(m.get("size_vram", 0)) / (1024 * 1024)),
+                    }
+                    for m in data["models"]
+                    if m.get("name")
+                ]
+    except Exception:
+        pass
+    return {"modelsCount": models_count, "loadedModels": loaded_models}
+
+
+@app.get("/internal/metrics")
+def internal_metrics(request: Request):
+    provided_key = (request.headers.get("x-internal-key") or "").strip()
+    expected_key = (
+        os.environ.get("INTERNAL_METRICS_KEY")
+        or os.environ.get("AI_INTERNAL_KEY")
+        or ""
+    ).strip()
+    if not provided_key or not expected_key or not hmac.compare_digest(provided_key, expected_key):
+        return JSONResponse(status_code=403, content={"success": False, "message": "Forbidden"})
+
+    cpu_pct, load_1m, cores = _get_cpu_metrics()
+    avg_latency = round(sum(LATENCY_SAMPLES) / len(LATENCY_SAMPLES), 2) if LATENCY_SAMPLES else 0.0
+    ollama_info = _get_local_ollama_summary()
+
+    return JSONResponse(
+        status_code=200,
+        headers={"Cache-Control": "no-store"},
+        content={
+            "uptimeSec": int(time.time() - PROCESS_START_TIME),
+            "ramUsagePercent": _get_ram_usage_percent(),
+            "cpuLoad1m": load_1m,
+            "cpuUsagePercent": cpu_pct,
+            "cpuCores": cores,
+            "platform": sys.platform,
+            "hostname": socket.gethostname() or platform.node(),
+            "avgAppLatencyMs": avg_latency,
+            "gpu": _get_gpu_metrics(),
+            "modelsCount": ollama_info["modelsCount"],
+            "loadedModels": ollama_info["loadedModels"],
+        },
+    )
 
 model: YOLO | None = None
 

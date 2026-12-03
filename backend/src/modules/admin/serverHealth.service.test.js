@@ -40,11 +40,13 @@ describe('Multi-Server Health & Latency Monitoring', () => {
     const originalEnv = {
         INTERNAL_METRICS_KEY: process.env.INTERNAL_METRICS_KEY,
         SERVER_NODES: process.env.SERVER_NODES,
+        AI_SERVER_NODES: process.env.AI_SERVER_NODES,
     };
 
     beforeEach(() => {
         resetLatencySamples();
         jest.clearAllMocks();
+        process.env.AI_SERVER_NODES = '';
     });
 
     afterEach(() => {
@@ -57,6 +59,11 @@ describe('Multi-Server Health & Latency Monitoring', () => {
             delete process.env.SERVER_NODES;
         } else {
             process.env.SERVER_NODES = originalEnv.SERVER_NODES;
+        }
+        if (originalEnv.AI_SERVER_NODES === undefined) {
+            delete process.env.AI_SERVER_NODES;
+        } else {
+            process.env.AI_SERVER_NODES = originalEnv.AI_SERVER_NODES;
         }
     });
 
@@ -229,6 +236,120 @@ describe('Multi-Server Health & Latency Monitoring', () => {
             await closeHttpServer(healthyNode.server);
             await closeHttpServer(slowNode.server);
             await closeHttpServer(errorNode.server);
+        }
+    });
+
+    it('classifies AI_SERVER_NODES separately with GPU metrics and Ollama fallback', async () => {
+        const internalKey = 'cluster-secret-key';
+        process.env.INTERNAL_METRICS_KEY = internalKey;
+
+        const backendNode = await startHttpServer((req, res) => {
+            if (req.url === '/internal/metrics' && req.headers['x-internal-key'] === internalKey) {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                    uptimeSec: 1200,
+                    ramUsagePercent: 32.1,
+                    cpuLoad1m: 0.25,
+                    avgAppLatencyMs: 5.4,
+                }));
+            }
+            res.writeHead(403);
+            return res.end();
+        });
+
+        const aiInternalNode = await startHttpServer((req, res) => {
+            if (req.url === '/internal/metrics' && req.headers['x-internal-key'] === internalKey) {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                    uptimeSec: 7200,
+                    ramUsagePercent: 54.0,
+                    cpuLoad1m: 1.2,
+                    cpuUsagePercent: 35.0,
+                    cpuCores: 8,
+                    platform: 'linux',
+                    hostname: 'ai-gpu-box',
+                    avgAppLatencyMs: 18.2,
+                    gpu: {
+                        name: 'NVIDIA GeForce RTX 4090',
+                        utilizationPercent: 64.5,
+                        memoryUsedMb: 8192,
+                        memoryTotalMb: 24576,
+                        memoryUsagePercent: 33.3,
+                        temperatureC: 61,
+                    },
+                }));
+            }
+            res.writeHead(403);
+            return res.end();
+        });
+
+        const ollamaOnlyNode = await startHttpServer((req, res) => {
+            if (req.url === '/internal/metrics') {
+                res.writeHead(404);
+                return res.end('404 page not found');
+            }
+            if (req.url === '/api/tags') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ models: [{ name: 'eventhub-qwen3:latest' }] }));
+            }
+            if (req.url === '/api/ps') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                    models: [{ name: 'eventhub-qwen3:latest', size_vram: 4294967296 }],
+                }));
+            }
+            res.writeHead(404);
+            return res.end();
+        });
+
+        process.env.SERVER_NODES = `server-1|${backendNode.url}`;
+        process.env.AI_SERVER_NODES = `ai-1|${aiInternalNode.url}, ai-2|${ollamaOnlyNode.url}`;
+        const appSrv = await startHttpServer(app);
+
+        try {
+            authRepository.findUserById.mockResolvedValue({ id: 'admin-1', status: 'ACTIVE' });
+            const adminToken = jwt.sign({ sub: 'admin-1', roles: ['ADMIN'] }, env.JWT_ACCESS_SECRET, { expiresIn: '10m' });
+
+            const res = await fetch(`${appSrv.url}/api/admin/servers-health`, {
+                headers: { Authorization: `Bearer ${adminToken}` },
+            });
+            expect(res.status).toBe(200);
+            const payload = await res.json();
+
+            expect(payload.data.summary).toEqual({ total: 3, up: 3, down: 0 });
+            expect(payload.data.backendSummary).toEqual({ total: 1, up: 1, down: 0 });
+            expect(payload.data.aiSummary).toEqual({ total: 2, up: 2, down: 0 });
+
+            expect(payload.data.servers[0]).toMatchObject({ id: 'server-1', type: 'backend', status: 'UP' });
+            expect(payload.data.aiServers[0]).toMatchObject({
+                id: 'ai-1',
+                type: 'ai',
+                status: 'UP',
+                metricsSource: 'internal',
+                gpu: {
+                    name: 'NVIDIA GeForce RTX 4090',
+                    utilizationPercent: 64.5,
+                    memoryUsedMb: 8192,
+                    memoryTotalMb: 24576,
+                    temperatureC: 61,
+                },
+            });
+            expect(payload.data.aiServers[1]).toMatchObject({
+                id: 'ai-2',
+                type: 'ai',
+                status: 'UP',
+                metricsSource: 'ollama',
+                modelsCount: 1,
+                gpu: {
+                    name: 'Ollama GPU',
+                    memoryUsedMb: 4096,
+                },
+            });
+        } finally {
+            await closeHttpServer(appSrv.server);
+            await closeHttpServer(backendNode.server);
+            await closeHttpServer(aiInternalNode.server);
+            await closeHttpServer(ollamaOnlyNode.server);
         }
     });
 });

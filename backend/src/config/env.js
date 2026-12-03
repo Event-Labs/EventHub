@@ -57,6 +57,7 @@ const envSchema = z.object({
 
     INTERNAL_METRICS_KEY: z.preprocess((val) => (val === undefined ? '' : cleanEnvValue(val)), z.string()),
     SERVER_NODES: z.preprocess((val) => (val === undefined ? '' : cleanEnvValue(val)), z.string()),
+    AI_SERVER_NODES: z.preprocess((val) => (val === undefined ? '' : cleanEnvValue(val)), z.string()),
 });
 
 const TEST_ENV_DEFAULTS = {
