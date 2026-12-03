@@ -717,8 +717,20 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
       return
     }
 
+    const requiresManualBankInput = Boolean(
+      previewData?.requires_bank_info && Number(previewData?.refund_amount ?? actualPaid) > 0,
+    )
     const hasAnyBankField = Boolean(bankName.trim() || accountNumber.trim() || accountHolder.trim())
     const hasFullBankInfo = Boolean(bankName.trim() && accountNumber.trim() && accountHolder.trim())
+
+    if (requiresManualBankInput && !hasFullBankInfo) {
+      toast.error(
+        isEnglish
+          ? 'This payment was made via an e-wallet / intermediary (e.g. ZaloPay) or lacks payer bank info. Please enter your personal Bank, Account Number, and Account Holder!'
+          : 'Đơn hàng thanh toán qua ví điện tử / cổng trung gian (như ZaloPay) hoặc chưa có STK nguồn. Vui lòng nhập đầy đủ Ngân hàng, Số tài khoản và Tên chủ tài khoản cá nhân!',
+      )
+      return
+    }
 
     if (hasAnyBankField && !hasFullBankInfo) {
       toast.error(
@@ -786,9 +798,9 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
               </button>
             </div>
 
-            {/* Scrollable Form Body */}
-            <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto flex flex-col justify-between">
-              <div className="p-6 space-y-4">
+            {/* Fixed Header + Scrollable Form Body + Fixed Footer */}
+            <form onSubmit={handleSubmit} className="min-h-0 flex-1 flex flex-col overflow-hidden">
+              <div className="min-h-0 flex-1 overflow-y-auto gold-scrollbar p-6 space-y-4">
                 {/* Information Header / Ticket summary */}
                 <div className="rounded-[20px] border border-white/5 bg-white/[0.02] p-4 text-xs">
                   <div className="space-y-3">
@@ -826,7 +838,7 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
                       {discountAmount > 0 && (
                         <div>
                           <span className="text-slate-400 font-medium">{isEnglish ? 'Discount: ' : 'Khuyến mãi: '}</span>
-                          <span className="font-bold text-emerald-400">
+                          <span className="font-bold text-white">
                             -{formatCurrency(discountAmount, isEnglish)}
                           </span>
                         </div>
@@ -876,7 +888,7 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
                       </div>
                       <div className="rounded-xl border border-white/5 bg-white/[0.02] p-3">
                         <span className="text-slate-400 block mb-0.5">{isEnglish ? 'Applicable refund rate' : 'Tỷ lệ hoàn áp dụng'}</span>
-                        <span className="font-bold text-emerald-400 text-sm">
+                        <span className="font-bold text-white text-sm">
                           {previewData.refund_rate}%
                         </span>
                       </div>
@@ -949,46 +961,71 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
                   </div>
                 </div>
 
-                {/* Optional Bank Account Info */}
-                <div className="space-y-4 rounded-[24px] border border-white/5 bg-white/[0.02] p-5 shadow-inner">
-                  <p className="text-[13px] font-bold text-slate-300">
-                    {isEnglish ? 'Bank account receiving refund (Optional)' : 'Tài khoản ngân hàng nhận tiền hoàn (Tùy chọn)'}
-                  </p>
+                {/* Bank Account Info (Required for e-wallet/ZaloPay orders, Optional otherwise) */}
+                {(() => {
+                  const requiresManualBankInput = Boolean(
+                    previewData?.requires_bank_info && Number(previewData?.refund_amount ?? actualPaid) > 0,
+                  )
+                  return (
+                    <div className="space-y-4 rounded-[24px] border border-white/5 bg-white/[0.02] p-5 shadow-inner">
+                      <p className="text-[13px] font-bold text-slate-300">
+                        {requiresManualBankInput
+                          ? (isEnglish ? 'Personal bank account receiving refund' : 'Tài khoản ngân hàng cá nhân nhận tiền hoàn')
+                          : (isEnglish ? 'Bank account receiving refund (Optional)' : 'Tài khoản ngân hàng nhận tiền hoàn (Tùy chọn)')}
+                        {requiresManualBankInput && <span className="ml-1 text-error">*</span>}
+                      </p>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <select
-                      value={bankName}
-                      onChange={(e) => setBankName(e.target.value)}
-                      className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] transition-all shadow-inner cursor-pointer hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-[#0f172a] focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
-                    >
-                      <option value="" className="bg-[#0f172a] text-slate-400">
-                        {isEnglish ? '-- Select Bank --' : '-- Chọn ngân hàng --'}
-                      </option>
-                      {VIETNAMESE_BANKS.map((b) => {
-                        const display = getBankDisplayName(b)
-                        return (
-                          <option key={b.code} value={display} className="bg-[#0f172a] text-[#F5EBDD]">
-                            {display}
+                      {requiresManualBankInput && (
+                        <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 leading-relaxed">
+                          {isEnglish
+                            ? 'Orders paid via e-wallets (such as ZaloPay/MoMo) cannot be refunded directly to the wallet. Please enter your personal bank account to receive the refund.'
+                            : 'Giao dịch thanh toán qua ví điện tử / cổng trung gian (như ZaloPay) hoặc thiếu thông tin nguồn không thể tự động hoàn về ví. Vui lòng nhập đầy đủ số tài khoản ngân hàng cá nhân của bạn.'}
+                        </p>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <select
+                          value={bankName}
+                          required={requiresManualBankInput}
+                          onChange={(e) => setBankName(e.target.value)}
+                          className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] transition-all shadow-inner cursor-pointer hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-[#0f172a] focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
+                        >
+                          <option value="" className="bg-[#0f172a] text-slate-400">
+                            {isEnglish ? '-- Select Bank --' : '-- Chọn ngân hàng --'}
                           </option>
-                        )
-                      })}
-                    </select>
-                    <input
-                      type="text"
-                      placeholder={isEnglish ? 'Account Number (Optional)' : 'Số tài khoản (Tùy chọn)'}
-                      value={accountNumber}
-                      onChange={(e) => setAccountNumber(e.target.value)}
-                      className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] placeholder-slate-500 transition-all shadow-inner hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-black/60 focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
-                    />
-                  </div>
-                  <input
-                    type="text"
-                    placeholder={isEnglish ? 'Account Holder Name (Optional)' : 'Tên chủ tài khoản (Tùy chọn)'}
-                    value={accountHolder}
-                    onChange={(e) => setAccountHolder(e.target.value.toUpperCase())}
-                    className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] placeholder-slate-500 transition-all shadow-inner hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-black/60 focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
-                  />
-                </div>
+                          {VIETNAMESE_BANKS.map((b) => {
+                            const display = getBankDisplayName(b)
+                            return (
+                              <option key={b.code} value={display} className="bg-[#0f172a] text-[#F5EBDD]">
+                                {display}
+                              </option>
+                            )
+                          })}
+                        </select>
+                        <input
+                          type="text"
+                          required={requiresManualBankInput}
+                          placeholder={requiresManualBankInput
+                            ? (isEnglish ? 'Account Number' : 'Số tài khoản')
+                            : (isEnglish ? 'Account Number (Optional)' : 'Số tài khoản (Tùy chọn)')}
+                          value={accountNumber}
+                          onChange={(e) => setAccountNumber(e.target.value)}
+                          className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] placeholder-slate-500 transition-all shadow-inner hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-black/60 focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        required={requiresManualBankInput}
+                        placeholder={requiresManualBankInput
+                          ? (isEnglish ? 'Account Holder Name' : 'Tên chủ tài khoản')
+                          : (isEnglish ? 'Account Holder Name (Optional)' : 'Tên chủ tài khoản (Tùy chọn)')}
+                        value={accountHolder}
+                        onChange={(e) => setAccountHolder(e.target.value.toUpperCase())}
+                        className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] placeholder-slate-500 transition-all shadow-inner hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-black/60 focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
+                      />
+                    </div>
+                  )
+                })()}
               </div>
 
               {/* Footer Section Buttons */}
@@ -1253,7 +1290,7 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
     setSubmittingDispute(true)
     try {
       await disputeRefund(currentRefundRequest?.id || refundRequest?.id, disputeReason.trim())
-      toast.warning(isEnglish ? 'Dispute submitted. Organizer and Admin will review the transaction.' : 'Đã gửi khiếu nại chưa nhận được tiền. Ban tổ chức và Admin sẽ kiểm tra lại giao dịch.')
+      toast.success(isEnglish ? 'Dispute submitted. Organizer and Admin will review the transaction.' : 'Đã gửi khiếu nại chưa nhận được tiền. Ban tổ chức và Admin sẽ kiểm tra lại giao dịch.')
       setShowDisputeForm(false)
       setDisputeReason('')
       onPayoutSubmitted?.()
@@ -1292,9 +1329,22 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
             <CheckCircle2 className="size-3.5" /> {isEnglish ? 'Approved (Awaiting Payout)' : 'Đã duyệt (Chờ BTC chuyển tiền)'}
           </span>
         )
+      case 'PROCESSING':
+        return (
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-bold ${
+            currentRefundRequest?.disputed
+              ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+              : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+          }`}>
+            <Clock3 className="size-3.5" />
+            {currentRefundRequest?.disputed
+              ? (isEnglish ? 'Disputed (Under Review)' : 'Đang khiếu nại (Chờ kiểm tra)')
+              : (isEnglish ? 'Processing' : 'Đang xử lý hoàn tiền')}
+          </span>
+        )
       case 'REFUNDED':
         return (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-purple-500/40 bg-purple-500/15 px-3.5 py-1 text-xs font-bold text-purple-300 shadow-[0_0_10px_rgba(168,85,247,0.3)]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-1 text-xs font-bold text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.3)]">
             <CheckCircle2 className="size-3.5" /> {isEnglish ? 'Refunded Successfully' : 'Đã hoàn tiền thành công'}
           </span>
         )
@@ -1736,6 +1786,21 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
                 <HelpCircle className="size-4" /> {isEnglish ? 'Note from Organizer:' : 'Ghi chú từ Ban tổ chức:'}
               </p>
               <p className="mt-1.5 leading-relaxed text-blue-100/90">{refundRequest.organizer_note}</p>
+            </div>
+          )}
+
+          {/* Dispute banner when customer already reported not receiving funds */}
+          {currentRefundRequest?.disputed && status !== 'REFUNDED' && (
+            <div className="rounded-[18px] border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+              <p className="font-bold flex items-center gap-1.5 text-rose-300">
+                <AlertCircle className="size-4" />
+                {isEnglish ? 'Dispute submitted: Not received funds' : 'Đã gửi khiếu nại chưa nhận được tiền'}
+              </p>
+              {currentRefundRequest?.dispute_reason && (
+                <p className="mt-1.5 leading-relaxed text-rose-100/90">
+                  {currentRefundRequest.dispute_reason}
+                </p>
+              )}
             </div>
           )}
 

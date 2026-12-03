@@ -182,6 +182,8 @@ export function EventDetailPage() {
   const [isOverviewOverflowing, setIsOverviewOverflowing] = useState(true)
   const overviewContentRef = useRef(null)
   const overviewCardRef = useRef(null)
+  const bookingPanelRef = useRef(null)
+  const bookingButtonRef = useRef(null)
   const [expandedSessionId, setExpandedSessionId] = useState(null)
   const [selectedSessionId, setSelectedSessionId] = useState(null)
   const [bookingError, setBookingError] = useState('')
@@ -291,8 +293,40 @@ export function EventDetailPage() {
       setBookingError(isEnglish ? 'This event is currently unavailable for booking.' : 'Sự kiện hiện không thể đặt vé.')
       return
     }
+    const isDeselecting = String(selectedSessionId) === String(sessionId)
     setBookingError('')
-    setSelectedSessionId((current) => (String(current) === String(sessionId) ? null : sessionId))
+    setSelectedSessionId(isDeselecting ? null : sessionId)
+
+    if (!isDeselecting) {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          const panelEl = bookingPanelRef.current
+          const buttonEl = bookingButtonRef.current
+          if (!panelEl) return
+          const panelRect = panelEl.getBoundingClientRect()
+          const buttonRect = buttonEl?.getBoundingClientRect()
+          const headerOffset = 104
+          const isFullyVisible =
+            panelRect.top >= headerOffset &&
+            (!buttonRect || buttonRect.bottom <= window.innerHeight - 16)
+
+          if (!isFullyVisible) {
+            let targetTop = window.scrollY + panelRect.top - headerOffset
+            if (buttonRect) {
+              const buttonOffsetInPanel = buttonRect.bottom - panelRect.top
+              const maxPanelHeight = window.innerHeight - headerOffset - 24
+              if (buttonOffsetInPanel > maxPanelHeight) {
+                targetTop = window.scrollY + buttonRect.bottom - window.innerHeight + 24
+              }
+            }
+            window.scrollTo({
+              top: Math.max(0, targetTop),
+              behavior: 'smooth',
+            })
+          }
+        })
+      })
+    }
   }
 
   const activeDraft = readBookingDraft(event?.id)
@@ -937,7 +971,10 @@ export function EventDetailPage() {
           )}
         </section>
 
-        <aside className="glass-panel min-w-0 h-fit rounded-[20px] sm:rounded-[24px] p-5 sm:p-8 lg:sticky lg:top-28 border-primary/20 shadow-[0_8px_32px_0_rgba(6,182,212,0.15)] relative overflow-hidden">
+        <aside
+          ref={bookingPanelRef}
+          className="glass-panel min-w-0 h-fit rounded-[20px] sm:rounded-[24px] p-5 sm:p-8 lg:sticky lg:top-28 border-primary/20 shadow-[0_8px_32px_0_rgba(6,182,212,0.15)] relative overflow-hidden"
+        >
           <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_50%_-20%,_var(--color-primary)_0%,_transparent_60%)] opacity-20" />
           <div className="flex items-center justify-between gap-4">
             <div>
@@ -1017,6 +1054,7 @@ export function EventDetailPage() {
               </p>
             )}
             <button
+              ref={bookingButtonRef}
               type="button"
               onClick={handleBook}
               disabled={isCancelled || isSuspended || isEnded || selectedSessionExpired || !selectedSession}

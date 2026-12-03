@@ -41,7 +41,12 @@ describe('ticketSvgGenerator', () => {
     expect(svg).toContain('viewBox="0 0 1600 700"');
     expect(svg).toContain('CONNECT &#183; EXPERIENCE &#183; GROW');
     expect(svg).toContain('TERRARIUM CAKE');
-    expect(svg).toContain('Khám phá nghệ thuật tạo hình Terrarium Cake tinh tế');
+    expect(svg).not.toContain('Khám phá nghệ thuật tạo hình Terrarium Cake tinh tế');
+    const svgWithShortDesc = buildUniversalTicketSvg(
+      { ...mockTicket, event: { ...mockTicket.event, short_description: 'Mô tả ngắn dài dòng' } },
+      'data:image/png;base64,mockqr',
+    );
+    expect(svgWithShortDesc).not.toContain('Mô tả ngắn dài dòng');
     expect(svg).toContain('VIP-01');
     expect(svg).toContain('Nguyễn Thị Anh Thư');
     expect(svg).toContain('Garden Art Studio');

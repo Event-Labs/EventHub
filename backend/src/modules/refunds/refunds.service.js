@@ -17,6 +17,7 @@ const payosRefundService = require('./payosRefund.service');
 const notificationsService = require('../notifications/notifications.service');
 const { buildRefundConfirmationEmail } = require('./refundConfirmationEmail.service');
 const { resolveBankName, resolveBankBin, BIN_TO_BANK_NAME } = require('../../common/utils/bankHelper');
+const { extractDirectPayerBankInfo, isIntermediaryPayerAccount } = require('./refundAccountHelper');
 
 class RefundsService {
   /**
@@ -81,8 +82,16 @@ class RefundsService {
         bank_name = bank_name ? String(bank_name).trim() : null;
         bank_account_number = bank_account_number ? String(bank_account_number).trim() : null;
         bank_account_name = bank_account_name ? String(bank_account_name).trim().toUpperCase() : null;
+
+        if (isIntermediaryPayerAccount({ accountNumber: bank_account_number, accountHolder: bank_account_name })) {
+          throw new AppError(
+            'Không thể sử dụng tài khoản ví điện tử hoặc cổng trung gian làm tài khoản nhận hoàn tiền. Vui lòng nhập số tài khoản ngân hàng cá nhân.',
+            400,
+            ErrorCodes.INVALID_INPUT,
+          );
+        }
       } else {
-        // TH1: Customer left bank info blank -> Fallback to original payment bank details
+        // TH1: Customer left bank info blank -> Fallback to original verified personal bank details
         destinationSource = 'PAYER_ACCOUNT';
         const { rows: poRows } = await client.query(
           `
@@ -95,50 +104,18 @@ class RefundsService {
           [order_id],
         );
 
-        if (poRows[0]) {
-          const po = poRows[0];
-
-          // 1. Account Number
-          let rawAccNum = po.payer_account_number;
-          if (rawAccNum && fieldCrypto.isEncrypted(rawAccNum)) {
-            const keysToTry = [po.organizer_id, data.organizer_id, 'platform'].filter(Boolean);
-            for (const k of keysToTry) {
-              try {
-                rawAccNum = fieldCrypto.decrypt(rawAccNum, k, 'payer_account_number', { allowLegacy: true });
-                break;
-              } catch (_) {}
-            }
-          }
-
-          if (!rawAccNum && po.raw_payload) {
-            const rawData = typeof po.raw_payload === 'string' ? JSON.parse(po.raw_payload) : po.raw_payload;
-            const tx0 = rawData?.data?.transactions?.[0] || rawData?.transactions?.[0] || {};
-            rawAccNum = rawData?.data?.counterAccountNumber || rawData?.counterAccountNumber || tx0.counterAccountNumber || null;
-          }
-
-          // 2. Account Name
-          let payerName = po.payer_account_name;
-          if (!payerName && po.raw_payload) {
-            const rawData = typeof po.raw_payload === 'string' ? JSON.parse(po.raw_payload) : po.raw_payload;
-            const tx0 = rawData?.data?.transactions?.[0] || rawData?.transactions?.[0] || {};
-            payerName = rawData?.data?.counterAccountName || rawData?.counterAccountName || tx0.counterAccountName || null;
-          }
-
-          // 3. Bank Name
-          let resolvedBank = resolveBankName(po.payer_bank_id);
-          if (!resolvedBank && po.raw_payload) {
-            try {
-              const rawData = typeof po.raw_payload === 'string' ? JSON.parse(po.raw_payload) : po.raw_payload;
-              const tx0 = rawData?.data?.transactions?.[0] || rawData?.transactions?.[0] || {};
-              const candidate = rawData?.data?.counterAccountBankName || rawData?.counterAccountBankName || tx0.counterAccountBankName || rawData?.data?.counterAccountBankId || tx0.counterAccountBankId;
-              resolvedBank = resolveBankName(candidate) || candidate || null;
-            } catch (_) {}
-          }
-
-          bank_account_number = rawAccNum || null;
-          bank_name = resolvedBank || null;
-          bank_account_name = payerName ? String(payerName).toUpperCase() : null;
+        const directBank = extractDirectPayerBankInfo(poRows[0], [data.organizer_id]);
+        if (directBank.isIntermediary) {
+          throw new AppError(
+            'Đơn hàng được thanh toán qua ví điện tử hoặc cổng trung gian (như ZaloPay), hệ thống không thể tự động hoàn về ví. Vui lòng nhập đầy đủ Ngân hàng, Số tài khoản và Tên chủ tài khoản cá nhân để nhận tiền hoàn.',
+            400,
+            ErrorCodes.INVALID_INPUT,
+          );
         }
+
+        bank_account_number = directBank.accountNumber;
+        bank_name = directBank.bankName;
+        bank_account_name = directBank.accountHolder;
       }
 
       // 2. Check existing active refund
@@ -835,8 +812,9 @@ class RefundsService {
       validateReason: false,
     });
 
-    // Resolve original payment bank info if available for preview display
+    // Resolve original verified payment bank info if available for preview display
     let originalBankInfo = null;
+    let paidViaIntermediary = false;
     try {
       const { rows: poRows } = await db.query(
         `
@@ -849,49 +827,24 @@ class RefundsService {
         [data.order_id],
       );
       if (poRows[0]) {
-        const po = poRows[0];
-        let rawAccNum = po.payer_account_number;
-        if (rawAccNum && fieldCrypto.isEncrypted(rawAccNum)) {
-          const keysToTry = [po.organizer_id, data.organizer_id, 'platform'].filter(Boolean);
-          for (const k of keysToTry) {
-            try {
-              rawAccNum = fieldCrypto.decrypt(rawAccNum, k, 'payer_account_number', { allowLegacy: true });
-              break;
-            } catch (_) {}
-          }
-        }
-        if (!rawAccNum && po.raw_payload) {
-          const rawData = typeof po.raw_payload === 'string' ? JSON.parse(po.raw_payload) : po.raw_payload;
-          const tx0 = rawData?.data?.transactions?.[0] || rawData?.transactions?.[0] || {};
-          rawAccNum = rawData?.data?.counterAccountNumber || rawData?.counterAccountNumber || tx0.counterAccountNumber || null;
-        }
-
-        let payerName = po.payer_account_name;
-        if (!payerName && po.raw_payload) {
-          const rawData = typeof po.raw_payload === 'string' ? JSON.parse(po.raw_payload) : po.raw_payload;
-          const tx0 = rawData?.data?.transactions?.[0] || rawData?.transactions?.[0] || {};
-          payerName = rawData?.data?.counterAccountName || rawData?.counterAccountName || tx0.counterAccountName || null;
-        }
-
-        let resolvedBank = resolveBankName(po.payer_bank_id);
-        if (!resolvedBank && po.raw_payload) {
-          try {
-            const rawData = typeof po.raw_payload === 'string' ? JSON.parse(po.raw_payload) : po.raw_payload;
-            const tx0 = rawData?.data?.transactions?.[0] || rawData?.transactions?.[0] || {};
-            const candidate = rawData?.data?.counterAccountBankName || rawData?.counterAccountBankName || tx0.counterAccountBankName || rawData?.data?.counterAccountBankId || tx0.counterAccountBankId;
-            resolvedBank = resolveBankName(candidate) || candidate || null;
-          } catch (_) {}
-        }
-
-        if (rawAccNum || payerName || resolvedBank) {
+        const directBank = extractDirectPayerBankInfo(poRows[0], [data.organizer_id]);
+        paidViaIntermediary = directBank.isIntermediary;
+        if (directBank.accountNumber || directBank.accountHolder || directBank.bankName) {
           originalBankInfo = {
-            bank_name: resolvedBank || null,
-            account_number: rawAccNum ? `${rawAccNum.slice(0, 3)}***${rawAccNum.slice(-3)}` : null,
-            account_holder: payerName ? String(payerName).toUpperCase() : null,
+            bank_name: directBank.bankName || null,
+            account_number: directBank.accountNumber
+              ? `${directBank.accountNumber.slice(0, 3)}***${directBank.accountNumber.slice(-3)}`
+              : null,
+            account_holder: directBank.accountHolder || null,
           };
         }
       }
     } catch (_) {}
+
+    const requiresBankInfo = Boolean(
+      (paidViaIntermediary || !originalBankInfo?.account_number) &&
+      Number(validation.refundableAmount || 0) > 0,
+    );
 
     return {
       eligible: validation.eligible,
@@ -907,6 +860,8 @@ class RefundsService {
       ticket_code: data.ticket_code || null,
       event_title: data.event_title || null,
       original_bank_info: originalBankInfo,
+      paid_via_intermediary: paidViaIntermediary,
+      requires_bank_info: requiresBankInfo,
     };
   }
 }

@@ -1246,6 +1246,38 @@ html.light .create-event-page .bg-\[\#0b132b\] {
   background: linear-gradient(180deg, #F5EBDD, #E6C17A);
 }
 
+.gold-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #C99A47 rgba(13, 23, 46, 0.5);
+}
+
+.gold-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.gold-scrollbar::-webkit-scrollbar-track {
+  background: rgba(13, 23, 46, 0.45);
+  border-radius: 999px;
+  margin-block: 6px;
+}
+
+.gold-scrollbar::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #E6C17A, #C99A47);
+  border-radius: 999px;
+}
+
+.gold-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #F5EBDD, #E6C17A);
+}
+
+html.light .gold-scrollbar {
+  scrollbar-color: #C99A47 rgba(226, 232, 240, 0.6);
+}
+
+html.light .gold-scrollbar::-webkit-scrollbar-track {
+  background: rgba(226, 232, 240, 0.6);
+}
+
 .ai-chat-scroll {
   scrollbar-gutter: stable;
   scrollbar-width: thin;

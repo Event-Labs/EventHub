@@ -1,15 +1,15 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import {
   Pencil,
   Trash2,
   Eye,
-  EyeOff,
   Plus,
   Search,
   AlertCircle,
   Percent,
-  Ticket,
-  Loader2
+  Loader2,
+  Check,
+  X
 } from 'lucide-react'
 import {
   Badge,
@@ -22,6 +22,7 @@ import { Modal } from '../../components/Modal.jsx'
 import promotionService from '../../services/promotions'
 import { fetchOrganizerEvents } from '../../services/organizerEvents'
 import { useToast } from '@/providers/ToastProvider.jsx'
+import { isEventEnded } from './eventStatusUtil.js'
 
 const STATUS_LABELS = {
   Active: 'Đang hoạt động',
@@ -52,6 +53,21 @@ const PROMO_MESSAGE_LABELS = {
   'Discount type must be PERCENTAGE or FIXED': 'Loại giảm giá không hợp lệ',
   'Discount value must be a number': 'Giá trị giảm phải là số',
   'Discount value must be positive': 'Giá trị giảm phải lớn hơn 0',
+  'Code must be at least 3 characters': 'Mã khuyến mãi phải có ít nhất 3 ký tự',
+  'Code too long': 'Mã khuyến mãi tối đa 50 ký tự',
+}
+
+const PROMO_CODE_ALPHANUMERIC_RE = /^[A-Za-z0-9]+$/
+
+function getPromoCodeValidationError(rawCode) {
+  const code = String(rawCode ?? '')
+  if (!code) return 'Vui lòng nhập mã khuyến mãi'
+  if (!PROMO_CODE_ALPHANUMERIC_RE.test(code)) {
+    return 'Mã khuyến mãi phải viết liền, chỉ gồm chữ và số (không dấu cách, không ký tự đặc biệt)'
+  }
+  if (code.length < 3) return 'Mã khuyến mãi phải có ít nhất 3 ký tự'
+  if (code.length > 50) return 'Mã khuyến mãi tối đa 50 ký tự'
+  return ''
 }
 
 function getStatusLabel(status) {
@@ -106,12 +122,44 @@ function toLocalDateTimeInputValue(dateValue) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+function normalizeSearchText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim()
+}
+
+function toPlainIntegerInput(rawValue) {
+  if (rawValue === null || rawValue === undefined || rawValue === '') return ''
+  const num = Number(rawValue)
+  if (Number.isFinite(num)) {
+    return String(Math.max(0, Math.trunc(num)))
+  }
+  return String(rawValue).replace(/\D/g, '')
+}
+
+function formatDotNumber(rawValue) {
+  const digits = String(rawValue ?? '').replace(/\D/g, '')
+  if (!digits) return ''
+  const normalized = digits.replace(/^0+(?=\d)/, '')
+  return normalized.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+}
+
+function parseDotNumberInput(inputValue) {
+  const digits = String(inputValue ?? '').replace(/\D/g, '')
+  if (!digits) return ''
+  return digits.replace(/^0+(?=\d)/, '')
+}
+
 function buildPromoSubmissionData(formData) {
+  const cleanEventIds = Array.isArray(formData.eventIds) ? formData.eventIds.filter(Boolean) : []
   return {
     ...formData,
     applyToAllEvents: Boolean(formData.applyToAllEvents),
-    eventIds: formData.applyToAllEvents ? [] : formData.eventIds,
-    event_id: formData.applyToAllEvents ? null : formData.eventIds[0],
+    eventIds: formData.applyToAllEvents ? [] : cleanEventIds,
+    event_id: formData.applyToAllEvents ? null : (cleanEventIds.length === 1 ? cleanEventIds[0] : null),
     discount_value: Number(formData.discount_value),
     min_order_value: formData.min_order_value === '' ? 0 : Number(formData.min_order_value),
     max_discount: formData.discount_type === 'PERCENTAGE' && formData.max_discount !== '' ? Number(formData.max_discount) : null,
@@ -122,15 +170,22 @@ function buildPromoSubmissionData(formData) {
   }
 }
 
-function isApprovedOrPublishedEvent(e) {
+function isEligiblePromoEvent(e) {
   if (!e) return false
   const status = (e.status || '').toUpperCase()
   const approvalStatus = (e.approval_status || '').toUpperCase()
+  const visibility = (e.visibility || 'PUBLIC').toUpperCase()
+  const displayState = (e.display_state || 'VISIBLE').toUpperCase()
+  const salesStatus = (e.sales_status || '').toUpperCase()
 
-  if (['CANCELLED', 'DRAFT', 'HIDDEN', 'UNPUBLISHED'].includes(status)) return false
-  if (['PENDING', 'REJECTED'].includes(approvalStatus)) return false
+  if (status !== 'PUBLISHED') return false
+  if (approvalStatus !== 'APPROVED') return false
+  if (visibility !== 'PUBLIC') return false
+  if (displayState !== 'VISIBLE') return false
+  if (['ENDED', 'CANCELLED'].includes(salesStatus)) return false
+  if (isEventEnded(e)) return false
 
-  return status === 'PUBLISHED' || approvalStatus === 'APPROVED'
+  return true
 }
 
 export function OrganizerPromosPage() {
@@ -162,6 +217,11 @@ export function OrganizerPromosPage() {
   })
   const [formErrors, setFormErrors] = useState({})
 
+  const eligibleEvents = useMemo(
+    () => (Array.isArray(events) ? events.filter(isEligiblePromoEvent) : []),
+    [events],
+  )
+
   const fetchData = useCallback(async (currentFilters) => {
     setLoading(true)
     try {
@@ -178,10 +238,7 @@ export function OrganizerPromosPage() {
   const fetchEvents = useCallback(async () => {
     try {
       const eventsList = await fetchOrganizerEvents()
-      const eligibleEvents = Array.isArray(eventsList)
-        ? eventsList.filter(isApprovedOrPublishedEvent)
-        : []
-      setEvents(eligibleEvents)
+      setEvents(Array.isArray(eventsList) ? eventsList : [])
     } catch (error) {
       console.error('Error fetching events:', error)
       toast.error('Không thể tải danh sách sự kiện.')
@@ -200,17 +257,27 @@ export function OrganizerPromosPage() {
     fetchData(newFilters)
   }
 
+  const validatePromoForm = () => {
+    const errors = {}
+    const codeError = getPromoCodeValidationError(formData.code)
+    if (codeError) {
+      errors.code = codeError
+    }
+    if (!formData.applyToAllEvents && !formData.eventIds?.length) {
+      errors.eventIds = 'Vui lòng chọn ít nhất 1 sự kiện áp dụng'
+    }
+    if (formData.start_time && formData.end_time && new Date(formData.start_time) >= new Date(formData.end_time)) {
+      errors.end_time = 'Thời gian kết thúc phải sau thời gian bắt đầu'
+    }
+    setFormErrors(errors)
+    return Object.keys(errors).length === 0
+  }
+
   const handleCreate = async (e) => {
     e.preventDefault()
-    setFormErrors({})
-
-    if (!formData.applyToAllEvents && !formData.eventIds?.length) {
-      setFormErrors({ eventIds: 'Vui lòng chọn ít nhất 1 sự kiện áp dụng' })
-      return
-    }
-
-    if (formData.start_time && formData.end_time && new Date(formData.start_time) >= new Date(formData.end_time)) {
-      setFormErrors({ end_time: 'Thời gian kết thúc phải sau thời gian bắt đầu' })
+    if (!validatePromoForm()) return
+    if (eligibleEvents.length === 0) {
+      toast.error('Chưa có sự kiện nào đã được duyệt, công khai và chưa kết thúc để tạo mã khuyến mãi.')
       return
     }
 
@@ -238,17 +305,7 @@ export function OrganizerPromosPage() {
 
   const handleEdit = async (e) => {
     e.preventDefault()
-    setFormErrors({})
-
-    if (!formData.applyToAllEvents && !formData.eventIds?.length) {
-      setFormErrors({ eventIds: 'Vui lòng chọn ít nhất 1 sự kiện áp dụng' })
-      return
-    }
-
-    if (formData.start_time && formData.end_time && new Date(formData.start_time) >= new Date(formData.end_time)) {
-      setFormErrors({ end_time: 'Thời gian kết thúc phải sau thời gian bắt đầu' })
-      return
-    }
+    if (!validatePromoForm()) return
 
     try {
       const submissionData = buildPromoSubmissionData(formData)
@@ -290,26 +347,29 @@ export function OrganizerPromosPage() {
   }
 
   const openEdit = (promo) => {
-    const promoEventIds = Array.isArray(promo.eventIds)
-      ? promo.eventIds
-      : Array.isArray(promo.event_ids)
-        ? promo.event_ids
-        : promo.event_id
-          ? [promo.event_id]
-          : []
+    const promoEventIds = (
+      Array.isArray(promo.eventIds)
+        ? promo.eventIds
+        : Array.isArray(promo.event_ids)
+          ? promo.event_ids
+          : promo.event_id
+            ? [promo.event_id]
+            : []
+    ).filter(Boolean).map(String)
     const applyToAllEvents = promo.applyToAllEvents ?? (!promo.event_id && promoEventIds.length === 0)
     setSelectedPromo(promo)
+    setFormErrors({})
     setFormData({
       code: promo.code,
       applyToAllEvents,
       eventIds: applyToAllEvents ? [] : promoEventIds,
       discount_type: promo.discount_type,
-      discount_value: promo.discount_value,
+      discount_value: promo.discount_type === 'FIXED' ? toPlainIntegerInput(promo.discount_value) : String(promo.discount_value ?? ''),
       usage_limit: promo.usage_limit || '',
       start_time: toLocalDateTimeInputValue(promo.start_time),
       end_time: toLocalDateTimeInputValue(promo.end_time),
-      min_order_value: promo.min_order_value || '',
-      max_discount: promo.max_discount || '',
+      min_order_value: Number(promo.min_order_value) > 0 ? toPlainIntegerInput(promo.min_order_value) : '',
+      max_discount: Number(promo.max_discount) > 0 ? toPlainIntegerInput(promo.max_discount) : '',
       is_hidden: Boolean(promo.is_hidden),
     })
     setShowEditModal(true)
@@ -347,46 +407,28 @@ export function OrganizerPromosPage() {
     return `Giảm ${formatVnd(promo.discount_value)}`
   }
 
-  const hasEvents = events && events.length > 0;
-
   return (
     <OrganizerPage
       title="Quản lý Mã khuyến mãi"
       action={
         <button
-          className={`flex items-center gap-2 ${hasEvents ? 'org-btn-primary' : 'bg-neutral text-muted cursor-not-allowed px-4 py-2 rounded-xl font-bold text-sm'}`}
+          className="flex items-center gap-2 org-btn-primary"
           onClick={() => {
-            if (hasEvents) {
-              resetForm();
-              setShowCreateModal(true);
-            }
+            resetForm();
+            setShowCreateModal(true);
           }}
-          disabled={!hasEvents}
-          title={!hasEvents ? "Vui lòng tạo sự kiện trước khi tạo mã khuyến mãi" : "Tạo mã khuyến mãi"}
         >
           <Plus className="size-4" />
           Tạo mã khuyến mãi
         </button>
       }
     >
-      {!hasEvents && !loading && (
-        <div className="mb-6 rounded-xl bg-warning/10 p-4 border border-warning/30">
-          <div className="flex items-center gap-3 text-warning">
-            <AlertCircle className="size-5 shrink-0" />
-            <div>
-              <p className="text-sm font-bold">Bạn chưa có sự kiện nào</p>
-              <p className="text-sm mt-1 text-subtle">Vui lòng tạo ít nhất một sự kiện trước khi có thể quản lý mã khuyến mãi.</p>
-            </div>
-          </div>
-        </div>
-      )}
-
       <div className="mb-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-white" />
+            <Search className="absolute left-4 top-1/2 size-4 -translate-y-1/2 text-white" />
             <input
-              className="h-10 w-full rounded-xl border border-white/15 bg-[#0d172e] pl-10 pr-3 text-sm font-normal text-white outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 placeholder:text-white/50"
+              className="h-10 w-full rounded-full border border-white/15 bg-[#0d172e] pl-11 pr-4 text-sm font-normal text-white outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 placeholder:text-white/50"
               placeholder="Tìm kiếm theo mã khuyến mãi hoặc tên sự kiện..."
               value={filters.keyword}
               onChange={(e) => handleFilterChange('keyword', e.target.value)}
@@ -399,6 +441,7 @@ export function OrganizerPromosPage() {
               onChange={(val) => handleFilterChange('status', val)}
               options={STATUS_OPTIONS}
               minWidth="min-w-[160px]"
+              buttonClassName="!rounded-full px-4"
             />
           </div>
         </div>
@@ -414,26 +457,15 @@ export function OrganizerPromosPage() {
           minWidth="min-w-full"
           headers={['Mã khuyến mãi', 'Sự kiện áp dụng', 'Loại giảm giá', 'Theo dõi sử dụng', 'Thời gian áp dụng', 'Trạng thái', 'Thao tác']}
           rows={promos.map((promo) => [
-            <div key="promo" className="flex items-center gap-2 whitespace-nowrap">
-              <span className="font-mono text-sm font-bold text-white tracking-wider">{promo.code}</span>
-              {promo.is_hidden && (
-                <span
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-500/40 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300"
-                  title="Ẩn khỏi danh sách mã có sẵn của khách hàng"
-                >
-                  <EyeOff className="size-3" />
-                  Ẩn
-                </span>
-              )}
-            </div>,
+            <span key="promo" className="font-mono text-sm font-bold text-white tracking-wider whitespace-nowrap">{promo.code}</span>,
             <span key="event" className="line-clamp-2 max-w-[200px] text-sm font-semibold text-white" title={promo.applyToAllEvents ? 'Tất cả sự kiện' : (promo.event_name || 'Sự kiện đã chọn')}>
               {promo.applyToAllEvents ? 'Tất cả sự kiện' : (promo.event_name || 'Sự kiện đã chọn')}
             </span>,
             <span key="type" className="text-sm font-medium text-white whitespace-nowrap">{getDiscountLabel(promo)}</span>,
             <Usage key="usage" used={promo.used_count} limit={promo.usage_limit} percent={promo.usage_percentage} />,
-            <div key="period" className="whitespace-nowrap text-xs font-medium text-slate-300 leading-5">
-              <div>{formatPromoDateTime(promo.start_time)}</div>
-              <div className="text-slate-400">→ {formatPromoDateTime(promo.end_time)}</div>
+            <div key="period" className="whitespace-nowrap text-sm font-medium text-white leading-5">
+              <div>Từ {formatPromoDateTime(promo.start_time)}</div>
+              <div>Đến {formatPromoDateTime(promo.end_time)}</div>
             </div>,
             <StatusBadge key="status" status={promo.status} />,
             <div key="actions" className="flex items-center justify-center gap-1.5 whitespace-nowrap">
@@ -471,7 +503,8 @@ export function OrganizerPromosPage() {
         formData={formData}
         setFormData={setFormData}
         errors={formErrors}
-        events={events}
+        setErrors={setFormErrors}
+        events={eligibleEvents}
       />
 
       <PromoFormModal
@@ -482,6 +515,7 @@ export function OrganizerPromosPage() {
         formData={formData}
         setFormData={setFormData}
         errors={formErrors}
+        setErrors={setFormErrors}
         events={events}
         isEdit
         currentUsage={selectedPromo?.usage_percentage}
@@ -491,6 +525,7 @@ export function OrganizerPromosPage() {
         open={showDetailModal}
         onClose={() => setShowDetailModal(false)}
         promo={selectedPromo}
+        events={events}
       />
 
       <Modal
@@ -550,12 +585,133 @@ function StatusBadge({ status }) {
   )
 }
 
-function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData, errors = {}, events, isEdit, currentUsage }) {
+function FormattedMoneyInput({ value, onChangeDigits, className, placeholder = '0', required = false }) {
+  const formattedValue = formatDotNumber(value)
+
+  const handleChange = (e) => {
+    const inputEl = e.target
+    const rawInput = inputEl.value
+    const cursorPos = inputEl.selectionStart ?? rawInput.length
+    const digitsBeforeCursor = rawInput.slice(0, cursorPos).replace(/\D/g, '').length
+    const nextDigits = parseDotNumberInput(rawInput)
+
+    onChangeDigits(nextDigits)
+
+    const nextFormatted = formatDotNumber(nextDigits)
+    window.requestAnimationFrame(() => {
+      if (document.activeElement !== inputEl) return
+      let count = 0
+      let nextPos = nextFormatted.length
+      for (let i = 0; i < nextFormatted.length; i += 1) {
+        if (count >= digitsBeforeCursor) {
+          nextPos = i
+          break
+        }
+        if (/\d/.test(nextFormatted[i])) count += 1
+      }
+      inputEl.setSelectionRange(nextPos, nextPos)
+    })
+  }
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      className={className}
+      placeholder={placeholder}
+      value={formattedValue}
+      onChange={handleChange}
+      required={required}
+    />
+  )
+}
+
+function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData, errors = {}, setErrors, events, isEdit, currentUsage }) {
+  const [eventSearch, setEventSearch] = useState('')
   const fieldClass = 'mt-1.5 h-11 w-full rounded-lg border border-white/15 bg-[#0d172e] px-3 text-sm text-white font-medium outline-none transition focus:border-tertiary focus:ring-2 focus:ring-tertiary/15 placeholder:text-slate-400 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-slate-400'
   const errorFieldClass = 'border-error bg-error/5 ring-1 ring-error/20 text-white'
 
+  useEffect(() => {
+    if (!open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setEventSearch('')
+    }
+  }, [open])
+
+  const eligibleEvents = useMemo(
+    () => (events || []).filter(isEligiblePromoEvent),
+    [events],
+  )
+
+  const selectedEventIds = useMemo(
+    () => (Array.isArray(formData.eventIds) ? formData.eventIds.filter(Boolean).map(String) : []),
+    [formData.eventIds],
+  )
+
+  const selectedEventIdSet = useMemo(
+    () => new Set(selectedEventIds),
+    [selectedEventIds],
+  )
+
+  const eventLabelById = useMemo(() => {
+    const map = new Map()
+    ;(events || []).forEach((ev) => {
+      const id = String(ev.id || ev._id || '')
+      if (id) {
+        map.set(id, ev.title || ev.name || ev.eventName || 'Sự kiện chưa đặt tên')
+      }
+    })
+    return map
+  }, [events])
+
+  const filteredEvents = useMemo(() => {
+    const q = normalizeSearchText(eventSearch)
+    if (!q) return eligibleEvents
+    return eligibleEvents.filter((ev) =>
+      normalizeSearchText(ev.title || ev.name || ev.eventName || '').includes(q),
+    )
+  }, [eligibleEvents, eventSearch])
+
+  const clearEventSelectionError = () => {
+    if (errors?.eventIds && typeof setErrors === 'function') {
+      setErrors((prev) => {
+        if (!prev?.eventIds) return prev
+        const next = { ...prev }
+        delete next.eventIds
+        return next
+      })
+    }
+  }
+
+  const handleScopeChange = (applyAll) => {
+    setFormData((prev) => ({
+      ...prev,
+      applyToAllEvents: applyAll,
+    }))
+    if (applyAll) {
+      clearEventSelectionError()
+    }
+  }
+
+  const toggleEventSelection = (rawId) => {
+    const targetId = String(rawId)
+    const exists = selectedEventIdSet.has(targetId)
+    const nextIds = exists
+      ? selectedEventIds.filter((id) => id !== targetId)
+      : [...selectedEventIds, targetId]
+
+    setFormData((prev) => ({
+      ...prev,
+      applyToAllEvents: false,
+      eventIds: nextIds,
+    }))
+    if (nextIds.length > 0) {
+      clearEventSelectionError()
+    }
+  }
+
   return (
-    <Modal open={open} title={title} onClose={onClose} maxWidth="max-w-3xl"
+    <Modal open={open} title={title} onClose={onClose} maxWidth="max-w-3xl" bodyClassName="gold-scrollbar"
       footer={
         <>
           <button className="org-btn-secondary" onClick={onClose}>Hủy</button>
@@ -566,17 +722,17 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
       <form className="space-y-6" onSubmit={onSubmit}>
         {isEdit && currentUsage !== null && (
           <>
-            <div className="rounded-xl border border-tertiary/25 bg-tertiary/10 p-4">
+            <div>
               <div className="flex items-center justify-between gap-4">
-                <p className="text-xs font-extrabold uppercase text-primary">Hiệu quả sử dụng hiện tại</p>
-                <span className="rounded-lg border border-tertiary/30 bg-surface/50 px-2.5 py-1 text-xs font-extrabold text-primary">{currentUsage}%</span>
+                <p className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Hiệu quả sử dụng hiện tại</p>
+                <span className="text-sm font-extrabold text-white [html.light_&]:text-[#0D1B2A]">{currentUsage}%</span>
               </div>
               <div className="mt-2 flex items-center gap-4">
-                <div className="h-2.5 flex-1 overflow-hidden rounded-full border border-border-soft/20 bg-panel-soft">
-                  <div className="h-full bg-tertiary" style={{ width: `${currentUsage}%` }} />
+                <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-white/10 [html.light_&]:bg-slate-200">
+                  <div className="h-full rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A]" style={{ width: `${currentUsage}%` }} />
                 </div>
               </div>
-              <p className="mt-2 text-xs text-muted">Hãy cẩn thận khi giảm giới hạn sử dụng xuống thấp hơn số lượt đã dùng hiện tại.</p>
+              <p className="mt-2 text-xs text-slate-300 [html.light_&]:text-slate-600">Hãy cẩn thận khi giảm giới hạn sử dụng xuống thấp hơn số lượt đã dùng hiện tại.</p>
             </div>
             <div className="border-t border-white/10 [html.light_&]:border-slate-200" />
           </>
@@ -586,52 +742,166 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
         <div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <label className="block min-w-0">
-              <span className={`text-sm font-bold uppercase font-display tracking-tight transition-colors ${errors.code ? 'text-error' : 'text-white [html.light_&]:text-[#0D1B2A]'}`}>Mã khuyến mãi</span>
+              <span className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Mã khuyến mãi</span>
               <input
                 type="text"
                 className={`${fieldClass} font-extrabold uppercase tracking-widest ${errors.code ? errorFieldClass : ''}`}
                 placeholder="VD: SUMMER50"
                 value={formData.code}
-                onChange={(e) => setFormData({ ...formData, code: e.target.value.toUpperCase() })}
+                onChange={(e) => {
+                  const nextCode = e.target.value.toUpperCase()
+                  setFormData({ ...formData, code: nextCode })
+                  if (typeof setErrors === 'function') {
+                    const invalidChars = nextCode && !PROMO_CODE_ALPHANUMERIC_RE.test(nextCode)
+                    setErrors((prev) => {
+                      if (invalidChars) {
+                        return { ...prev, code: 'Mã khuyến mãi phải viết liền, chỉ gồm chữ và số (không dấu cách, không ký tự đặc biệt)' }
+                      }
+                      if (!prev?.code) return prev
+                      const next = { ...prev }
+                      delete next.code
+                      return next
+                    })
+                  }
+                }}
                 required
               />
-              {errors.code && <p className="mt-1 flex items-center gap-1 text-[11px] font-bold text-error uppercase animate-in fade-in slide-in-from-top-1"><AlertCircle className="size-3" /> {errors.code}</p>}
+              {errors.code && <p className="mt-1 text-xs font-medium text-error animate-in fade-in slide-in-from-top-1">{errors.code}</p>}
             </label>
 
             <div className="min-w-0">
-              <span className={`text-sm font-bold uppercase font-display tracking-tight transition-colors ${errors.eventIds ? 'text-error' : 'text-white [html.light_&]:text-[#0D1B2A]'}`}>Sự kiện áp dụng</span>
-              <label className={`mt-1.5 flex h-11 items-center justify-between gap-3 rounded-lg border px-3 text-sm font-bold transition cursor-pointer ${formData.applyToAllEvents
-                ? 'border-[#C99A47]/40 bg-[#C99A47]/15 text-white [html.light_&]:text-[#0D1B2A] [html.light_&]:border-amber-400/60 [html.light_&]:bg-amber-50'
-                : 'border-white/15 bg-[#0d172e] text-white [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A]'
-                }`}>
-                <span>Áp dụng cho tất cả sự kiện</span>
-                <input
-                  type="checkbox"
-                  className="size-4.5 rounded accent-[#C99A47] cursor-pointer"
-                  checked={Boolean(formData.applyToAllEvents)}
-                  onChange={(e) => setFormData({
-                    ...formData,
-                    applyToAllEvents: e.target.checked,
-                    eventIds: e.target.checked ? [] : formData.eventIds,
-                  })}
-                />
-              </label>
+              <span className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Sự kiện áp dụng</span>
+              <div className="mt-1.5 flex flex-wrap items-center gap-6" role="radiogroup" aria-label="Sự kiện áp dụng">
+                <label className={`flex h-11 items-center gap-2.5 text-sm font-bold transition cursor-pointer ${formData.applyToAllEvents
+                  ? 'text-white [html.light_&]:text-[#0D1B2A]'
+                  : 'text-slate-300 hover:text-white [html.light_&]:text-slate-600 [html.light_&]:hover:text-[#0D1B2A]'
+                  }`}>
+                  <input
+                    type="radio"
+                    name="promo-apply-scope"
+                    className="size-4 shrink-0 accent-[#C99A47] cursor-pointer"
+                    checked={Boolean(formData.applyToAllEvents)}
+                    onChange={() => handleScopeChange(true)}
+                  />
+                  <span className="truncate">Tất cả sự kiện</span>
+                </label>
 
-              {!formData.applyToAllEvents && (
-                <select
-                  className={`${fieldClass} mt-2 ${errors.eventIds ? errorFieldClass : ''}`}
-                  value={formData.eventIds?.[0] || ''}
-                  onChange={(e) => setFormData({
-                    ...formData,
-                    eventIds: e.target.value ? [e.target.value] : [],
-                  })}
-                >
-                  <option value="" className="bg-[#0b1329] text-white [html.light_&]:bg-white [html.light_&]:text-[#0D1B2A]">Chọn sự kiện cụ thể</option>
-                  {(events || []).filter(isApprovedOrPublishedEvent).map(ev => <option key={ev.id || ev._id} value={ev.id || ev._id} className="bg-[#0b1329] text-white [html.light_&]:bg-white [html.light_&]:text-[#0D1B2A]">{ev.title || ev.name || ev.eventName || 'Sự kiện chưa đặt tên'}</option>)}
-                </select>
-              )}
-              {errors.eventIds && <p className="mt-1 flex items-center gap-1 text-[11px] font-bold text-error uppercase animate-in fade-in slide-in-from-top-1"><AlertCircle className="size-3" /> {errors.eventIds}</p>}
+                <label className={`flex h-11 items-center gap-2.5 text-sm font-bold transition cursor-pointer ${!formData.applyToAllEvents
+                  ? 'text-white [html.light_&]:text-[#0D1B2A]'
+                  : 'text-slate-300 hover:text-white [html.light_&]:text-slate-600 [html.light_&]:hover:text-[#0D1B2A]'
+                  }`}>
+                  <input
+                    type="radio"
+                    name="promo-apply-scope"
+                    className="size-4 shrink-0 accent-[#C99A47] cursor-pointer"
+                    checked={!formData.applyToAllEvents}
+                    onChange={() => handleScopeChange(false)}
+                  />
+                  <span className="truncate">Sự kiện cụ thể</span>
+                </label>
+              </div>
             </div>
+
+            {!formData.applyToAllEvents && (
+              <div className="min-w-0 md:col-span-2">
+                <div className={`rounded-xl border bg-[#0d172e] p-3.5 transition [html.light_&]:bg-slate-50 ${errors.eventIds
+                  ? 'border-error ring-1 ring-error/25'
+                  : 'border-white/15 [html.light_&]:border-slate-300'
+                  }`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-300 [html.light_&]:text-slate-700">
+                      Đã chọn {selectedEventIds.length} sự kiện
+                    </span>
+                    {selectedEventIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({ ...prev, eventIds: [] }))}
+                        className="text-xs font-semibold text-slate-400 hover:text-white transition cursor-pointer [html.light_&]:text-slate-500 [html.light_&]:hover:text-slate-900"
+                      >
+                        Bỏ chọn tất cả
+                      </button>
+                    )}
+                  </div>
+
+                  {selectedEventIds.length > 0 && (
+                    <div className="mb-3 flex flex-wrap gap-1.5">
+                      {selectedEventIds.map((id) => {
+                        const label = eventLabelById.get(id) || `Sự kiện #${id.slice(0, 8)}`
+                        return (
+                          <span
+                            key={id}
+                            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[#C99A47]/45 bg-[#C99A47]/15 px-2.5 py-1 text-xs font-semibold text-[#E6C17A] [html.light_&]:border-amber-400 [html.light_&]:bg-amber-100 [html.light_&]:text-amber-900"
+                          >
+                            <span className="truncate max-w-[220px]">{label}</span>
+                            <button
+                              type="button"
+                              onClick={() => toggleEventSelection(id)}
+                              className="shrink-0 rounded-full p-0.5 hover:bg-white/10 transition cursor-pointer"
+                              aria-label={`Bỏ chọn ${label}`}
+                            >
+                              <X className="size-3" />
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
+                    <input
+                      type="text"
+                      className="h-10 w-full rounded-full border border-white/15 bg-[#091224] pl-10 pr-4 text-sm text-white placeholder:text-slate-400 outline-none transition focus:border-[#C99A47] [html.light_&]:border-slate-300 [html.light_&]:bg-white [html.light_&]:text-[#0D1B2A]"
+                      placeholder="Tìm kiếm sự kiện theo tên..."
+                      value={eventSearch}
+                      onChange={(e) => setEventSearch(e.target.value)}
+                    />
+                  </div>
+
+                  {filteredEvents.length > 0 ? (
+                    <div className="gold-scrollbar mt-2.5 max-h-44 overflow-y-auto divide-y divide-white/5 rounded-lg border border-white/10 bg-[#091224]/60 [html.light_&]:border-slate-200 [html.light_&]:bg-white [html.light_&]:divide-slate-100">
+                      {filteredEvents.map((ev) => {
+                        const evId = String(ev.id || ev._id || '')
+                        const evName = ev.title || ev.name || ev.eventName || 'Sự kiện chưa đặt tên'
+                        const isChecked = selectedEventIdSet.has(evId)
+                        return (
+                          <button
+                            key={evId}
+                            type="button"
+                            onClick={() => toggleEventSelection(evId)}
+                            className={`flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-sm transition cursor-pointer ${isChecked
+                              ? 'bg-[#C99A47]/10 text-white font-semibold [html.light_&]:bg-amber-50 [html.light_&]:text-[#0D1B2A]'
+                              : 'text-slate-300 hover:bg-white/5 [html.light_&]:text-slate-700 [html.light_&]:hover:bg-slate-50'
+                              }`}
+                          >
+                            <span className="truncate">{evName}</span>
+                            <span
+                              className={`grid size-4.5 shrink-0 place-items-center rounded border transition ${isChecked
+                                ? 'border-[#C99A47] bg-[#C99A47] text-[#0D1B2A]'
+                                : 'border-white/25 bg-transparent [html.light_&]:border-slate-300'
+                                }`}
+                            >
+                              {isChecked && <Check className="size-3 stroke-[3]" />}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-center text-xs italic text-slate-400">
+                      {eligibleEvents.length === 0
+                        ? 'Chưa có sự kiện nào đủ điều kiện áp dụng.'
+                        : 'Không tìm thấy sự kiện phù hợp.'}
+                    </p>
+                  )}
+                </div>
+                {errors.eventIds && (
+                  <p className="mt-1 text-xs font-medium text-error animate-in fade-in slide-in-from-top-1">
+                    {errors.eventIds}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -658,40 +928,48 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
             </label>
 
             <label className="block min-w-0">
-              <span className={`text-sm font-bold uppercase font-display tracking-tight transition-colors ${errors.discount_value ? 'text-error' : 'text-white [html.light_&]:text-[#0D1B2A]'}`}>Giá trị giảm</span>
+              <span className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Giá trị giảm</span>
               <div className="relative mt-1.5">
-                <input
-                  type="number"
-                  className={`h-11 w-full rounded-lg border border-white/15 bg-[#0d172e] pl-3 ${formData.discount_type === 'PERCENTAGE' ? 'pr-9' : 'pr-12'} text-sm text-white font-extrabold outline-none transition focus:border-tertiary focus:ring-2 focus:ring-tertiary/15 placeholder:text-slate-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] ${errors.discount_value ? errorFieldClass : ''}`}
-                  placeholder="0"
-                  value={formData.discount_value}
-                  onChange={(e) => setFormData({ ...formData, discount_value: e.target.value })}
-                  required
-                />
-                <span className={`pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold ${errors.discount_value ? 'text-error' : 'text-slate-400 [html.light_&]:text-slate-600'}`}>
+                {formData.discount_type === 'FIXED' ? (
+                  <FormattedMoneyInput
+                    className={`h-11 w-full rounded-lg border border-white/15 bg-[#0d172e] pl-3 pr-12 text-sm text-white font-extrabold outline-none transition focus:border-tertiary focus:ring-2 focus:ring-tertiary/15 placeholder:text-slate-400 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] ${errors.discount_value ? errorFieldClass : ''}`}
+                    placeholder="0"
+                    value={formData.discount_value}
+                    onChangeDigits={(digits) => setFormData({ ...formData, discount_value: digits })}
+                    required
+                  />
+                ) : (
+                  <input
+                    type="number"
+                    className={`h-11 w-full rounded-lg border border-white/15 bg-[#0d172e] pl-3 pr-9 text-sm text-white font-extrabold outline-none transition focus:border-tertiary focus:ring-2 focus:ring-tertiary/15 placeholder:text-slate-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] ${errors.discount_value ? errorFieldClass : ''}`}
+                    placeholder="0"
+                    value={formData.discount_value}
+                    onChange={(e) => setFormData({ ...formData, discount_value: e.target.value })}
+                    required
+                  />
+                )}
+                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 [html.light_&]:text-slate-600">
                   {formData.discount_type === 'PERCENTAGE' ? <Percent className="size-4" /> : 'VND'}
                 </span>
               </div>
-              {errors.discount_value && <p className="mt-1 flex items-center gap-1 text-[11px] font-bold text-error uppercase animate-in fade-in slide-in-from-top-1"><AlertCircle className="size-3" /> {errors.discount_value}</p>}
+              {errors.discount_value && <p className="mt-1 text-xs font-medium text-error animate-in fade-in slide-in-from-top-1">{errors.discount_value}</p>}
             </label>
 
             {formData.discount_type === 'PERCENTAGE' && (
               <label className="block min-w-0">
-                <span className={`text-sm font-bold uppercase font-display tracking-tight transition-colors ${errors.max_discount ? 'text-error' : 'text-white [html.light_&]:text-[#0D1B2A]'}`}>Giảm tối đa</span>
+                <span className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Giảm tối đa</span>
                 <div className="relative mt-1.5">
-                  <input
-                    type="number"
-                    min="0"
-                    className={`h-11 w-full rounded-lg border border-white/15 bg-[#0d172e] pl-3 pr-12 text-sm text-white font-extrabold outline-none transition focus:border-tertiary focus:ring-2 focus:ring-tertiary/15 placeholder:text-slate-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] ${errors.max_discount ? errorFieldClass : ''}`}
+                  <FormattedMoneyInput
+                    className={`h-11 w-full rounded-lg border border-white/15 bg-[#0d172e] pl-3 pr-12 text-sm text-white font-extrabold outline-none transition focus:border-tertiary focus:ring-2 focus:ring-tertiary/15 placeholder:text-slate-400 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] ${errors.max_discount ? errorFieldClass : ''}`}
                     placeholder="0"
                     value={formData.max_discount}
-                    onChange={(e) => setFormData({ ...formData, max_discount: e.target.value })}
+                    onChangeDigits={(digits) => setFormData({ ...formData, max_discount: digits })}
                   />
-                  <span className={`pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold ${errors.max_discount ? 'text-error' : 'text-slate-400 [html.light_&]:text-slate-600'}`}>
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 [html.light_&]:text-slate-600">
                     VND
                   </span>
                 </div>
-                {errors.max_discount && <p className="mt-1 flex items-center gap-1 text-[11px] font-bold text-error uppercase animate-in fade-in slide-in-from-top-1"><AlertCircle className="size-3" /> {errors.max_discount}</p>}
+                {errors.max_discount && <p className="mt-1 text-xs font-medium text-error animate-in fade-in slide-in-from-top-1">{errors.max_discount}</p>}
               </label>
             )}
           </div>
@@ -704,7 +982,7 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
         <div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <label className="block min-w-0">
-              <span className={`text-sm font-bold uppercase font-display tracking-tight transition-colors ${errors.usage_limit ? 'text-error' : 'text-white [html.light_&]:text-[#0D1B2A]'}`}>Giới hạn lượt dùng</span>
+              <span className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Giới hạn lượt dùng</span>
               <input
                 type="number"
                 className={`${fieldClass} ${errors.usage_limit ? errorFieldClass : ''}`}
@@ -712,22 +990,26 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
                 value={formData.usage_limit}
                 onChange={(e) => setFormData({ ...formData, usage_limit: e.target.value })}
               />
-              {errors.usage_limit && <p className="mt-1 flex items-center gap-1 text-[11px] font-bold text-error uppercase animate-in fade-in slide-in-from-top-1"><AlertCircle className="size-3" /> {errors.usage_limit}</p>}
+              {errors.usage_limit && <p className="mt-1 text-xs font-medium text-error animate-in fade-in slide-in-from-top-1">{errors.usage_limit}</p>}
             </label>
 
             <label className="block min-w-0">
               <span className="text-sm font-bold text-white uppercase font-display tracking-tight [html.light_&]:text-[#0D1B2A]">Giá trị đơn hàng tối thiểu</span>
-              <input
-                type="number"
-                className={fieldClass}
-                placeholder="0"
-                value={formData.min_order_value}
-                onChange={(e) => setFormData({ ...formData, min_order_value: e.target.value })}
-              />
+              <div className="relative mt-1.5">
+                <FormattedMoneyInput
+                  className="h-11 w-full rounded-lg border border-white/15 bg-[#0d172e] pl-3 pr-12 text-sm text-white font-medium outline-none transition focus:border-tertiary focus:ring-2 focus:ring-tertiary/15 placeholder:text-slate-400 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A]"
+                  placeholder="0"
+                  value={formData.min_order_value}
+                  onChangeDigits={(digits) => setFormData({ ...formData, min_order_value: digits })}
+                />
+                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 [html.light_&]:text-slate-600">
+                  VND
+                </span>
+              </div>
             </label>
 
             <label className="block min-w-0">
-              <span className={`text-sm font-bold uppercase font-display tracking-tight transition-colors ${errors.start_time ? 'text-error' : 'text-white [html.light_&]:text-[#0D1B2A]'}`}>Thời gian bắt đầu</span>
+              <span className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Thời gian bắt đầu</span>
               <input
                 type="datetime-local"
                 className={`${fieldClass} ${errors.start_time ? errorFieldClass : ''}`}
@@ -735,11 +1017,11 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
                 onChange={(e) => setFormData({ ...formData, start_time: e.target.value })}
                 required
               />
-              {errors.start_time && <p className="mt-1 flex items-center gap-1 text-[11px] font-bold text-error uppercase animate-in fade-in slide-in-from-top-1"><AlertCircle className="size-3" /> {errors.start_time}</p>}
+              {errors.start_time && <p className="mt-1 text-xs font-medium text-error animate-in fade-in slide-in-from-top-1">{errors.start_time}</p>}
             </label>
 
             <label className="block min-w-0">
-              <span className={`text-sm font-bold uppercase font-display tracking-tight transition-colors ${errors.end_time ? 'text-error' : 'text-white [html.light_&]:text-[#0D1B2A]'}`}>Thời gian kết thúc</span>
+              <span className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Thời gian kết thúc</span>
               <input
                 type="datetime-local"
                 className={`${fieldClass} ${errors.end_time ? errorFieldClass : ''}`}
@@ -747,26 +1029,22 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
                 onChange={(e) => setFormData({ ...formData, end_time: e.target.value })}
                 required
               />
-              {errors.end_time && <p className="mt-1 flex items-center gap-1 text-[11px] font-bold text-error uppercase animate-in fade-in slide-in-from-top-1"><AlertCircle className="size-3" /> {errors.end_time}</p>}
+              {errors.end_time && <p className="mt-1 text-xs font-medium text-error animate-in fade-in slide-in-from-top-1">{errors.end_time}</p>}
             </label>
           </div>
         </div>
 
         <div className="border-t border-white/10 [html.light_&]:border-slate-200" />
 
-        {/* Phần 4: Hiển thị trong danh sách mã giảm giá của khách hàng */}
+        {/* Phần 4: Hiển thị trong danh sách voucher của khách hàng */}
         <div>
-          <label className={`flex items-start justify-between gap-4 rounded-xl border p-4 transition cursor-pointer ${formData.is_hidden
-            ? 'border-[#C99A47]/40 bg-[#C99A47]/10 text-white [html.light_&]:border-amber-400/60 [html.light_&]:bg-amber-50 [html.light_&]:text-[#0D1B2A]'
-            : 'border-white/15 bg-[#0d172e] text-white [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A]'
-            }`}>
+          <label className="flex items-start justify-between gap-4 cursor-pointer text-white [html.light_&]:text-[#0D1B2A]">
             <div className="space-y-1">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <EyeOff className="size-4 text-[#E6C17A]" />
-                <span>Ẩn khỏi danh sách mã có sẵn của khách hàng</span>
+              <div className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">
+                ẨN KHỎI DANH SÁCH VOUCHER
               </div>
-              <p className="text-xs font-normal text-slate-300 [html.light_&]:text-slate-600">
-                Khi tick chọn, mã sẽ không hiển thị trong danh sách mã khả dụng khi khách hàng đặt vé, nhưng vẫn áp dụng được nếu khách hàng nhập đúng mã (và đã đến giờ bắt đầu hiệu lực).
+              <p className="text-sm font-normal text-slate-300 [html.light_&]:text-slate-600">
+                Khi bật, mã khuyến mãi sẽ không hiển thị trong danh sách voucher có sẵn khi khách hàng đặt vé. Khách hàng cần nhập mã thủ công để sử dụng.
               </p>
             </div>
             <input
@@ -782,166 +1060,156 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
   )
 }
 
-function PromoDetailModal({ open, onClose, promo }) {
+function PromoDetailModal({ open, onClose, promo, events = [] }) {
   if (!promo) return null
 
   const discountValue = parseFloat(promo.discount_value).toLocaleString('vi-VN')
-  const discountIcon = promo.discount_type === 'PERCENTAGE' ? Percent : Ticket
-  const discountTypeLabel = promo.discount_type === 'PERCENTAGE' ? 'Giảm theo phần trăm' : 'Giảm số tiền cố định'
+  const discountTypeLabel = promo.discount_type === 'PERCENTAGE' ? 'Giảm theo phần trăm (%)' : 'Giảm số tiền cố định (VND)'
   const discountDisplay = promo.discount_type === 'PERCENTAGE' ? `Giảm ${discountValue}%` : `Giảm ${formatVnd(promo.discount_value)}`
   const maxDiscountDisplay = promo.discount_type === 'PERCENTAGE' && promo.max_discount ? formatVnd(promo.max_discount) : 'Không giới hạn'
-  const usageLimit = promo.usage_limit || 'Không giới hạn'
-  const remainingUsage = promo.usage_limit ? promo.remaining_usage : 'Không giới hạn'
-  const usagePercentage = Number(promo.usage_percentage || 0)
+  const offerSummary = promo.discount_type === 'PERCENTAGE' ? `${discountDisplay} (tối đa ${maxDiscountDisplay})` : discountDisplay
+  const minOrderDisplay = Number(promo.min_order_value) > 0 ? formatVnd(promo.min_order_value) : 'Không yêu cầu'
+  const hasLimit = Boolean(promo.usage_limit && Number(promo.usage_limit) > 0)
+  const usedCount = Number(promo.used_count || promo.usage_count || 0)
+  const usageLimit = hasLimit ? Number(promo.usage_limit).toLocaleString('vi-VN') : 'Không giới hạn'
+  const remainingUsage = hasLimit ? Number(promo.remaining_usage ?? Math.max(0, Number(promo.usage_limit) - usedCount)).toLocaleString('vi-VN') : 'Không giới hạn'
+  const usagePercentage = Math.min(100, Math.max(0, Number(promo.usage_percentage || 0)))
+
+  const eventTitleMap = new Map(
+    (events || []).map((ev) => [String(ev.id || ev._id || ''), ev.title || ev.name || ev.eventName]),
+  )
+  const promoEventIds = (
+    Array.isArray(promo.eventIds)
+      ? promo.eventIds
+      : Array.isArray(promo.event_ids)
+        ? promo.event_ids
+        : promo.event_id
+          ? [promo.event_id]
+          : []
+  ).filter(Boolean).map(String)
+  const resolvedEventNames = promoEventIds
+    .map((id) => eventTitleMap.get(id))
+    .filter(Boolean)
 
   return (
-    <Modal open={open} title={`Chi tiết mã khuyến mãi: ${promo.code}`} onClose={onClose} maxWidth="max-w-5xl">
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.05fr_0.95fr]">
-        <div className="space-y-5">
-          <DetailCard className="bg-tertiary/10 border-tertiary/30">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-muted">Mã khuyến mãi</p>
-                <p className="mt-1 font-display text-3xl font-extrabold text-primary">{promo.code}</p>
-              </div>
-              <StatusDetailRow status={promo.status} />
-            </div>
-          </DetailCard>
-
-          <DetailCard>
-            <DetailItem label="Sự kiện áp dụng" value={promo.applyToAllEvents ? 'Tất cả sự kiện' : 'Sự kiện cụ thể'} />
-            <div className="mt-3 space-y-1.5 text-sm text-content">
-              <p>
-                <span className="text-base font-bold text-white">Tên sự kiện: </span>
-                <span className="text-base font-bold text-white">{promo.applyToAllEvents ? 'Tất cả sự kiện của organizer' : (promo.event_name || 'Không có')}</span>
-              </p>
-              {!promo.applyToAllEvents && (promo.eventIds?.length || promo.event_id) && (
-                <p className="text-xs">
-                  <span className="font-bold text-slate-300">Mã sự kiện: </span>
-                  <span className="font-mono text-slate-400">{(promo.eventIds || [promo.event_id]).join(', ')}</span>
-                </p>
-              )}
-            </div>
-          </DetailCard>
-
-          <OfferCard
-            icon={discountIcon}
-            typeLabel={discountTypeLabel}
-            value={promo.discount_type === 'PERCENTAGE' ? `${discountDisplay}, tối đa ${maxDiscountDisplay}` : discountDisplay}
-          />
+    <Modal
+      open={open}
+      title={`Chi tiết mã khuyến mãi: ${promo.code}`}
+      onClose={onClose}
+      maxWidth="max-w-2xl"
+      bodyClassName="gold-scrollbar"
+    >
+      <div className="space-y-6">
+        {/* 1. Mã khuyến mãi & Trạng thái */}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-white [html.light_&]:text-[#0D1B2A]">
+              Mã khuyến mãi
+            </p>
+            <p className="mt-1 font-mono text-3xl font-extrabold tracking-widest text-[#E6C17A] [html.light_&]:text-[#C99A47]">
+              {promo.code}
+            </p>
+          </div>
+          <StatusBadge status={promo.status} />
         </div>
 
-        <div className="rounded-xl border border-border-soft/30 bg-panel-soft p-5 text-content">
-          <div className="mb-5 flex items-center justify-between gap-4">
-            <p className="text-xs font-extrabold uppercase text-muted">Hiệu quả sử dụng</p>
-            <span className="whitespace-nowrap rounded bg-surface/50 border border-border-soft/20 px-2 py-1 text-xs font-bold text-primary">
-              {usagePercentage}% đã dùng
+        <div className="border-t border-white/10 [html.light_&]:border-slate-200" />
+
+        {/* 2. Thông tin ưu đãi & Phạm vi áp dụng (từ trên xuống) */}
+        <dl className="divide-y divide-white/10 text-sm [html.light_&]:divide-slate-200">
+          <PromoDetailRow label="Loại giảm giá" value={discountTypeLabel} />
+          <PromoDetailRow
+            label="Giá trị ưu đãi"
+            value={<span className="font-bold text-[#E6C17A] [html.light_&]:text-[#B4822B]">{offerSummary}</span>}
+          />
+          <PromoDetailRow label="Đơn hàng tối thiểu" value={minOrderDisplay} />
+          <PromoDetailRow
+            label="Sự kiện áp dụng"
+            value={
+              promo.applyToAllEvents ? (
+                'Tất cả sự kiện của nhà tổ chức'
+              ) : resolvedEventNames.length > 0 ? (
+                <ul className="space-y-1 sm:text-right">
+                  {resolvedEventNames.map((name, idx) => (
+                    <li key={`${name}-${idx}`} className="font-semibold">
+                      {name}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                promo.event_name || 'Sự kiện đã chọn'
+              )
+            }
+          />
+          <PromoDetailRow
+            label="Hiển thị với khách hàng"
+            value={promo.is_hidden ? 'Ẩn khỏi danh sách voucher (chỉ nhập mã thủ công)' : 'Hiển thị trong danh sách voucher'}
+          />
+        </dl>
+
+        <div className="border-t border-white/10 [html.light_&]:border-slate-200" />
+
+        {/* 3. Hiệu quả sử dụng */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-4">
+            <p className="text-xs font-bold uppercase tracking-wider text-white [html.light_&]:text-[#0D1B2A]">
+              Hiệu quả sử dụng
+            </p>
+            <span className="text-sm font-bold text-[#E6C17A] [html.light_&]:text-[#B4822B]">
+              {hasLimit ? `${usedCount.toLocaleString('vi-VN')} / ${usageLimit} (${usagePercentage}%)` : `${usedCount.toLocaleString('vi-VN')} lượt (Không giới hạn)`}
             </span>
           </div>
 
-          <div className="mb-5 flex items-end justify-between gap-4">
-            <div>
-              <p className="text-[10px] font-bold uppercase text-muted">Số đã dùng</p>
-              <p className="text-4xl font-extrabold text-primary">{promo.used_count}</p>
-            </div>
-            <div className="text-right">
-              <p className="text-[10px] font-bold uppercase text-muted">Tổng giới hạn</p>
-              <p className="whitespace-nowrap text-xl font-extrabold text-content">{usageLimit}</p>
-            </div>
+          <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/10 [html.light_&]:bg-slate-200">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] transition-all duration-500"
+              style={{ width: `${hasLimit ? usagePercentage : 0}%` }}
+            />
           </div>
 
-          <div className="mb-5">
-            <div className="relative h-5 overflow-hidden rounded-full bg-surface border border-border-soft/20">
-              <div className="h-full bg-tertiary transition-all duration-500" style={{ width: `${usagePercentage}%` }} />
-              <span className="absolute inset-0 flex items-center justify-center whitespace-nowrap text-[10px] font-extrabold text-content">
-                {usagePercentage}% đã dùng
-              </span>
-            </div>
-          </div>
-
-          {!promo.usage_limit && (
-            <div className="mb-5 rounded-xl border border-primary/20 bg-surface/50 p-3 text-sm font-bold text-primary">
-              Mã khuyến mãi này không giới hạn lượt sử dụng.
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <UsageStat label="Số còn lại" value={remainingUsage} />
-            <UsageStat label="Giới hạn" value={usageLimit} />
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-white [html.light_&]:text-[#0D1B2A]">
+            <span>
+              Đã dùng: <strong>{usedCount.toLocaleString('vi-VN')}</strong>
+            </span>
+            <span>
+              Còn lại: <strong>{remainingUsage}</strong>
+            </span>
+            <span>
+              Giới hạn: <strong>{usageLimit}</strong>
+            </span>
           </div>
         </div>
-      </div>
 
-      <div className="mt-5 grid grid-cols-1 gap-4 border-t border-border-soft/30 pt-5 md:grid-cols-4">
-        <DetailCard>
-          <DetailItem label="Hiển thị với khách hàng" value={promo.is_hidden ? 'Ẩn (chỉ nhập mã để áp dụng)' : 'Hiển thị trong danh sách'} />
-        </DetailCard>
-        <DetailCard>
-          <DetailItem label="Thời gian áp dụng" value={`${formatPromoDateTime(promo.start_time)} → ${formatPromoDateTime(promo.end_time)}`} />
-        </DetailCard>
-        <DetailCard>
-          <DetailItem label="Ngày tạo" value={formatPromoDateTime(promo.created_at || new Date())} />
-        </DetailCard>
-        <DetailCard>
-          <DetailItem label="Cập nhật" value={formatPromoDateTime(promo.updated_at || new Date())} />
-        </DetailCard>
+        <div className="border-t border-white/10 [html.light_&]:border-slate-200" />
+
+        {/* 4. Thời gian áp dụng & Lịch sử */}
+        <dl className="divide-y divide-white/10 text-sm [html.light_&]:divide-slate-200">
+          <PromoDetailRow
+            label="Thời gian áp dụng"
+            value={
+              <div className="space-y-0.5">
+                <div>Từ {formatPromoDateTime(promo.start_time)}</div>
+                <div>Đến {formatPromoDateTime(promo.end_time)}</div>
+              </div>
+            }
+          />
+          <PromoDetailRow label="Ngày tạo" value={formatPromoDateTime(promo.created_at || new Date())} />
+          <PromoDetailRow label="Cập nhật lần cuối" value={formatPromoDateTime(promo.updated_at || new Date())} />
+        </dl>
       </div>
     </Modal>
   )
 }
 
-function DetailCard({ children, className = '' }) {
+function PromoDetailRow({ label, value }) {
   return (
-    <div className={`rounded-xl border border-white/10 bg-[#0e172e] p-4 text-white ${className}`}>
-      {children}
-    </div>
-  )
-}
-
-function StatusDetailRow({ status }) {
-  return (
-    <div className="flex shrink-0 items-center gap-3 whitespace-nowrap rounded-xl border border-white/10 bg-[#121c38] px-3 py-2">
-      <p className="text-xs font-bold uppercase tracking-wider text-white">Trạng thái</p>
-      <StatusBadge status={status} />
-    </div>
-  )
-}
-
-function OfferCard({ icon: Icon, typeLabel, value }) {
-  return (
-    <div className="rounded-xl border border-tertiary/40 bg-tertiary/15 p-5">
-      <div className="flex items-start gap-3">
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-tertiary text-white">
-          <Icon className="size-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="text-base font-extrabold uppercase tracking-wider text-white">Ưu đãi</p>
-          <p className="mt-1 text-sm font-semibold text-slate-300">{typeLabel}</p>
-          <div className="mt-3 inline-flex max-w-full items-center gap-2 whitespace-nowrap rounded-xl bg-[#0b1329] border border-white/15 px-3 py-2 text-lg font-extrabold text-primary shadow-sm">
-            {value}
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function UsageStat({ label, value }) {
-  return (
-    <div className="rounded-xl border border-white/10 bg-[#121c38] p-3">
-      <p className="text-xs font-bold uppercase text-white">{label}</p>
-      <p className="mt-1 break-words text-lg font-extrabold text-white">{value}</p>
-    </div>
-  )
-}
-
-function DetailItem({ label, value, highlight }) {
-  return (
-    <div>
-      <p className="text-xs font-bold text-white uppercase tracking-wider">{label}</p>
-      <div className={`mt-1 font-bold ${highlight ? 'text-2xl text-primary' : 'text-slate-200'}`}>
+    <div className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
+      <dt className="shrink-0 text-xs font-bold uppercase tracking-wider text-white sm:w-48 sm:pt-0.5 [html.light_&]:text-[#0D1B2A]">
+        {label}
+      </dt>
+      <dd className="min-w-0 flex-1 font-medium text-white sm:text-right [html.light_&]:text-[#0D1B2A]">
         {value}
-      </div>
+      </dd>
     </div>
   )
 }

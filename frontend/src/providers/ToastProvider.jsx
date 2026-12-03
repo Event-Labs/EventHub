@@ -21,7 +21,8 @@ const TOAST_STYLES = {
   },
   info: {
     icon: Info,
-    className: 'border-primary/30 bg-primary/15 text-primary',
+    className: 'border-[#E6C17A]/50 bg-neutral-900/95 text-white [html.light_&]:border-slate-300 [html.light_&]:bg-white [html.light_&]:text-slate-900',
+    iconClassName: 'text-[#E6C17A] [html.light_&]:text-[#8A6118]',
   },
 }
 
@@ -238,7 +239,7 @@ function ToastItem({ toast, onDismiss }) {
       role="status"
       className={`eventhub-toast ${toast.leaving ? 'eventhub-toast-leave' : 'eventhub-toast-enter'} flex items-start gap-3 rounded-lg border px-4 py-3 shadow-lg backdrop-blur-md ${config.className}`}
     >
-      <Icon className="mt-0.5 size-5 shrink-0" />
+      <Icon className={`mt-0.5 size-5 shrink-0 ${config.iconClassName || ''}`} />
       <p className="min-w-0 flex-1 text-sm font-semibold leading-5">{displayMessage}</p>
       <button
         type="button"

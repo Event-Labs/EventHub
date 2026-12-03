@@ -3,8 +3,6 @@ import {
   RotateCcw,
   Search,
   Eye,
-  AlertCircle,
-  Zap,
   CheckCircle,
   Loader2,
   Filter,
@@ -238,11 +236,7 @@ export function OrganizerRefundsPage() {
 
   const getStatusBadge = (status, disputed) => {
     if (disputed) {
-      return (
-        <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-xs font-bold text-rose-300 shadow-[0_0_8px_rgba(244,63,94,0.2)]">
-          <AlertCircle className="size-3" /> {isEnglish ? 'Disputed' : 'Khiếu nại'}
-        </span>
-      )
+      return <StatusBadge status="DISPUTED" label={isEnglish ? 'Disputed' : 'Khiếu nại'} tone="red" />
     }
     if (status === 'PENDING') {
       return <StatusBadge status={status} label={isEnglish ? 'Pending' : 'Chờ duyệt'} tone="amber" />
@@ -380,7 +374,6 @@ export function OrganizerRefundsPage() {
           <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
             {statusFilters.map((f) => {
               const isActive = selectedStatus === f.value
-              const isDisputedPill = f.value === 'DISPUTED'
               return (
                 <button
                   key={f.value}
@@ -392,17 +385,6 @@ export function OrganizerRefundsPage() {
                   }`}
                 >
                   <span>{f.label}</span>
-                  {isDisputedPill && counts.disputed > 0 && (
-                    <span
-                      className={`flex size-4 items-center justify-center rounded-full text-[10px] font-bold ${
-                        isActive
-                          ? 'bg-[#0D1B2A] text-[#C99A47]'
-                          : 'bg-rose-500 text-white [html.light_&]:bg-rose-600'
-                      }`}
-                    >
-                      {counts.disputed}
-                    </span>
-                  )}
                 </button>
               )
             })}
@@ -590,8 +572,7 @@ export function OrganizerRefundsPage() {
         {batchModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-in fade-in duration-150">
             <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#0f172a] p-6 shadow-2xl text-white [html.light_&]:border-slate-200 [html.light_&]:bg-white [html.light_&]:text-[#0D1B2A]">
-              <h3 className="text-lg font-bold flex items-center gap-2">
-                <Zap className="size-5 text-amber-400 fill-amber-400" />
+              <h3 className="text-lg font-bold">
                 {isEnglish ? 'Automatic Refund via PayOS' : 'Xử lý hoàn tiền tự động qua PayOS'}
               </h3>
 
@@ -608,13 +589,13 @@ export function OrganizerRefundsPage() {
                   <span className="text-slate-400 [html.light_&]:text-slate-600">
                     {isEnglish ? 'Total refund amount:' : 'Tổng tiền hoàn trả:'}
                   </span>
-                  <span className="font-mono font-bold text-amber-400 text-sm [html.light_&]:text-amber-700">{formatCurrency(selectedTotalAmount)}</span>
+                  <span className="font-mono font-bold text-white text-sm [html.light_&]:text-[#0D1B2A]">{formatCurrency(selectedTotalAmount)}</span>
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-slate-400 [html.light_&]:text-slate-600">
                     {isEnglish ? 'Method:' : 'Phương thức:'}
                   </span>
-                  <span className="font-semibold text-amber-300 [html.light_&]:text-amber-800">
+                  <span className="font-semibold text-white [html.light_&]:text-[#0D1B2A]">
                     {isEnglish ? 'PayOS Gateway (Automatic Payout)' : 'Cổng thanh toán PayOS (Tự động chi tiền)'}
                   </span>
                 </div>

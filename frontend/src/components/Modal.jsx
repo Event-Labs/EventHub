@@ -1,6 +1,6 @@
 import { CheckCircle2, ClipboardCheck, X } from 'lucide-react'
 
-export function Modal({ open, title, children, footer, onClose, maxWidth = 'max-w-lg', footerClassName = '' }) {
+export function Modal({ open, title, children, footer, onClose, maxWidth = 'max-w-lg', footerClassName = '', bodyClassName = '' }) {
   if (!open) return null
 
   return (
@@ -16,7 +16,7 @@ export function Modal({ open, title, children, footer, onClose, maxWidth = 'max-
             <X className="size-4" />
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 bg-[#0b1329] [html.light_&]:bg-white">{children}</div>
+        <div className={`min-h-0 flex-1 overflow-y-auto px-6 py-5 bg-[#0b1329] [html.light_&]:bg-white ${bodyClassName}`}>{children}</div>
         {footer && (
           <footer className={`shrink-0 flex flex-col-reverse gap-3 border-t border-white/10 bg-[#111c3a] px-6 py-4 sm:flex-row sm:items-center sm:justify-end [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50 ${footerClassName}`}>
             {footer}

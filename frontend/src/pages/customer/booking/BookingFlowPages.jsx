@@ -1709,6 +1709,8 @@ export function BookingReviewPage() {
       return response.data?.data || []
     },
     enabled: Boolean(cart?.eventId),
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
 
   const availablePromos = promosQuery.data || []
@@ -2753,6 +2755,10 @@ function OrderCard({
   const [resetOpen, setResetOpen] = useState(false)
 
   const selectedItems = (cart?.items || []).filter((item) => Number(item?.quantity || 0) > 0)
+  const hasSeatMap =
+    cart?.hasSeatMap !== undefined
+      ? Boolean(cart.hasSeatMap)
+      : Boolean((cart?.selectedSeatIds?.length > 0) || selectedItems.some((item) => item.seatLabels?.length > 0))
   const visibleTicketTypes = (cart?.availableTicketTypes || []).filter((ticketType) => {
     if (!hideUnselectedTickets) return true
     const item = selectedItems.find((i) => String(i.ticketType?.id) === String(ticketType.id))
@@ -2823,10 +2829,12 @@ function OrderCard({
             <div key={ticket.id} className="text-sm">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex min-w-0 items-start gap-2">
-                  <span
-                    className="mt-1 size-3 shrink-0 rounded-sm border border-white/20"
-                    style={{ backgroundColor: ticket.color }}
-                  />
+                  {hasSeatMap && (
+                    <span
+                      className="mt-1 size-3 shrink-0 rounded-sm border border-white/20"
+                      style={{ backgroundColor: ticket.color }}
+                    />
+                  )}
                   <div className="min-w-0">
                     <p className={qty > 0 ? 'font-semibold text-white' : 'font-semibold text-slate-400'}>{ticket.name}</p>
                     {qty > 0 ? (
@@ -2861,8 +2869,8 @@ function OrderCard({
         return (
         <div className="mt-4 space-y-2.5">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-sm sm:text-base font-bold text-white flex items-center gap-1.5">
-              <Tag className="size-4 text-primary" /> {isEnglish ? 'Promo Code' : 'Mã ưu đãi'}
+            <span className="text-sm sm:text-base font-bold text-white">
+              {isEnglish ? 'Promo Code' : 'Mã ưu đãi'}
             </span>
             {promoProps.onOpenVoucher && (
               <button
@@ -2876,16 +2884,17 @@ function OrderCard({
             )}
           </div>
           {promoProps.promoCode && !isPromoDisabled ? (
-            <div className="flex items-center justify-between rounded-lg border border-primary/40 bg-primary/10 p-2.5 text-xs">
+            <div className="flex items-center justify-between rounded-lg border border-[#E6C17A]/70 bg-[#C99A47]/15 p-2.5 text-xs backdrop-blur-sm">
               <div className="min-w-0">
-                <span className="font-mono font-bold text-primary">{promoProps.promoCode}</span>
+                <span className="font-mono font-bold text-[#E6C17A]">{promoProps.promoCode}</span>
               </div>
               <button
                 type="button"
                 onClick={promoProps.onRemove}
-                className="text-xs font-semibold text-rose-400 hover:text-rose-300 ml-2 shrink-0 cursor-pointer"
+                aria-label={isEnglish ? 'Remove promo code' : 'Bỏ mã khuyến mãi'}
+                className="ml-2 shrink-0 rounded-full p-0.5 text-slate-300 transition hover:bg-white/10 hover:text-white cursor-pointer"
               >
-                {isEnglish ? 'Remove' : 'Hủy'}
+                <X className="size-3.5" />
               </button>
             </div>
           ) : (
@@ -2912,7 +2921,7 @@ function OrderCard({
                 type="button"
                 onClick={() => promoProps.onApply(promoProps.promoInput)}
                 disabled={isPromoDisabled || !promoProps.promoInput?.trim()}
-                className="rounded-lg bg-primary/20 px-3 text-xs font-bold text-primary hover:bg-primary/30 border border-primary/40 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                className="rounded-lg border border-[#E6C17A]/70 bg-[#C99A47]/15 px-3.5 text-xs font-bold text-[#E6C17A] backdrop-blur-sm transition hover:bg-[#C99A47]/25 disabled:opacity-40 disabled:cursor-not-allowed shrink-0 cursor-pointer"
               >
                 {isEnglish ? 'Apply' : 'Áp dụng'}
               </button>
@@ -2921,7 +2930,7 @@ function OrderCard({
         </div>
         )
       })() : cart?.promoCode ? (
-        <div className="mt-4 rounded-md border border-primary/30 bg-primary/10 p-3 text-sm text-primary">
+        <div className="mt-4 rounded-md border border-[#E6C17A]/70 bg-[#C99A47]/15 p-3 text-sm font-semibold text-[#E6C17A] backdrop-blur-sm">
           {isEnglish ? 'Promo Code' : 'Mã khuyến mãi'}: {cart.promoCode}
         </div>
       ) : null}
@@ -3127,6 +3136,24 @@ function formatPromoTitle(promo, isEnglish = (typeof document !== 'undefined' &&
   return isEnglish ? `${formatPrice(promo.discount_value || 0, isEnglish)} off` : `Giảm ${formatPrice(promo.discount_value || 0, isEnglish)}`
 }
 
+function isPromoCurrentlyValid(promo) {
+  if (!promo || promo.is_active === false) return false
+  if (promo.status && promo.status !== 'Active') return false
+  if (!promo.end_time) return false
+
+  const now = Date.now()
+  const startMs = promo.start_time ? new Date(promo.start_time).getTime() : null
+  const endMs = new Date(promo.end_time).getTime()
+  if (Number.isNaN(endMs) || now > endMs) return false
+  if (startMs !== null && !Number.isNaN(startMs) && now < startMs) return false
+
+  const limit = promo.usage_limit !== null && promo.usage_limit !== undefined ? Number(promo.usage_limit) : null
+  const used = Math.max(Number(promo.used_count || 0), Number(promo.usage_count || 0))
+  if (limit !== null && used >= limit) return false
+
+  return true
+}
+
 function isPromoUsable(promo, subtotal) {
   return subtotal > 0 && subtotal >= Number(promo.min_order_value || 0)
 }
@@ -3142,8 +3169,10 @@ function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSele
       return response.data?.data || []
     },
     enabled: Boolean(cart?.eventId),
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
-  const organizerPromos = promosQuery.data || []
+  const organizerPromos = (promosQuery.data || []).filter(isPromoCurrentlyValid)
 
   const [tempSelected, setTempSelected] = useState(() => selectedPromo || null)
 
@@ -3188,7 +3217,6 @@ function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSele
       <div className="flex items-center justify-between border-b border-white/10 pb-4">
         <div>
           <h2 className="font-display text-xl font-extrabold text-white">Chọn voucher sự kiện</h2>
-          <p className="mt-0.5 text-xs text-slate-400">Chọn mã ưu đãi từ Ban tổ chức</p>
         </div>
         <button type="button" onClick={onClose} className="grid size-9 place-items-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white cursor-pointer" aria-label="Close">
           <X className="size-5" />
@@ -3776,7 +3804,7 @@ function Line({ label, value, large, tone }) {
   const isDiscount = tone === 'discount'
   return (
     <div className={`mt-4 flex justify-between gap-4 ${large ? 'font-display text-xl font-bold' : isDiscount ? 'text-base font-medium' : 'text-sm'}`}>
-      <span className={large || isDiscount ? 'text-white' : 'text-muted'}>{label}</span>
+      <span className="text-white">{label}</span>
       <span className={isDiscount ? 'font-semibold text-white' : large ? 'text-primary' : 'font-semibold text-white'}>{value}</span>
     </div>
   )

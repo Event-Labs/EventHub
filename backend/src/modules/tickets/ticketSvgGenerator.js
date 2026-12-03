@@ -201,7 +201,6 @@ function buildUniversalTicketSvg(ticket, qrDataUrl = '', logoDataUrl = '', optio
   const resolvedLogoUrl = logoDataUrl || getBackendLogoDataUrl();
   const category = formatCategory(event.category?.name || event.category || event.category_name || event.event_type || 'EVENT', isEn);
   const title = event.title || labels.defaultTitle;
-  const tagline = event.tagline || event.short_description || event.summary || '';
   const dateTimeStr = formatTicketDateTime(session.start_time, session.end_time);
   const ticketTypeName = (ticketType.name || 'STANDARD').toUpperCase();
   const attendeeName = (event.require_attendee_info ? ticket.attendee_name : null) || ticket.attendee_name || order.buyer_name || labels.defaultAttendee;
@@ -260,8 +259,7 @@ function buildUniversalTicketSvg(ticket, qrDataUrl = '', logoDataUrl = '', optio
   const innerPath = 'M 40 18 H 1186 A 14 14 0 0 0 1214 18 H 1560 A 18 18 0 0 0 1582 40 V 660 A 18 18 0 0 0 1560 682 H 1214 A 14 14 0 0 0 1186 682 H 40 A 18 18 0 0 0 18 660 V 40 A 18 18 0 0 0 40 18 Z';
 
   const titleStartY = hasTwoTitleLines ? 158 : 176;
-  const taglineY = hasTwoTitleLines ? 240 : 218;
-  const sepY = tagline ? (hasTwoTitleLines ? 258 : 246) : (hasTwoTitleLines ? 250 : 228);
+  const sepY = hasTwoTitleLines ? 250 : 228;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="700" viewBox="0 0 1600 700" preserveAspectRatio="xMidYMid meet">
@@ -401,9 +399,6 @@ function buildUniversalTicketSvg(ticket, qrDataUrl = '', logoDataUrl = '', optio
     <text x="55" y="${titleStartY}" fill="url(#goldGradient)" class="font-display" font-size="${titleSize}" font-weight="800" letter-spacing="0.6">
       ${titleLines.map((line, i) => `<tspan x="55" dy="${i === 0 ? 0 : titleLineHeight}">${escapeXml(line)}</tspan>`).join('')}
     </text>
-
-    <!-- Event Tagline -->
-    ${tagline ? `<text x="55" y="${taglineY}" fill="#F5EBDD" class="font-tagline" font-size="17" font-weight="500" fill-opacity="0.95">${escapeXml(tagline)}</text>` : ''}
 
     <!-- Subtle Divider Line with Diamond -->
     <line x1="55" y1="${sepY}" x2="1145" y2="${sepY}" stroke="#C99A47" stroke-width="1.2" stroke-opacity="0.25"/>
