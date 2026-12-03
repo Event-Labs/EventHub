@@ -237,6 +237,36 @@ function formatNodeError(err) {
     return err.message || 'Connection failed';
 }
 
+function extractGpuPayload(rawGpu) {
+    if (!rawGpu || typeof rawGpu !== 'object') return null;
+    const util = rawGpu.utilizationPercent !== undefined && rawGpu.utilizationPercent !== null
+        ? Number(rawGpu.utilizationPercent)
+        : null;
+    const memUsed = rawGpu.memoryUsedMb !== undefined && rawGpu.memoryUsedMb !== null
+        ? Number(rawGpu.memoryUsedMb)
+        : null;
+    const memTotal = rawGpu.memoryTotalMb !== undefined && rawGpu.memoryTotalMb !== null
+        ? Number(rawGpu.memoryTotalMb)
+        : null;
+    const memPct = rawGpu.memoryUsagePercent !== undefined && rawGpu.memoryUsagePercent !== null
+        ? Number(rawGpu.memoryUsagePercent)
+        : (Number.isFinite(memUsed) && Number.isFinite(memTotal) && memTotal > 0
+            ? Number(((memUsed / memTotal) * 100).toFixed(1))
+            : null);
+    const temp = rawGpu.temperatureC !== undefined && rawGpu.temperatureC !== null
+        ? Number(rawGpu.temperatureC)
+        : null;
+
+    return {
+        name: typeof rawGpu.name === 'string' && rawGpu.name.trim() ? rawGpu.name.trim() : 'GPU',
+        utilizationPercent: Number.isFinite(util) ? util : null,
+        memoryUsedMb: Number.isFinite(memUsed) ? memUsed : null,
+        memoryTotalMb: Number.isFinite(memTotal) ? memTotal : null,
+        memoryUsagePercent: Number.isFinite(memPct) ? memPct : null,
+        temperatureC: Number.isFinite(temp) ? temp : null,
+    };
+}
+
 function extractMetricsPayload(body) {
     if (!body || typeof body !== 'object') return null;
     const candidate = body.data && typeof body.data === 'object' ? body.data : body;
@@ -252,6 +282,11 @@ function extractMetricsPayload(body) {
         : null;
     const platform = typeof candidate.platform === 'string' ? candidate.platform : null;
     const hostname = typeof candidate.hostname === 'string' ? candidate.hostname : null;
+    const gpu = extractGpuPayload(candidate.gpu);
+    const modelsCount = candidate.modelsCount !== undefined && candidate.modelsCount !== null
+        ? Number(candidate.modelsCount)
+        : null;
+    const loadedModels = Array.isArray(candidate.loadedModels) ? candidate.loadedModels : null;
 
     if (
         !Number.isFinite(uptimeSec) ||
@@ -271,17 +306,111 @@ function extractMetricsPayload(body) {
         platform,
         hostname,
         avgAppLatencyMs,
+        ...(gpu ? { gpu } : {}),
+        ...(Number.isFinite(modelsCount) ? { modelsCount } : {}),
+        ...(loadedModels ? { loadedModels } : {}),
     };
 }
 
+async function probeOllamaFallback(node) {
+    const startNs = process.hrtime.bigint();
+    try {
+        const [tagsRes, psRes] = await Promise.all([
+            fetch(`${node.url}/api/tags`, {
+                method: 'GET',
+                headers: { Accept: 'application/json' },
+                signal: AbortSignal.timeout(INTERNAL_REQUEST_TIMEOUT_MS),
+            }),
+            fetch(`${node.url}/api/ps`, {
+                method: 'GET',
+                headers: { Accept: 'application/json' },
+                signal: AbortSignal.timeout(INTERNAL_REQUEST_TIMEOUT_MS),
+            }).catch(() => null),
+        ]);
+
+        const pingMs = Number((Number(process.hrtime.bigint() - startNs) / 1e6).toFixed(1));
+        if (!tagsRes.ok) {
+            return {
+                id: node.id,
+                url: node.url,
+                type: 'ai',
+                status: 'DOWN',
+                pingMs: null,
+                error: `HTTP ${tagsRes.status}${tagsRes.statusText ? ` ${tagsRes.statusText}` : ''}`,
+            };
+        }
+
+        const tagsJson = await tagsRes.json();
+        if (!Array.isArray(tagsJson?.models)) {
+            return {
+                id: node.id,
+                url: node.url,
+                type: 'ai',
+                status: 'DOWN',
+                pingMs: null,
+                error: 'Invalid AI health payload',
+            };
+        }
+
+        let loadedModels = [];
+        if (psRes && psRes.ok) {
+            try {
+                const psJson = await psRes.json();
+                if (Array.isArray(psJson?.models)) {
+                    loadedModels = psJson.models
+                        .filter((m) => m?.name)
+                        .map((m) => ({
+                            name: m.name,
+                            sizeVramMb: Math.round((Number(m.size_vram) || 0) / (1024 * 1024)),
+                        }));
+                }
+            } catch {
+                // Ignore /api/ps parse error
+            }
+        }
+
+        const totalVramMb = loadedModels.reduce((acc, m) => acc + (m.sizeVramMb || 0), 0);
+
+        return {
+            id: node.id,
+            url: node.url,
+            type: 'ai',
+            status: 'UP',
+            metricsSource: 'ollama',
+            pingMs,
+            modelsCount: tagsJson.models.length,
+            loadedModels,
+            gpu: {
+                name: 'Ollama GPU',
+                utilizationPercent: null,
+                memoryUsedMb: totalVramMb,
+                memoryTotalMb: null,
+                memoryUsagePercent: null,
+                temperatureC: null,
+            },
+        };
+    } catch (err) {
+        return {
+            id: node.id,
+            url: node.url,
+            type: 'ai',
+            status: 'DOWN',
+            pingMs: null,
+            error: formatNodeError(err),
+        };
+    }
+}
+
 /**
- * Probes a single backend node's /internal/metrics endpoint with a 2000ms timeout.
+ * Probes a single node's /internal/metrics endpoint with a 2000ms timeout.
+ * For AI nodes, falls back to Ollama /api/tags & /api/ps if /internal/metrics is 404.
  */
-async function checkSingleServerNode(node, internalKey) {
+async function checkSingleServerNode(node, internalKey, { type = 'backend' } = {}) {
     if (node.configError) {
         return {
             id: node.id,
             url: node.url,
+            type,
             status: 'DOWN',
             pingMs: null,
             error: node.configError,
@@ -289,9 +418,13 @@ async function checkSingleServerNode(node, internalKey) {
     }
 
     if (!internalKey) {
+        if (type === 'ai') {
+            return probeOllamaFallback(node);
+        }
         return {
             id: node.id,
             url: node.url,
+            type,
             status: 'DOWN',
             pingMs: null,
             error: 'INTERNAL_METRICS_KEY is not configured',
@@ -314,9 +447,13 @@ async function checkSingleServerNode(node, internalKey) {
         const pingMs = Number((Number(process.hrtime.bigint() - startNs) / 1e6).toFixed(1));
 
         if (!response.ok) {
+            if (type === 'ai' && response.status === 404) {
+                return probeOllamaFallback(node);
+            }
             return {
                 id: node.id,
                 url: node.url,
+                type,
                 status: 'DOWN',
                 pingMs: null,
                 error: `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`,
@@ -329,6 +466,7 @@ async function checkSingleServerNode(node, internalKey) {
             return {
                 id: node.id,
                 url: node.url,
+                type,
                 status: 'DOWN',
                 pingMs: null,
                 error: 'Invalid metrics payload',
@@ -338,7 +476,9 @@ async function checkSingleServerNode(node, internalKey) {
         return {
             id: node.id,
             url: node.url,
+            type,
             status: 'UP',
+            metricsSource: 'internal',
             pingMs,
             ...metrics,
         };
@@ -346,6 +486,7 @@ async function checkSingleServerNode(node, internalKey) {
         return {
             id: node.id,
             url: node.url,
+            type,
             status: 'DOWN',
             pingMs: null,
             error: formatNodeError(err),
@@ -353,34 +494,60 @@ async function checkSingleServerNode(node, internalKey) {
     }
 }
 
-/**
- * On-demand fan-out across all configured SERVER_NODES in parallel.
- */
-async function getClusterServersHealth() {
-    const rawNodes = process.env.SERVER_NODES ?? env.SERVER_NODES ?? '';
-    const internalKey = (process.env.INTERNAL_METRICS_KEY ?? env.INTERNAL_METRICS_KEY ?? '').trim();
+function summarizeServers(list) {
+    const up = list.filter((server) => server.status === 'UP').length;
+    const total = list.length;
+    return {
+        total,
+        up,
+        down: total - up,
+    };
+}
 
-    const nodes = parseServerNodes(rawNodes);
-    const settled = await Promise.allSettled(
-        nodes.map((node) => checkSingleServerNode(node, internalKey))
-    );
-
-    const servers = settled.map((result, index) => {
+function mapSettledResults(settled, nodes, type) {
+    return settled.map((result, index) => {
         if (result.status === 'fulfilled') {
             return result.value;
         }
         const node = nodes[index];
         return {
-            id: node?.id || `node-${index + 1}`,
+            id: node?.id || `${type}-${index + 1}`,
             url: node?.url || null,
+            type,
             status: 'DOWN',
             pingMs: null,
             error: formatNodeError(result.reason),
         };
     });
+}
 
-    const up = servers.filter((server) => server.status === 'UP').length;
-    const total = servers.length;
+/**
+ * On-demand fan-out across all configured SERVER_NODES and AI_SERVER_NODES in parallel.
+ */
+async function getClusterServersHealth() {
+    const rawBackendNodes = process.env.SERVER_NODES ?? env.SERVER_NODES ?? '';
+    const rawAiNodes = process.env.AI_SERVER_NODES ?? env.AI_SERVER_NODES ?? '';
+    const internalKey = (process.env.INTERNAL_METRICS_KEY ?? env.INTERNAL_METRICS_KEY ?? '').trim();
+
+    const backendNodes = parseServerNodes(rawBackendNodes);
+    const aiNodes = parseServerNodes(rawAiNodes);
+
+    const [backendSettled, aiSettled] = await Promise.all([
+        Promise.allSettled(
+            backendNodes.map((node) => checkSingleServerNode(node, internalKey, { type: 'backend' }))
+        ),
+        Promise.allSettled(
+            aiNodes.map((node) => checkSingleServerNode(node, internalKey, { type: 'ai' }))
+        ),
+    ]);
+
+    const servers = mapSettledResults(backendSettled, backendNodes, 'backend');
+    const aiServers = mapSettledResults(aiSettled, aiNodes, 'ai');
+
+    const backendSummary = summarizeServers(servers);
+    const aiSummary = summarizeServers(aiServers);
+    const total = backendSummary.total + aiSummary.total;
+    const up = backendSummary.up + aiSummary.up;
 
     return {
         checkedAt: new Date().toISOString(),
@@ -389,7 +556,10 @@ async function getClusterServersHealth() {
             up,
             down: total - up,
         },
+        backendSummary,
+        aiSummary,
         servers,
+        aiServers,
     };
 }
 

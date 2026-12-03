@@ -44,12 +44,12 @@ jobs:
           --no-coverage --forceExit
 
   deploy:
-    name: Deploy Backend to Home Server
+    name: Deploy Backend to Home Servers
     needs: [ci-backend]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger deploy webhook (deploy.eventhub.id.vn)
+      - name: Trigger deploy webhooks
         env:
           DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
           DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
@@ -76,9 +76,37 @@ jobs:
 
           SIGNATURE=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hmac "$DEPLOY_WEBHOOK_SECRET" | sed 's/^.* //')
 
-          curl --fail-with-body -sS -X POST "$DEPLOY_WEBHOOK_URL" \
-            -H "Content-Type: application/json" \
-            -H "X-GitHub-Event: push" \
-            -H "X-Hub-Signature-256: sha256=$SIGNATURE" \
-            --data-raw "$PAYLOAD"
+          TOTAL=0
+          FAILED=0
+
+          while IFS= read -r RAW_URL; do
+            URL=$(printf '%s' "$RAW_URL" | xargs)
+            [ -z "$URL" ] && continue
+
+            TOTAL=$((TOTAL + 1))
+            echo "Triggering deploy webhook ($TOTAL): $URL"
+
+            if curl --fail-with-body -sS -X POST "$URL" \
+              -H "Content-Type: application/json" \
+              -H "X-GitHub-Event: push" \
+              -H "X-Hub-Signature-256: sha256=$SIGNATURE" \
+              --data-raw "$PAYLOAD"; then
+              echo ""
+              echo "SUCCESS: $URL"
+            else
+              echo ""
+              echo "FAILED: $URL"
+              FAILED=$((FAILED + 1))
+            fi
+          done < <(printf '%s\n' "$DEPLOY_WEBHOOK_URL" | tr ',' '\n')
+
+          if [ "$TOTAL" -eq 0 ]; then
+            echo "No valid URLs found in DEPLOY_WEBHOOK_URL."
+            exit 1
+          fi
+
+          if [ "$FAILED" -gt 0 ]; then
+            echo "$FAILED/$TOTAL deploy webhook(s) failed."
+            exit 1
+          fi
 
