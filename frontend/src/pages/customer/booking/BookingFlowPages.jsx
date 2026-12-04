@@ -496,6 +496,57 @@ function ticketTypeColor(ticketType, colorByTicketTypeId) {
   )
 }
 
+function normalizeZoneLabel(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/khu\s*vực|zone|vùng|hạng/gi, '')
+    .replace(/[^a-z0-9\u00c0-\u024f]+/gi, ' ')
+    .trim()
+}
+
+function resolveSeatTicketType(seat, ticketTypes) {
+  if (!seat || !Array.isArray(ticketTypes) || ticketTypes.length === 0) return null
+  const mappedTicketTypeIds = seat.ticket_type_ids || []
+  if (mappedTicketTypeIds.length > 0) {
+    const byMappedId = ticketTypes.find((type) =>
+      mappedTicketTypeIds.some((id) => String(id) === String(type.id)),
+    )
+    if (byMappedId) return byMappedId
+  }
+
+  const seatedTypes = ticketTypes.filter((type) => type.is_seated !== false)
+  const pool = seatedTypes.length > 0 ? seatedTypes : ticketTypes
+
+  const seatZoneId = seat.zone?.id || seat.zone_id
+  if (seatZoneId) {
+    const byZoneId = pool.find(
+      (type) =>
+        (type.zone_id && String(type.zone_id) === String(seatZoneId)) ||
+        (Array.isArray(type.zone_ids) && type.zone_ids.some((id) => String(id) === String(seatZoneId))),
+    )
+    if (byZoneId) return byZoneId
+  }
+
+  const seatZoneName = (seat.zone?.name || seat.seat_type?.name || '').trim().toLowerCase()
+  if (seatZoneName) {
+    const byExactName = pool.find(
+      (type) => (type.name || '').trim().toLowerCase() === seatZoneName,
+    )
+    if (byExactName) return byExactName
+
+    const normSeatZone = normalizeZoneLabel(seatZoneName)
+    if (normSeatZone) {
+      const byNormName = pool.find((type) => {
+        const normType = normalizeZoneLabel(type.name)
+        return normType && (normType === normSeatZone || normSeatZone.includes(normType) || normType.includes(normSeatZone))
+      })
+      if (byNormName) return byNormName
+    }
+  }
+
+  return pool[0] || ticketTypes[0]
+}
+
 export function BookingTicketsPage() {
   return <NavigateBackToEvents />
 }
@@ -672,6 +723,12 @@ export function BookingSeatsPage() {
               colors.set(String(ticketType.id), color)
             }
           })
+        if ((seat.ticket_type_ids || []).length === 0) {
+          const resolvedType = resolveSeatTicketType(seat, ticketTypes)
+          if (resolvedType && !colors.has(String(resolvedType.id))) {
+            colors.set(String(resolvedType.id), color)
+          }
+        }
       })
     const standingAreas = seatsQuery.data?.seat_map?.config?.standingAreas || []
       ; (ticketTypes || []).forEach((ticketType) => {
@@ -709,10 +766,7 @@ export function BookingSeatsPage() {
     seatIds.forEach((seatId) => {
       const seat = seatsById.get(seatId)
       if (!seat) return
-      const mappedTicketTypeIds = seat.ticket_type_ids || []
-      const ticketType = mappedTicketTypeIds.length
-        ? (ticketTypes.find((type) => mappedTicketTypeIds.some((id) => String(id) === String(type.id))) || ticketTypes[0])
-        : (ticketTypes.find((type) => type.is_seated !== false) || ticketTypes[0])
+      const ticketType = resolveSeatTicketType(seat, ticketTypes)
 
       if (ticketType) {
         if (!groups[ticketType.id]) {
@@ -988,10 +1042,7 @@ export function BookingSeatsPage() {
     if (!isDeselecting) {
       const targetSeat = (seatsQuery.data?.seats || []).find((s) => s.session_seat_id === seatId || s.id === seatId)
       if (targetSeat) {
-        const mappedTicketTypeIds = targetSeat.ticket_type_ids || []
-        const ticketType = mappedTicketTypeIds.length
-          ? ticketTypes.find((type) => mappedTicketTypeIds.some((id) => String(id) === String(type.id)))
-          : ticketTypes.find((type) => type.is_seated !== false) || ticketTypes[0]
+        const ticketType = resolveSeatTicketType(targetSeat, ticketTypes)
         if (ticketType && pausedTicketTypeIds.has(String(ticketType.id))) {
           toast.warning(`Hạng vé "${ticketType.name}" đang tạm dừng bán. Vui lòng chọn ghế khác.`)
           return
@@ -3599,9 +3650,7 @@ function SeatMapCanvas({ seats, ticketTypes, selectedSeatIds, onToggleSeat, onSe
   const renderSeat = (seat, style = {}) => {
     const selected = selectedSeatIds.includes(seat.session_seat_id)
     const mappedTicketTypeIds = seat.ticket_type_ids || []
-    const ticketType = mappedTicketTypeIds.length
-      ? (ticketTypes.find((type) => mappedTicketTypeIds.some((id) => String(id) === String(type.id))) || ticketTypes[0])
-      : (ticketTypes.find((type) => type.is_seated !== false) || ticketTypes[0])
+    const ticketType = resolveSeatTicketType(seat, ticketTypes)
 
     const isTicketTypePaused = Boolean(
       (ticketType && pausedTicketTypeIds?.has(String(ticketType.id))) ||

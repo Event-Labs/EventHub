@@ -1454,6 +1454,14 @@ function getGroupedMapItems(seatMap) {
   return [...seatedItems, ...standingItems]
 }
 
+function normalizeMapLabel(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/khu\s*vực|zone|vùng|hạng/gi, '')
+    .replace(/[^a-z0-9\u00c0-\u024f]+/gi, ' ')
+    .trim()
+}
+
 function findTicketForMapGroup(sessionTickets, group) {
   return (sessionTickets || []).find((tt) => {
     if (group.isSeated && Boolean(tt.is_seated)) {
@@ -1484,14 +1492,75 @@ function reconcileSessionTicketsWithMap(allTickets, targetSessionKey, seatMap, {
   )
   const zoneAssignments = []
   const usedMatchedKeys = new Set()
+  const matchedByGroupIndex = new Array(groups.length).fill(null)
 
-  const resolvedTickets = groups.map((group) => {
-    const available = existingSessionTickets.filter(
-      (tt) => !usedMatchedKeys.has(tt.id || tt.clientKey),
+  const getTicketKey = (tt) => tt.id || tt.clientKey
+  const claimMatch = (groupIdx, tt) => {
+    if (!tt) return false
+    const k = getTicketKey(tt)
+    if (usedMatchedKeys.has(k)) return false
+    usedMatchedKeys.add(k)
+    matchedByGroupIndex[groupIdx] = tt
+    return true
+  }
+
+  // Pass 1: Match by zone_id / standing_area_id
+  groups.forEach((group, idx) => {
+    const match = existingSessionTickets.find((tt) => {
+      if (usedMatchedKeys.has(getTicketKey(tt))) return false
+      if (group.isSeated && Boolean(tt.is_seated)) {
+        return group.zoneIds.some((id) => id === tt.zone_id || (tt.zone_ids || []).includes(id))
+      }
+      if (!group.isSeated && !tt.is_seated) {
+        return group.standingAreaIds.some((id) => id === tt.standing_area_id || (tt.standing_area_ids || []).includes(id))
+      }
+      return false
+    })
+    claimMatch(idx, match)
+  })
+
+  // Pass 2: Match remaining by exact name (case-insensitive)
+  groups.forEach((group, idx) => {
+    if (matchedByGroupIndex[idx]) return
+    const match = existingSessionTickets.find((tt) => {
+      if (usedMatchedKeys.has(getTicketKey(tt))) return false
+      return Boolean(
+        tt.name &&
+        group.name &&
+        tt.name.trim().toLowerCase() === group.name.trim().toLowerCase(),
+      )
+    })
+    claimMatch(idx, match)
+  })
+
+  // Pass 3: Match remaining by normalized name (e.g. "VIP" <-> "Khu vực VIP")
+  groups.forEach((group, idx) => {
+    if (matchedByGroupIndex[idx]) return
+    const normGroup = normalizeMapLabel(group.name)
+    if (!normGroup) return
+    const match = existingSessionTickets.find((tt) => {
+      if (usedMatchedKeys.has(getTicketKey(tt))) return false
+      if (Boolean(tt.is_seated) !== Boolean(group.isSeated)) return false
+      const normTicket = normalizeMapLabel(tt.name)
+      return normTicket && (normTicket === normGroup || normGroup.includes(normTicket) || normTicket.includes(normGroup))
+    })
+    claimMatch(idx, match)
+  })
+
+  // Pass 4: Fallback for saved tickets whose zone_id was null and name was completely renamed
+  groups.forEach((group, idx) => {
+    if (matchedByGroupIndex[idx]) return
+    const candidates = existingSessionTickets.filter(
+      (tt) => !usedMatchedKeys.has(getTicketKey(tt)) && Boolean(tt.is_seated) === Boolean(group.isSeated),
     )
-    const matched = findTicketForMapGroup(available, group)
+    if (candidates.length === 0) return
+    const byQty = candidates.find((tt) => Number(tt.quantity) === Number(group.totalQuantity))
+    claimMatch(idx, byQty || candidates[0])
+  })
+
+  const resolvedTickets = groups.map((group, idx) => {
+    const matched = matchedByGroupIndex[idx]
     const clientKey = matched ? (matched.clientKey || matched.id || newClientKey()) : newClientKey()
-    if (matched) usedMatchedKeys.add(matched.id || matched.clientKey)
 
     group.zoneIds.forEach((zId) => {
       zoneAssignments.push({
@@ -2482,7 +2551,7 @@ function Step3TicketsSeats({
                             <th className="px-3 py-2.5 text-left font-bold uppercase tracking-wider text-white whitespace-nowrap">Khu vực / Vùng</th>
                             <th className="px-3 py-2.5 text-left font-bold uppercase tracking-wider text-white whitespace-nowrap">Hình thức</th>
                             <th className="px-3 py-2.5 text-left font-bold uppercase tracking-wider text-white whitespace-nowrap">Sức chứa</th>
-                            <th className="px-3 py-2.5 text-left font-bold uppercase tracking-wider text-white whitespace-nowrap">Tên loại vé & Mô tả</th>
+                            <th className="px-3 py-2.5 text-left font-bold uppercase tracking-wider text-white whitespace-nowrap">Mô tả</th>
                             <th className="px-3 py-2.5 text-left font-bold uppercase tracking-wider text-white whitespace-nowrap">
                               Giá vé (VND) <span className="text-red-500 font-bold ml-0.5">*</span>
                             </th>
@@ -2514,7 +2583,15 @@ function Step3TicketsSeats({
                                   ticketTypes: p.ticketTypes.map((tItem) => {
                                     const currentKey = tItem.id || tItem.clientKey
                                     if (currentKey === ticketKey) {
-                                      return { ...tItem, ...extraFields }
+                                      return {
+                                        ...tItem,
+                                        is_seated: group.isSeated,
+                                        zone_ids: group.zoneIds,
+                                        standing_area_ids: group.standingAreaIds,
+                                        zone_id: tItem.zone_id || group.zoneIds[0] || null,
+                                        standing_area_id: tItem.standing_area_id || group.standingAreaIds[0] || null,
+                                        ...extraFields,
+                                      }
                                     }
                                     return tItem
                                   }),
@@ -2586,7 +2663,15 @@ function Step3TicketsSeats({
                                         <span key={i} className="h-3.5 w-3.5 rounded-full border border-white/20 shrink-0" style={{ background: c }} />
                                       ))}
                                     </div>
-                                    <span className="font-extrabold text-sm whitespace-nowrap">{group.name}</span>
+                                    <input
+                                      type="text"
+                                      className="h-8.5 w-full min-w-[140px] max-w-[220px] rounded-lg border border-border-soft/40 bg-panel-soft px-2.5 text-xs font-bold text-content outline-none focus:border-tertiary shadow-inner"
+                                      value={ticket?.name ?? group.name}
+                                      onChange={(e) => {
+                                        ensureGroupTicket({ name: e.target.value })
+                                      }}
+                                      placeholder={isEnglish ? 'Zone / Ticket name...' : 'Tên khu vực / loại vé...'}
+                                    />
                                   </div>
                                 </td>
 
@@ -2600,18 +2685,7 @@ function Step3TicketsSeats({
                                   {group.totalQuantity.toLocaleString('vi-VN')} {group.isSeated ? 'ghế' : 'chỗ'}
                                 </td>
 
-                                <td className="px-3 py-3 align-top space-y-1.5">
-                                  <div>
-                                    <input
-                                      type="text"
-                                      className="h-8.5 w-full max-w-[200px] rounded-lg border border-border-soft/40 bg-panel-soft px-2.5 text-xs font-bold text-content outline-none focus:border-tertiary shadow-inner"
-                                      value={ticket?.name ?? group.name}
-                                      onChange={(e) => {
-                                        ensureGroupTicket({ name: e.target.value })
-                                      }}
-                                      placeholder={isEnglish ? 'Ticket type name...' : 'Tên loại vé...'}
-                                    />
-                                  </div>
+                                <td className="px-3 py-3 align-top">
                                   <div>
                                     {ticket?.description?.trim() ? (
                                       <button
@@ -4592,6 +4666,7 @@ export function CreateEventPage() {
       quantity: tt.quantity !== null && tt.quantity !== undefined && tt.quantity !== '' ? Number(tt.quantity) : 1,
       is_seated: Boolean(tt.is_seated),
       zone_id: tt.zone_id || null,
+      zone_ids: Array.isArray(tt.zone_ids) ? tt.zone_ids : (tt.zone_id ? [tt.zone_id] : []),
     }))
 
     setFormData((prev) => {
@@ -5089,6 +5164,7 @@ export function CreateEventPage() {
   const syncZoneAssignments = async (targetEventId = eventId) => {
     if (!targetEventId) return
     try {
+      await ensureAssignedSeatMapsCached()
       const refreshed = await fetchOrganizerEvent(targetEventId)
       for (const s of formData.sessions) {
         const sType = s.seating_type === 'ASSIGNED_SEATS' ? 'ASSIGNED' : (s.seating_type || 'GENERAL')
@@ -5111,7 +5187,8 @@ export function CreateEventPage() {
           const saved = savedTickets.find(
             (st) =>
               (ot.id && String(st.id) === String(ot.id)) ||
-              st.name?.trim().toLowerCase() === ot.name?.trim().toLowerCase(),
+              (ot.zone_id && st.zone_id && String(st.zone_id) === String(ot.zone_id)) ||
+              (st.name?.trim().toLowerCase() === ot.name?.trim().toLowerCase() && Boolean(st.is_seated) === Boolean(ot.is_seated)),
           )
           if (!saved) return
           let zoneIds = Array.isArray(ot.zone_ids) && ot.zone_ids.length > 0
@@ -5527,7 +5604,7 @@ export function CreateEventPage() {
         targetEventId = created.id
         setEventId(created.id)
         if (eventPayload.ticket_types?.length > 0) {
-          await syncZoneAssignments()
+          await syncZoneAssignments(targetEventId)
         }
       }
 
