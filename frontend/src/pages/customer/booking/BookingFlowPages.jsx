@@ -48,6 +48,13 @@ function formatPrice(value, isEnglish = (typeof document !== 'undefined' && docu
   return `${number.toLocaleString(isEnglish ? 'en-US' : 'vi-VN')} ${isEnglish ? 'VND' : '₫'}`
 }
 
+function formatSelectedTotal(value, selectedCount, isEnglish = (typeof document !== 'undefined' && document.documentElement.lang === 'en')) {
+  if (Number(selectedCount || 0) <= 0) {
+    return isEnglish ? '0 VND' : '0đ'
+  }
+  return formatPrice(value, isEnglish)
+}
+
 function formatFileSize(bytes) {
   const size = Number(bytes)
   if (!size || isNaN(size)) return ''
@@ -1199,33 +1206,38 @@ export function BookingSeatsPage() {
         />
       )}
       {/* Mobile Sticky Floating Action Bar for Step 1 */}
-      <div className="fixed bottom-0 inset-x-0 z-40 border-t border-white/10 bg-[#081126]/95 px-4 py-3 shadow-[0_-8px_24px_rgba(0,0,0,0.8)] backdrop-blur-xl lg:hidden">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 text-xs text-slate-300">
-              <Ticket className="size-3.5 text-[#E6C17A]" />
-              <span className="truncate">
-                {displayItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0) > 0
-                  ? `${displayItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0)} vé đã chọn`
-                  : 'Chưa chọn vé'}
-              </span>
+      {(() => {
+        const mobileSelectedCount = displayItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+        return (
+          <div className="fixed bottom-0 inset-x-0 z-40 border-t border-white/10 bg-[#081126]/95 px-4 py-3 shadow-[0_-8px_24px_rgba(0,0,0,0.8)] backdrop-blur-xl lg:hidden">
+            <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-xs text-slate-300">
+                  <Ticket className="size-3.5 text-[#E6C17A]" />
+                  <span className="truncate">
+                    {mobileSelectedCount > 0
+                      ? `${mobileSelectedCount} vé đã chọn`
+                      : 'Chưa chọn vé'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-base sm:text-lg font-black text-[#E6C17A] truncate">
+                  {formatSelectedTotal(payableTotal(displayCart), mobileSelectedCount, isEnglish)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={continueFlow}
+                disabled={isPaused || checkingAvailability || displayItems.length === 0 || Boolean(seatRuleIssue)}
+                className="btn-gold-primary inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full px-5 text-xs font-bold text-slate-950 shadow-[0_0_15px_rgba(201,154,71,0.4)] transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                style={{ background: 'linear-gradient(135deg, #C99A47, #E6C17A)' }}
+              >
+                {checkingAvailability ? <Loader2 className="size-4 animate-spin" /> : (canFastForward ? 'Thanh toán' : 'Tiếp tục')}
+                <ChevronRight className="size-4" />
+              </button>
             </div>
-            <p className="mt-0.5 text-base sm:text-lg font-black text-[#E6C17A] truncate">
-              {formatPrice(payableTotal(displayCart))}
-            </p>
           </div>
-          <button
-            type="button"
-            onClick={continueFlow}
-            disabled={isPaused || checkingAvailability || displayItems.length === 0 || Boolean(seatRuleIssue)}
-            className="btn-gold-primary inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full px-5 text-xs font-bold text-slate-950 shadow-[0_0_15px_rgba(201,154,71,0.4)] transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
-            style={{ background: 'linear-gradient(135deg, #C99A47, #E6C17A)' }}
-          >
-            {checkingAvailability ? <Loader2 className="size-4 animate-spin" /> : (canFastForward ? 'Thanh toán' : 'Tiếp tục')}
-            <ChevronRight className="size-4" />
-          </button>
-        </div>
-      </div>
+        )
+      })()}
     </BookingShell>
   )
 }
@@ -2935,17 +2947,25 @@ function OrderCard({
         </div>
       ) : null}
 
-      <Line
-        label={isEnglish ? `Total ${(cart?.items || []).reduce((sum, item) => sum + item.quantity, 0)} tickets` : `Tổng cộng ${(cart?.items || []).reduce((sum, item) => sum + item.quantity, 0)} vé`}
-        value={formatPrice(cartTotal(cart), isEnglish)}
-        large={promoDiscount(cart) <= 0}
-      />
-      {promoDiscount(cart) > 0 && (
-        <Line label={isEnglish ? 'Discount' : 'Giảm giá'} value={`-${formatPrice(promoDiscount(cart), isEnglish)}`} tone="discount" />
-      )}
-      {promoDiscount(cart) > 0 && (
-        <Line label={isEnglish ? 'Total Payment' : 'Tổng thanh toán'} value={formatPrice(payableTotal(cart), isEnglish)} large />
-      )}
+      {(() => {
+        const totalSelectedCount = (cart?.items || []).reduce((sum, item) => sum + Number(item?.quantity || 0), 0)
+        const discountValue = promoDiscount(cart)
+        return (
+          <>
+            <Line
+              label={isEnglish ? `Total ${totalSelectedCount} tickets` : `Tổng cộng ${totalSelectedCount} vé`}
+              value={formatSelectedTotal(cartTotal(cart), totalSelectedCount, isEnglish)}
+              large={discountValue <= 0}
+            />
+            {discountValue > 0 && (
+              <Line label={isEnglish ? 'Discount' : 'Giảm giá'} value={`-${formatPrice(discountValue, isEnglish)}`} tone="discount" />
+            )}
+            {discountValue > 0 && (
+              <Line label={isEnglish ? 'Total Payment' : 'Tổng thanh toán'} value={formatSelectedTotal(payableTotal(cart), totalSelectedCount, isEnglish)} large />
+            )}
+          </>
+        )
+      })()}
       {isPaused && (
         <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 flex items-start gap-2">
           <AlertTriangle className="size-4 shrink-0 text-amber-400 mt-0.5" />
