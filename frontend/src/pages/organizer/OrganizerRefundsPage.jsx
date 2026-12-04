@@ -18,6 +18,8 @@ import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
 
+const BATCH_SELECTABLE_STATUSES = ['PENDING', 'FAILED', 'APPROVED']
+
 const getAutoLocale = () =>
   ((typeof document !== 'undefined' && document.documentElement.lang === 'en') ||
    (typeof localStorage !== 'undefined' && localStorage.getItem('eventhub_locale') === 'en'))
@@ -78,6 +80,7 @@ export function OrganizerRefundsPage() {
     { value: 'PROCESSING', label: isEnglish ? 'Processing' : 'Đang xử lý' },
     { value: 'REFUNDED', label: isEnglish ? 'Refunded' : 'Đã hoàn tiền' },
     { value: 'DISPUTED', label: isEnglish ? 'Disputes' : 'Khiếu nại' },
+    { value: 'FAILED', label: isEnglish ? 'Failed' : 'Thất bại' },
     { value: 'REJECTED', label: isEnglish ? 'Rejected' : 'Từ chối' },
   ], [isEnglish])
 
@@ -150,9 +153,9 @@ export function OrganizerRefundsPage() {
     })
   }, [rawList, selectedStatus, selectedEventId, searchQuery])
 
-  // Only items with status 'PENDING' (Chờ duyệt) or 'FAILED' (Thất bại) can be selected for batch refund
+  // Items with status 'PENDING' (Chờ duyệt), 'APPROVED' (Đã duyệt), or 'FAILED' (Thất bại) can be selected for batch refund
   const selectableItems = useMemo(() => {
-    return filteredList.filter((item) => ['PENDING', 'FAILED'].includes(item.status))
+    return filteredList.filter((item) => BATCH_SELECTABLE_STATUSES.includes(item.status))
   }, [filteredList])
 
   const isAllSelected = selectableItems.length > 0 && selectableItems.every((item) => selectedIds.includes(item.id))
@@ -175,14 +178,14 @@ export function OrganizerRefundsPage() {
 
   const selectedTotalAmount = useMemo(() => {
     return rawList
-      .filter((item) => ['PENDING', 'FAILED'].includes(item.status) && selectedIds.includes(item.id))
+      .filter((item) => BATCH_SELECTABLE_STATUSES.includes(item.status) && selectedIds.includes(item.id))
       .reduce((sum, item) => sum + Number(item.refund_amount || 0), 0)
   }, [rawList, selectedIds])
 
   const handleExecuteBatch = async () => {
     const validIds = selectedIds.filter((id) => {
       const item = rawList.find((r) => r.id === id)
-      return item && ['PENDING', 'FAILED'].includes(item.status)
+      return item && BATCH_SELECTABLE_STATUSES.includes(item.status)
     })
     if (validIds.length === 0) return
     setIsProcessingBatch(true)
@@ -237,6 +240,7 @@ export function OrganizerRefundsPage() {
       processing: rawList.filter((r) => r.status === 'PROCESSING' || r.status === 'REFUND_PROCESSING').length,
       refunded: rawList.filter((r) => r.status === 'REFUNDED').length,
       disputed: rawList.filter((r) => Boolean(r.disputed)).length,
+      failed: rawList.filter((r) => r.status === 'FAILED').length,
       rejected: rawList.filter((r) => r.status === 'REJECTED').length,
     }
   }, [rawList])
@@ -325,8 +329,8 @@ export function OrganizerRefundsPage() {
             </div>
           </div>
 
-          {/* Row 2: 3 Cards */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {/* Row 2: 4 Cards */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {/* Card 5: Đã hoàn tiền */}
             <div
               onClick={() => setSelectedStatus('REFUNDED')}
@@ -358,7 +362,22 @@ export function OrganizerRefundsPage() {
               <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-rose-400 tracking-tight [html.light_&]:text-rose-600">{counts.disputed}</p>
             </div>
 
-            {/* Card 7: Từ chối */}
+            {/* Card 7: Thất bại */}
+            <div
+              onClick={() => setSelectedStatus('FAILED')}
+              className={`rounded-2xl border p-4 sm:p-5 shadow-xl shadow-red-500/10 transition-all cursor-pointer ${
+                selectedStatus === 'FAILED'
+                  ? 'border-red-400 bg-red-500/15 ring-2 ring-red-400/40'
+                  : 'border-red-500/40 bg-[#0f172a] hover:border-red-400/80'
+              } [html.light_&]:border-red-500/40 [html.light_&]:bg-red-50/70 [html.light_&]:shadow-md`}
+            >
+              <p className="text-sm font-bold uppercase tracking-wider text-red-300 [html.light_&]:text-red-800">
+                {isEnglish ? 'Failed' : 'Thất bại'}
+              </p>
+              <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-red-400 tracking-tight [html.light_&]:text-red-600">{counts.failed}</p>
+            </div>
+
+            {/* Card 8: Từ chối */}
             <div
               onClick={() => setSelectedStatus('REJECTED')}
               className={`rounded-2xl border p-4 sm:p-5 shadow-xl shadow-rose-500/10 transition-all cursor-pointer ${
@@ -376,16 +395,16 @@ export function OrganizerRefundsPage() {
         </div>
 
         {/* Filters and Search Bar */}
-        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 overflow-x-auto pb-1">
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2">
           {/* Left: Status Filter Pills */}
-          <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
+          <div className="flex items-center gap-1 flex-wrap">
             {statusFilters.map((f) => {
               const isActive = selectedStatus === f.value
               return (
                 <button
                   key={f.value}
                   onClick={() => setSelectedStatus(f.value)}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
+                  className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
                     isActive
                       ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-sm shadow-[#C99A47]/30 border border-[#C99A47]'
                       : 'border border-white/10 bg-[#151d34] text-slate-300 hover:bg-white/5 hover:text-white [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/85 [html.light_&]:text-[#1B365D] [html.light_&]:shadow-sm [html.light_&]:hover:bg-[#F5EBDD] [html.light_&]:hover:text-[#0D1B2A]'
@@ -398,14 +417,14 @@ export function OrganizerRefundsPage() {
           </div>
 
           {/* Right: Event Filter Select + Search Input */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {/* Event Filter Select Dropdown (Cosmic UI) */}
             <CosmicSelect
               value={selectedEventId}
               onChange={setSelectedEventId}
               options={eventOptions}
               size="sm"
-              minWidth="w-52 sm:w-60"
+              minWidth="w-40 sm:w-44"
               icon={Calendar}
               placeholder={isEnglish ? 'Select event...' : 'Chọn sự kiện...'}
               buttonClassName="!h-9 !rounded-xl !text-xs !font-semibold"
@@ -419,7 +438,7 @@ export function OrganizerRefundsPage() {
                 placeholder={isEnglish ? 'Search ticket code, name, email...' : 'Tìm mã vé, tên, email...'}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-9 w-44 sm:w-56 rounded-xl border border-white/15 bg-[#0d172e] pl-8 pr-3 text-xs font-normal text-white placeholder:text-white/40 focus:border-primary focus:outline-none [html.light_&]:border-[#C99A47]/35 [html.light_&]:bg-white/90 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-[#536b88] [html.light_&]:focus:border-[#C99A47] [html.light_&]:shadow-sm"
+                className="h-9 w-40 sm:w-44 rounded-xl border border-white/15 bg-[#0d172e] pl-8 pr-2.5 text-xs font-normal text-white placeholder:text-white/40 focus:border-primary focus:outline-none [html.light_&]:border-[#C99A47]/35 [html.light_&]:bg-white/90 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-[#536b88] [html.light_&]:focus:border-[#C99A47] [html.light_&]:shadow-sm"
               />
             </div>
           </div>
@@ -489,8 +508,8 @@ export function OrganizerRefundsPage() {
                           className="size-4 rounded border-[#C99A47]/60 bg-white/5 text-[#C99A47] accent-[#C99A47] focus:ring-0 focus:ring-offset-0 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed transition hover:border-[#E6C17A]"
                           title={
                             selectableItems.length === 0
-                              ? (isEnglish ? 'No selectable requests (only pending or failed)' : 'Không có yêu cầu nào có thể chọn (chỉ hỗ trợ yêu cầu chờ duyệt hoặc thất bại)')
-                              : (isEnglish ? 'Select all displayed pending/failed requests' : 'Chọn tất cả các yêu cầu chờ duyệt hoặc thất bại đang hiển thị')
+                              ? (isEnglish ? 'No selectable requests (only pending, approved, or failed)' : 'Không có yêu cầu nào có thể chọn (chỉ hỗ trợ yêu cầu chờ duyệt, đã duyệt hoặc thất bại)')
+                              : (isEnglish ? 'Select all displayed pending, approved, or failed requests' : 'Chọn tất cả các yêu cầu chờ duyệt, đã duyệt hoặc thất bại đang hiển thị')
                           }
                         />
                       </th>
@@ -505,7 +524,7 @@ export function OrganizerRefundsPage() {
                   </thead>
                   <tbody className="divide-y divide-white/5 font-medium text-slate-300 [html.light_&]:divide-slate-200 [html.light_&]:text-[#1B365D]">
                     {filteredList.map((item) => {
-                      const canSelect = ['PENDING', 'FAILED'].includes(item.status)
+                      const canSelect = BATCH_SELECTABLE_STATUSES.includes(item.status)
                       const isSelected = canSelect && selectedIds.includes(item.id)
                       return (
                         <tr
