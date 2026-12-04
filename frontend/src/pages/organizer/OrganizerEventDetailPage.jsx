@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useMemo } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import {
     fetchOrganizerEvent,
@@ -577,24 +577,22 @@ export function OrganizerEventDetailPage() {
 
                         <div className="p-6">
                             <h2 className="text-2xl font-extrabold text-content">{isEnglish ? (translatePhrase(event.title, 'en') || event.title) : event.title}</h2>
-                            <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                                <div className="flex items-start gap-3">
-                                    <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-panel-soft">
-                                        <Clock className="size-5 text-subtle" />
-                                    </div>
+                            <div className="mt-4 flex flex-col gap-3.5">
+                                <div className="flex items-start gap-2.5">
+                                    <Clock className="mt-0.5 size-5 shrink-0 text-subtle" />
                                     <div>
                                         <p className="text-xs uppercase tracking-wider text-subtle">{isEnglish ? 'Time' : 'Thời gian'}</p>
-                                        <p className="mt-1 text-sm font-semibold text-content">{formatDate(event.start_time)}</p>
-                                        {event.end_time && (
-                                            <p className="text-sm font-semibold text-content">{isEnglish ? 'to ' : 'đến '}{formatDate(event.end_time)}</p>
-                                        )}
+                                        <p className="mt-1 text-sm font-semibold text-content">
+                                            {formatDate(event.start_time)}
+                                            {event.end_time && (
+                                                <>{isEnglish ? ' to ' : ' đến '}{formatDate(event.end_time)}</>
+                                            )}
+                                        </p>
                                     </div>
                                 </div>
 
-                                <div className="flex items-start gap-3">
-                                    <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-panel-soft">
-                                        <MapPin className="size-5 text-subtle" />
-                                    </div>
+                                <div className="flex items-start gap-2.5">
+                                    <MapPin className="mt-0.5 size-5 shrink-0 text-subtle" />
                                     <div className="min-w-0 flex-1">
                                         <p className="text-xs uppercase tracking-wider text-subtle">{isEnglish ? 'Location' : 'Địa điểm'}</p>
                                         <p className="mt-1 text-sm font-semibold text-content">
@@ -613,7 +611,7 @@ export function OrganizerEventDetailPage() {
 
                             {event.description && (
                                 <div className="mt-6 border-t border-border-soft/30 pt-6">
-                                    <h3 className="mb-3 text-sm font-bold text-content">{isEnglish ? 'Event Description' : 'Mô tả sự kiện'}</h3>
+                                    <h3 className="mb-3 text-base font-bold text-content">{isEnglish ? 'Event Description' : 'Mô tả sự kiện'}</h3>
 
                                     <div className="relative">
                                         <div
