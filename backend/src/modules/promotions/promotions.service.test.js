@@ -4,7 +4,9 @@ jest.mock('./promotions.repository', () => ({
   findAvailableForPublicEvent: jest.fn(),
   findByCodeForPublicEvent: jest.fn(),
   hasUserUsedPromo: jest.fn(),
+  findById: jest.fn(),
   create: jest.fn(),
+  update: jest.fn(),
 }));
 
 jest.mock('../events/events.repository', () => ({
@@ -13,6 +15,7 @@ jest.mock('../events/events.repository', () => ({
 
 jest.mock('../organizer-subscriptions/subscriptionGuard.service', () => ({
   assertPromoCreationAllowed: jest.fn(),
+  assertActivePlan: jest.fn(),
 }));
 
 const promotionsService = require('./promotions.service');
@@ -176,6 +179,100 @@ describe('promotions.service event eligibility', () => {
       promotionsService.validatePromoForPublicEvent(
         'event-1',
         { code: 'CUOITHANGSALE', subtotal: 150000 },
+        userId,
+      ),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it('rejects creating promo when start_time is in the past', async () => {
+    await expect(
+      promotionsService.createPromo(
+        {
+          ...basePayload,
+          applyToAllEvents: true,
+          start_time: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+          end_time: futureEnd,
+        },
+        userId,
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: 'Thời gian bắt đầu phải từ thời điểm hiện tại trở đi, không được trong quá khứ.',
+    });
+
+    expect(promotionsRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects creating promo when end_time is before or equal to start_time', async () => {
+    await expect(
+      promotionsService.createPromo(
+        {
+          ...basePayload,
+          applyToAllEvents: true,
+          start_time: futureStart,
+          end_time: futureStart,
+        },
+        userId,
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: 'Thời gian kết thúc phải sau thời gian bắt đầu.',
+    });
+
+    expect(promotionsRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('allows creating promo starting at the current minute when end_time is later', async () => {
+    const currentMinute = new Date();
+    currentMinute.setSeconds(0, 0);
+    promotionsRepository.countEligibleEventsByOrganizer.mockResolvedValue(1);
+
+    const result = await promotionsService.createPromo(
+      {
+        ...basePayload,
+        applyToAllEvents: true,
+        start_time: currentMinute.toISOString(),
+        end_time: futureEnd,
+      },
+      userId,
+    );
+
+    expect(result.id).toBe('promo-1');
+    expect(promotionsRepository.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows updating promo without modifying an already-past start_time, but rejects changing start_time into the past', async () => {
+    const existingPromo = {
+      id: 'promo-1',
+      organizer_id: organizerId,
+      start_time: pastStart,
+      end_time: futureStart,
+      discount_type: 'PERCENTAGE',
+    };
+    subscriptionGuard.assertActivePlan.mockResolvedValue({ promo_code_enabled: true });
+    promotionsRepository.findById.mockResolvedValue(existingPromo);
+    promotionsRepository.update.mockImplementation(async (id, data) => ({ id, ...data }));
+
+    const unchangedMinute = new Date(pastStart);
+    unchangedMinute.setSeconds(0, 0);
+
+    const updated = await promotionsService.updatePromo(
+      'promo-1',
+      {
+        start_time: unchangedMinute.toISOString(),
+        end_time: futureEnd,
+      },
+      userId,
+    );
+    expect(updated.end_time).toBe(futureEnd);
+
+    await expect(
+      promotionsService.updatePromo(
+        'promo-1',
+        {
+          start_time: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+          end_time: futureEnd,
+        },
         userId,
       ),
     ).rejects.toMatchObject({ statusCode: 400 });

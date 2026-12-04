@@ -28,6 +28,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   fetchOrganizerRefundDetail,
   processOrganizerRefund,
+  syncOrganizerRefundPayos,
   fetchOrganizerPaymentChannel,
 } from '@/services/refunds.js'
 import { uploadOrganizerDocument } from '@/services/uploads.js'
@@ -162,7 +163,7 @@ export function OrganizerRefundDetailPage() {
   const isOverdue = Boolean(
     item?.due_at &&
     new Date(item.due_at).getTime() < Date.now() &&
-    ['APPROVED', 'PROCESSING', 'PENDING'].includes(item?.status)
+    ['APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'PENDING'].includes(item?.status)
   )
 
   // Calculation breakdown
@@ -231,7 +232,11 @@ export function OrganizerRefundDetailPage() {
 
   const isPending = item?.status === 'PENDING'
   const isFailed = item?.status === 'FAILED'
-  const isApprovedOrProcessing = item?.status === 'APPROVED' || item?.status === 'PROCESSING'
+  const isApprovedOrProcessing =
+    item?.status === 'APPROVED' || item?.status === 'PROCESSING' || item?.status === 'REFUND_PROCESSING'
+  const isPayosInProgress =
+    (item?.status === 'PROCESSING' || item?.status === 'REFUND_PROCESSING') &&
+    Boolean(item?.gateway_refund_ref || item?.execution_mode === 'PAYOS_AUTO')
   const canProcess = isPending || isFailed || isApprovedOrProcessing
 
   // Copy helper
@@ -274,15 +279,42 @@ export function OrganizerRefundDetailPage() {
   const processMutation = useMutation({
     mutationFn: (payload) => processOrganizerRefund(refundId, payload),
     onSuccess: (data) => {
-      toast.success(data?.message || 'Xử lý yêu cầu hoàn tiền thành công!')
-      // Optimistically update the cache with the new status
+      const nextStatus = data?.status
+      if (nextStatus === 'PROCESSING' || nextStatus === 'REFUND_PROCESSING') {
+        toast.info(data?.message || 'Đã gửi lệnh chi hộ PayOS. Đang chờ PayOS xác nhận hoàn tất.')
+      } else if (nextStatus === 'REJECTED') {
+        toast.success(data?.message || 'Đã từ chối yêu cầu hoàn tiền và khôi phục vé cho khách.')
+      } else {
+        toast.success(data?.message || 'Xử lý yêu cầu hoàn tiền thành công!')
+      }
+      // Update cache with actual backend status instead of assuming REFUNDED
       queryClient.setQueryData(['organizer-refund-detail', refundId], (prev) => {
-        return prev ? { ...prev, ...data, status: 'REFUNDED' } : data
+        return prev ? { ...prev, ...data, status: data?.status || prev?.status } : data
       })
+      queryClient.invalidateQueries({ queryKey: ['organizer-refund-detail', refundId] })
       queryClient.invalidateQueries({ queryKey: ['organizer-refunds'] })
     },
     onError: (err) => {
       const msg = err.response?.data?.message || err.message || 'Không thể xử lý yêu cầu hoàn tiền.'
+      toast.error(formatShortErrorMessage(msg))
+    },
+  })
+
+  const syncPayosMutation = useMutation({
+    mutationFn: () => syncOrganizerRefundPayos(refundId),
+    onSuccess: (data) => {
+      if (data?.status === 'REFUNDED') {
+        toast.success('PayOS đã xác nhận hoàn tiền thành công!')
+      } else if (data?.status === 'FAILED') {
+        toast.error('Giao dịch chi hộ PayOS thất bại. Bạn có thể thử lại hoặc chuyển khoản thủ công.')
+      } else {
+        toast.info('Lệnh chi hộ vẫn đang được PayOS xử lý.')
+      }
+      queryClient.invalidateQueries({ queryKey: ['organizer-refund-detail', refundId] })
+      queryClient.invalidateQueries({ queryKey: ['organizer-refunds'] })
+    },
+    onError: (err) => {
+      const msg = err.response?.data?.message || err.message || 'Không thể đồng bộ trạng thái PayOS.'
       toast.error(formatShortErrorMessage(msg))
     },
   })
@@ -801,11 +833,35 @@ export function OrganizerRefundDetailPage() {
                             />
                           </div>
 
-                          {/* Submit PayOS CTA */}
-                          <div className="flex items-center justify-end gap-3 pt-2">
+                          {/* In-progress PayOS payout alert + Sync CTA */}
+                          {isPayosInProgress && (
+                            <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 [html.light_&]:border-amber-300 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-900 space-y-2">
+                              <p className="font-semibold flex items-center gap-1.5">
+                                <Clock className="size-4 shrink-0" />
+                                Lệnh chi hộ PayOS đã được gửi ({item?.gateway_refund_ref || 'Đang xử lý'}) và đang chờ cổng xác nhận hoàn tất.
+                              </p>
+                              <p className="text-[11px] opacity-90">
+                                Vé và tồn kho chỉ được giải phóng sau khi PayOS xác nhận giao dịch thành công.
+                              </p>
+                            </div>
+                          )}
+
+                          {/* Submit PayOS / Sync PayOS CTA */}
+                          <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+                            {isPayosInProgress && (
+                              <button
+                                type="button"
+                                disabled={syncPayosMutation.isPending}
+                                onClick={() => syncPayosMutation.mutate()}
+                                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-5 py-3 text-xs font-bold text-amber-200 hover:bg-amber-500/25 transition disabled:opacity-50 [html.light_&]:border-amber-400 [html.light_&]:bg-amber-100 [html.light_&]:text-amber-900"
+                              >
+                                <RefreshCw className={`size-4 ${syncPayosMutation.isPending ? 'animate-spin' : ''}`} />
+                                {syncPayosMutation.isPending ? 'Đang kiểm tra...' : 'Đồng bộ trạng thái PayOS'}
+                              </button>
+                            )}
                             <button
                               type="button"
-                              disabled={processMutation.isPending}
+                              disabled={processMutation.isPending || isPayosInProgress}
                               onClick={handlePayOSSubmit}
                               className="org-btn-primary px-6 py-3 text-xs shadow-lg transition disabled:opacity-50"
                             >
@@ -814,6 +870,8 @@ export function OrganizerRefundDetailPage() {
                                   <RefreshCw className="size-4 animate-spin" />
                                   Đang kết nối cổng PayOS...
                                 </>
+                              ) : isPayosInProgress ? (
+                                'Đang chờ PayOS xác nhận'
                               ) : (
                                 'Thực hiện hoàn tiền qua PayOS'
                               )}

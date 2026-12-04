@@ -1890,7 +1890,7 @@ class EventBusinessRulesService {
       throw new AppError('Bạn đã xác nhận nhận được tiền hoàn cho yêu cầu này.', 400, ErrorCodes.INVALID_INPUT);
     }
 
-    if (!['SUBMITTED', 'PROCESSING', 'REFUNDED'].includes(refund.status)) {
+    if (!['SUBMITTED', 'PROCESSING', 'REFUND_PROCESSING', 'REFUNDED'].includes(refund.status)) {
       throw new AppError('Chỉ có thể khiếu nại khi yêu cầu hoàn tiền đang được xử lý hoặc đã chi trả.', 400, ErrorCodes.INVALID_INPUT);
     }
 
@@ -1960,7 +1960,7 @@ class EventBusinessRulesService {
     const refund = rows[0];
     if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
 
-    if (!['SUBMITTED', 'PROCESSING', 'REFUNDED'].includes(refund.status)) {
+    if (!['SUBMITTED', 'PROCESSING', 'REFUND_PROCESSING', 'REFUNDED'].includes(refund.status)) {
       throw new AppError('Yêu cầu hoàn tiền chưa ở trạng thái cho phép xác nhận đã nhận tiền.', 400, ErrorCodes.INVALID_INPUT);
     }
 
@@ -1972,39 +1972,75 @@ class EventBusinessRulesService {
       stateAfter: { status: 'REFUNDED' },
     });
 
-    const { rows: updated } = await db.query(
-      `
-      UPDATE refund_requests
-      SET status = 'REFUNDED',
-          refunded_at = NOW(),
-          disputed = false,
-          audit_trail = $2::jsonb,
-          updated_at = NOW()
-      WHERE id = $1
-      RETURNING *
-      `,
-      [refundId, JSON.stringify(auditTrail)],
-    );
+    let updatedRow = null;
+    if (refund.status !== 'REFUNDED' && typeof db.getClient === 'function') {
+      const refundsService = require('../refunds/refunds.service');
+      const refundsRepository = require('../refunds/refunds.repository');
+      const client = await db.getClient();
+      try {
+        await client.query('BEGIN');
+        const lockedRefund = await refundsRepository.findByIdForUpdate(refundId, client);
+        if (lockedRefund) {
+          const { refund: finalized } = await refundsService.finalizeRefundSuccessInTx(client, {
+            ...lockedRefund,
+            audit_trail: auditTrail,
+          }, {
+            finalRefundAmount: lockedRefund.refund_amount,
+            note: lockedRefund.organizer_note,
+            actorRole: 'CUSTOMER',
+            source: 'CUSTOMER_CONFIRM_RECEIVED',
+          });
+          await client.query(`UPDATE refund_requests SET disputed = false WHERE id = $1`, [refundId]);
+          updatedRow = { ...finalized, disputed: false };
+        }
+        await client.query('COMMIT');
+      } catch (txErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw txErr;
+      } finally {
+        client.release();
+      }
+    } else {
+      const { rows: updated } = await db.query(
+        `
+        UPDATE refund_requests
+        SET status = 'REFUNDED',
+            refunded_at = COALESCE(refunded_at, NOW()),
+            disputed = false,
+            audit_trail = $2::jsonb,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING *
+        `,
+        [refundId, JSON.stringify(auditTrail)],
+      );
+      updatedRow = updated[0];
 
-    // Invalidate ticket(s) and order if not already REFUNDED
-    if (refund.ticket_id) {
-      await db.query(
-        `UPDATE tickets SET status = 'REFUNDED' WHERE id = $1`,
-        [refund.ticket_id],
-      );
-    } else if (refund.order_id) {
-      await db.query(
-        `UPDATE tickets SET status = 'REFUNDED'
-         WHERE order_item_id IN (SELECT id FROM order_items WHERE order_id = $1)
-           AND status != 'REFUNDED'`,
-        [refund.order_id],
-      );
-    }
-    if (refund.order_id) {
-      await db.query(
-        `UPDATE orders SET status = 'REFUNDED', updated_at = now() WHERE id = $1 AND status != 'REFUNDED'`,
-        [refund.order_id],
-      );
+      // Invalidate ticket(s) and order if not already REFUNDED
+      if (refund.ticket_id) {
+        await db.query(
+          `UPDATE tickets SET status = 'REFUNDED' WHERE id = $1 AND status != 'REFUNDED'`,
+          [refund.ticket_id],
+        );
+      } else if (refund.order_id) {
+        await db.query(
+          `UPDATE tickets SET status = 'REFUNDED'
+           WHERE order_item_id IN (SELECT id FROM order_items WHERE order_id = $1)
+             AND status != 'REFUNDED'`,
+          [refund.order_id],
+        );
+      }
+      if (refund.order_id) {
+        await db.query(
+          `UPDATE orders SET status = 'REFUNDED', updated_at = now() WHERE id = $1 AND status != 'REFUNDED'
+             AND NOT EXISTS (
+               SELECT 1 FROM tickets t2
+               JOIN order_items oi2 ON oi2.id = t2.order_item_id
+               WHERE oi2.order_id = $1 AND t2.status IN ('VALID', 'USED', 'REFUND_PENDING', 'REFUND_REQUESTED')
+             )`,
+          [refund.order_id],
+        );
+      }
     }
 
     try {
@@ -2023,14 +2059,14 @@ class EventBusinessRulesService {
     }
 
     return {
-      ...updated[0],
-      bank_account_number: updated[0]?.bank_account_number
-        ? decryptRefundBankAccount(updated[0].bank_account_number, [
+      ...updatedRow,
+      bank_account_number: updatedRow?.bank_account_number
+        ? decryptRefundBankAccount(updatedRow.bank_account_number, [
             refund.organizer_id,
             refund.event_organizer_id,
             'platform',
           ])
-        : updated[0]?.bank_account_number,
+        : updatedRow?.bank_account_number,
     };
   }
 

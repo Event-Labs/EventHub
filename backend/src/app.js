@@ -109,6 +109,7 @@ app.use('/api/organizer/orders', organizerOrdersRoutes);
 app.use('/api/organizer/refunds', organizerRefundRoutes);
 
 app.use('/api/orders', orderRoutes);
+app.use('/api/payments', paymentRoutes);
 app.use('/api/ai-assistant', aiAssistantRoutes);
 app.use('/api/refunds', refundRoutes);
 app.use('/api/tickets', ticketRoutes);

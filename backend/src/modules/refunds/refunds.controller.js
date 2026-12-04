@@ -144,6 +144,25 @@ class RefundsController {
       next(error);
     }
   };
+
+  payosPayoutWebhook = async (req, res, next) => {
+    try {
+      const data = await refundsService.handlePayosPayoutWebhook(req.body, req.headers);
+      res.status(200).json(data);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  syncPayosRefundStatus = async (req, res, next) => {
+    try {
+      const { id } = uuidParamSchema.parse(req.params);
+      const data = await refundsService.syncPayosRefundStatus(id, req.user.sub, getUserRole(req.user));
+      res.status(200).json(ApiResponse.success(data, 'Đã đồng bộ trạng thái hoàn tiền từ PayOS'));
+    } catch (error) {
+      next(error);
+    }
+  };
 }
 
 module.exports = new RefundsController();

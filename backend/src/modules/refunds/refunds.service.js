@@ -10,7 +10,9 @@ const {
   unwrapPrivateDocumentUrl,
   signDocumentUrlForView,
 } = require('../uploads/uploads.service');
+const env = require('../../config/env');
 const logger = require('../../core/logger');
+const ordersRepository = require('../orders/orders.repository');
 const refundsRepository = require('./refunds.repository');
 const refundRuleEngine = require('./refundRuleEngine');
 const payosRefundService = require('./payosRefund.service');
@@ -134,6 +136,8 @@ class RefundsService {
               session_end_time: data.session_end_time,
               final_price: data.ticket_final_price,
               unit_price: data.ticket_unit_price,
+              ticket_source: data.ticket_source,
+              payable_price: data.ticket_payable_price,
               refund_policy_snapshot: data.ticket_refund_policy_snapshot,
             }
           : null,
@@ -144,6 +148,7 @@ class RefundsService {
           total_amount: data.order_total_amount,
           subtotal: data.order_subtotal,
           discount_amount: data.order_discount_amount,
+          refunded_amount: data.order_refunded_amount,
           platform_fee: data.order_platform_fee,
         },
         event: {
@@ -338,11 +343,250 @@ class RefundsService {
     return list.map(this.mapRefund);
   }
 
+  async _resolvePayosChannelForRefund(refund, paymentOrder = null, client = db) {
+    let effectiveChannel = paymentOrder;
+    try {
+      const latestChannelRes = await client.query(
+        `SELECT * FROM organizer_payment_channels 
+         WHERE organizer_id = (SELECT organizer_id FROM events WHERE id = $1)
+            OR organizer_id = $2
+            OR organizer_id IN (SELECT id FROM organizers WHERE user_id = $2)
+         ORDER BY is_default DESC NULLS LAST, updated_at DESC LIMIT 1`,
+        [refund.event_id, refund.organizer_id],
+      );
+      const latest = latestChannelRes.rows[0];
+      if (latest) {
+        effectiveChannel = {
+          ...(paymentOrder || {}),
+          organizer_id: latest.organizer_id || paymentOrder?.organizer_id,
+          client_id: latest.client_id || paymentOrder?.client_id,
+          api_key_encrypted: latest.api_key_encrypted || paymentOrder?.api_key_encrypted,
+          checksum_key_encrypted: latest.checksum_key_encrypted || paymentOrder?.checksum_key_encrypted,
+          payout_client_id: latest.payout_client_id ?? paymentOrder?.payout_client_id,
+          payout_api_key_encrypted: latest.payout_api_key_encrypted ?? paymentOrder?.payout_api_key_encrypted,
+          payout_checksum_key_encrypted: latest.payout_checksum_key_encrypted ?? paymentOrder?.payout_checksum_key_encrypted,
+          payout_status: latest.payout_status ?? paymentOrder?.payout_status,
+        };
+      }
+    } catch (_) {
+      // Fallback gracefully to paymentOrder
+    }
+    return effectiveChannel;
+  }
+
+  _dispatchRefundSuccessNotification(refund, updated, refundMethod = 'PAYOS') {
+    setImmediate(() => {
+      try {
+        const emailData = buildRefundConfirmationEmail(refund, updated, {
+          refundMethod,
+        });
+
+        notificationsService
+          .notifyCustomer(
+            refund.customer_id,
+            {
+              eventId: refund.event_id,
+              title: 'Hoàn tiền vé thành công',
+              content: `Yêu cầu hoàn tiền vé ${refund.ticket_code || 'đơn ' + refund.order_code} đã hoàn tất. Số tiền: ${Number(updated.refund_amount).toLocaleString('vi-VN')} VND.`,
+              type: 'PAYMENT',
+              metadata: {
+                action_url: '/my-tickets',
+                event_id: refund.event_id,
+              },
+            },
+            {
+              email: refund.customer_email,
+              subject: emailData.subject,
+              message: emailData.text,
+              html: emailData.html,
+            },
+          )
+          .catch((err) => logger.warn(`[NOTIFY_REFUND_SUCCESS_FAIL] ${err.message}`));
+      } catch (err) {
+        logger.warn(`[NOTIFY_REFUND_SUCCESS_ERR] ${err.message}`);
+      }
+    });
+  }
+
+  /**
+   * Atomically & idempotently finalizes a confirmed refund inside a DB transaction:
+   * - Invalidates refunded ticket(s) -> REFUNDED
+   * - Releases corresponding session_seats (guarded by order_id) & GA ticket inventory
+   * - Updates order_items.refunded_amount, orders.refunded_amount, payment_orders.refunded_amount
+   * - Updates orders.status (REFUNDED if all tickets refunded; PAID/CONFIRMED if partial & no pending refunds remain)
+   * - Restores promo_codes.used_count & per-user eligibility ONLY when the entire order is refunded
+   */
+  async finalizeRefundSuccessInTx(client, lockedRefund, details = {}) {
+    const existingAudit = Array.isArray(lockedRefund.audit_trail) ? lockedRefund.audit_trail : [];
+    const alreadyEffectsApplied = existingAudit.some(
+      (entry) => entry && entry.action === 'FINALIZE_REFUND_EFFECTS',
+    );
+
+    if (lockedRefund.status === 'REFUNDED' && alreadyEffectsApplied) {
+      return { refund: lockedRefund, alreadyFinalized: true };
+    }
+
+    const finalRefundAmount = Number(
+      details.finalRefundAmount !== undefined && details.finalRefundAmount !== null
+        ? details.finalRefundAmount
+        : lockedRefund.refund_amount || 0,
+    );
+
+    const { rows: [lockedOrder] } = await client.query(
+      `SELECT id, status, total_amount, refunded_amount, promo_code_id, status_reason
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE`,
+      [lockedRefund.order_id],
+    );
+
+    if (!alreadyEffectsApplied) {
+      if (lockedRefund.ticket_id) {
+        const { rows: [lockedTicket] } = await client.query(
+          `SELECT id, status, session_seat_id, order_item_id
+           FROM tickets
+           WHERE id = $1
+           FOR UPDATE`,
+          [lockedRefund.ticket_id],
+        );
+
+        await refundsRepository.invalidateTicketForRefund(lockedRefund.ticket_id, client);
+
+        const seatToRelease = lockedTicket?.session_seat_id || lockedRefund.session_seat_id;
+        if (seatToRelease) {
+          await refundsRepository.releaseSessionSeat(seatToRelease, lockedRefund.order_id, client);
+        }
+
+        if (lockedTicket?.order_item_id) {
+          await client.query(
+            `UPDATE order_items
+             SET refunded_amount = COALESCE(refunded_amount, 0) + $2
+             WHERE id = $1`,
+            [lockedTicket.order_item_id, finalRefundAmount],
+          );
+        }
+      } else if (lockedRefund.order_id) {
+        const { rows: invalidatedTickets } = await client.query(
+          `UPDATE tickets
+           SET status = 'REFUNDED'
+           WHERE order_item_id IN (SELECT id FROM order_items WHERE order_id = $1)
+             AND status IN ('VALID', 'REFUND_PENDING', 'REFUND_REQUESTED')
+           RETURNING id, session_seat_id`,
+          [lockedRefund.order_id],
+        );
+
+        await client.query(
+          `UPDATE session_seats
+           SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL
+           WHERE order_id = $1 AND status != 'AVAILABLE'`,
+          [lockedRefund.order_id],
+        );
+
+        if (invalidatedTickets.length > 0) {
+          await client.query(
+            `UPDATE order_items
+             SET refunded_amount = COALESCE(final_price, unit_price * quantity)
+             WHERE order_id = $1`,
+            [lockedRefund.order_id],
+          );
+        }
+      }
+
+      if (lockedOrder) {
+        await client.query(
+          `UPDATE orders
+           SET refunded_amount = LEAST(GREATEST(total_amount, 0), COALESCE(refunded_amount, 0) + $2),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [lockedRefund.order_id, finalRefundAmount],
+        );
+
+        await client.query(
+          `UPDATE payment_orders
+           SET refunded_amount = LEAST(GREATEST(amount, 0), COALESCE(refunded_amount, 0) + $2),
+               updated_at = NOW()
+           WHERE id = (
+             SELECT id FROM payment_orders
+             WHERE order_id = $1 AND status = 'PAID'
+             ORDER BY paid_at DESC NULLS LAST, created_at DESC
+             LIMIT 1
+           )`,
+          [lockedRefund.order_id, finalRefundAmount],
+        );
+      }
+
+      const remainingActive = await refundsRepository.countActiveOrderTickets(lockedRefund.order_id, client);
+      if (remainingActive === 0) {
+        await client.query(
+          `UPDATE orders SET status = 'REFUNDED', updated_at = NOW() WHERE id = $1`,
+          [lockedRefund.order_id],
+        );
+        if (lockedOrder?.promo_code_id) {
+          await ordersRepository.revertPromoCodeUsageForOrder(lockedRefund.order_id, client);
+        }
+      } else {
+        // Partial refund: keep remaining valid tickets usable and keep voucher consumed on the order
+        const { rows: otherOpenRefunds } = await client.query(
+          `SELECT 1 FROM refund_requests
+           WHERE order_id = $1 AND id != $2
+             AND status IN ('PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED')
+           LIMIT 1`,
+          [lockedRefund.order_id, lockedRefund.id],
+        );
+        if (otherOpenRefunds.length === 0) {
+          const targetOrderStatus = Number(lockedOrder?.total_amount || 0) === 0 ? 'CONFIRMED' : 'PAID';
+          await client.query(
+            `UPDATE orders
+             SET status = $2,
+                 status_reason = COALESCE(status_reason, 'PARTIALLY_REFUNDED'),
+                 updated_at = NOW()
+             WHERE id = $1 AND status = 'REFUND_REQUESTED'`,
+            [lockedRefund.order_id, targetOrderStatus],
+          );
+        }
+      }
+    }
+
+    const nextAudit = alreadyEffectsApplied
+      ? existingAudit
+      : [
+          ...existingAudit,
+          {
+            role: details.actorRole || 'SYSTEM',
+            action: 'FINALIZE_REFUND_EFFECTS',
+            source: details.source || 'SYSTEM',
+            transaction_ref: details.transactionRef || lockedRefund.organizer_transaction_ref || null,
+            gateway_ref: details.gatewayRef || lockedRefund.gateway_refund_ref || null,
+            refunded_amount: finalRefundAmount,
+            timestamp: new Date().toISOString(),
+          },
+        ];
+
+    const updated = await refundsRepository.updateStatus(
+      lockedRefund.id,
+      {
+        status: 'REFUNDED',
+        refund_amount: finalRefundAmount,
+        organizer_note: details.note !== undefined ? details.note : lockedRefund.organizer_note,
+        organizer_proof_url: details.proofUrl !== undefined ? details.proofUrl : lockedRefund.organizer_proof_url,
+        organizer_transaction_ref: details.transactionRef !== undefined ? details.transactionRef : lockedRefund.organizer_transaction_ref,
+        gateway_refund_ref: details.gatewayRef !== undefined ? details.gatewayRef : lockedRefund.gateway_refund_ref,
+        processed_by_id: details.reviewerId !== undefined ? details.reviewerId : lockedRefund.processed_by_id,
+        reviewed_at: lockedRefund.reviewed_at || new Date(),
+        refunded_at: lockedRefund.refunded_at || new Date(),
+        failure_code: null,
+        audit_trail: nextAudit,
+      },
+      client,
+    );
+
+    return { refund: updated, alreadyFinalized: false };
+  }
+
   /**
    * Organizer approves or rejects a refund request.
    * If REJECT: reverts ticket from REFUND_PENDING to VALID, restores order to PAID if no other pending refunds.
-   * If APPROVE: calls PayOSRefundService (or handles manual bank transfer confirmation),
-   * invalidates ticket to REFUNDED, releases seat, and records transaction details.
+   * If APPROVE (PayOS): transitions to PROCESSING before PayOS call; only releases ticket/seat/GA inventory & voucher when PayOS confirms completion (sync or webhook).
    */
   async processRefundByOrganizer(
     organizerUserId,
@@ -353,6 +597,15 @@ class RefundsService {
     options = {},
   ) {
     const client = await db.getClient();
+    let lockedRefund = null;
+    let paymentOrder = null;
+    let effectiveChannel = null;
+    let isManual = false;
+    let finalNote = null;
+    let finalProofUrl = null;
+    let finalTransactionRef = null;
+    let requestedAmount = 0;
+
     try {
       await client.query('BEGIN');
 
@@ -361,7 +614,6 @@ class RefundsService {
         throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
       }
 
-      // Check ownership
       if (userRole !== 'ADMIN' && userRole !== 'admin') {
         const isOwner =
           refund.organizer_id === organizerUserId ||
@@ -371,15 +623,6 @@ class RefundsService {
         }
       }
 
-      // Concurrency & idempotency check (Report 3: 3.7.12 & Abnormal Cases)
-      if (!['PENDING', 'FAILED', 'PROCESSING', 'APPROVED'].includes(refund.status)) {
-        throw new AppError(
-          'Yêu cầu này đã được xử lý bởi người dùng khác hoặc đã hoàn tất.',
-          409,
-          ErrorCodes.REFUND_ALREADY_PROCESSED,
-        );
-      }
-
       const { action, proof_url, transaction_ref, refund_method } = payload;
       const note = payload.organizer_note || payload.reject_reason || payload.note;
 
@@ -387,6 +630,15 @@ class RefundsService {
       // Case 1: Organizer REJECTS Request
       // ─────────────────────────────────────────────────────────────
       if (action === 'REJECT') {
+        if (!['PENDING', 'FAILED', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING'].includes(refund.status)) {
+          throw new AppError(
+            'Yêu cầu này đã được xử lý bởi người dùng khác hoặc đã hoàn tất.',
+            409,
+            ErrorCodes.REFUND_ALREADY_PROCESSED,
+          );
+        }
+
+        const existingAudit = Array.isArray(refund.audit_trail) ? refund.audit_trail : [];
         const updated = await refundsRepository.updateStatus(
           refundId,
           {
@@ -394,18 +646,35 @@ class RefundsService {
             organizer_note: note || 'Nhà tổ chức từ chối yêu cầu hoàn tiền.',
             processed_by_id: reviewerId,
             reviewed_at: new Date(),
+            audit_trail: [
+              ...existingAudit,
+              {
+                role: userRole,
+                action: 'REJECT_REFUND',
+                reason: note || 'Nhà tổ chức từ chối yêu cầu hoàn tiền.',
+                timestamp: new Date().toISOString(),
+              },
+            ],
           },
           client,
         );
 
-        // Unlock ticket: REFUND_PENDING -> VALID
+        // Unlock ticket(s): REFUND_PENDING / REFUND_REQUESTED -> VALID (never release inventory or restore voucher!)
         if (refund.ticket_id) {
           await refundsRepository.unlockTicketFromRefund(refund.ticket_id, client);
+        } else if (refund.order_id) {
+          await client.query(
+            `UPDATE tickets
+             SET status = 'VALID'
+             WHERE order_item_id IN (SELECT id FROM order_items WHERE order_id = $1)
+               AND status IN ('REFUND_PENDING', 'REFUND_REQUESTED')`,
+            [refund.order_id],
+          );
         }
 
         // Restore order status to PAID (or CONFIRMED for 0đ orders) if no other pending refund requests exist
         const otherPending = await client.query(
-          `SELECT 1 FROM refund_requests WHERE order_id = $1 AND id != $2 AND status IN ('PENDING', 'APPROVED', 'PROCESSING') LIMIT 1`,
+          `SELECT 1 FROM refund_requests WHERE order_id = $1 AND id != $2 AND status IN ('PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED') LIMIT 1`,
           [refund.order_id, refundId],
         );
         if (otherPending.rows.length === 0) {
@@ -418,7 +687,6 @@ class RefundsService {
 
         await client.query('COMMIT');
 
-        // Notify customer
         try {
           notificationsService
             .notifyCustomer(
@@ -447,173 +715,514 @@ class RefundsService {
       // Case 2: Organizer APPROVES Request (Automated PayOS or Manual)
       // ─────────────────────────────────────────────────────────────
       if (action === 'APPROVE' || action === 'REFUND' || action === 'CONFIRM_REFUNDED') {
-        const isManual = action === 'REFUND' || action === 'CONFIRM_REFUNDED' || refund_method === 'MANUAL_BANK_TRANSFER' || Boolean(proof_url || transaction_ref);
+        if (!['PENDING', 'FAILED', 'PROCESSING', 'REFUND_PROCESSING', 'APPROVED'].includes(refund.status)) {
+          throw new AppError(
+            'Yêu cầu này đã được xử lý bởi người dùng khác hoặc đã hoàn tất.',
+            409,
+            ErrorCodes.REFUND_ALREADY_PROCESSED,
+          );
+        }
 
-        let finalTransactionRef = transaction_ref || null;
-        let finalProofUrl = unwrapPrivateDocumentUrl(proof_url) || null;
-        let finalNote = note;
+        isManual = action === 'REFUND' || action === 'CONFIRM_REFUNDED' || refund_method === 'MANUAL_BANK_TRANSFER' || Boolean(proof_url || transaction_ref);
+        finalTransactionRef = transaction_ref || null;
+        finalProofUrl = unwrapPrivateDocumentUrl(proof_url) || null;
+        finalNote = note;
+        requestedAmount = payload.final_refund_amount || refund.refund_amount;
 
-        if (!isManual) {
-          // Automated Gateway API via PayOS
-          const paymentOrder = await refundsRepository.findPaymentOrderWithChannel(refund.order_id, client);
-
-          // Query latest channel configuration from organizer_payment_channels to ensure any recent updates to Kênh chi keys are included
-          let effectiveChannel = paymentOrder;
-          try {
-            const latestChannelRes = await client.query(
-              `SELECT * FROM organizer_payment_channels 
-               WHERE organizer_id = (SELECT organizer_id FROM events WHERE id = $1)
-                  OR organizer_id = $2
-                  OR organizer_id IN (SELECT id FROM organizers WHERE user_id = $2)
-               ORDER BY is_default DESC NULLS LAST, updated_at DESC LIMIT 1`,
-              [refund.event_id, refund.organizer_id]
-            );
-            const latest = latestChannelRes.rows[0];
-            if (latest) {
-              effectiveChannel = {
-                ...paymentOrder,
-                client_id: latest.client_id || paymentOrder?.client_id,
-                api_key_encrypted: latest.api_key_encrypted || paymentOrder?.api_key_encrypted,
-                checksum_key_encrypted: latest.checksum_key_encrypted || paymentOrder?.checksum_key_encrypted,
-                payout_client_id: latest.payout_client_id ?? paymentOrder?.payout_client_id,
-                payout_api_key_encrypted: latest.payout_api_key_encrypted ?? paymentOrder?.payout_api_key_encrypted,
-                payout_checksum_key_encrypted: latest.payout_checksum_key_encrypted ?? paymentOrder?.payout_checksum_key_encrypted,
-                payout_status: latest.payout_status ?? paymentOrder?.payout_status,
-              };
-            }
-          } catch (channelLookupErr) {
-            // Fallback gracefully to paymentOrder
-          }
-
-          const payosResult = await payosRefundService.processRefund({
-            refundRequest: refund,
-            paymentOrder,
-            channel: effectiveChannel,
-            amount: payload.final_refund_amount || refund.refund_amount,
-            options,
+        if (isManual) {
+          const manualNote = finalNote || `Đã hoàn tiền thủ công qua chuyển khoản ngân hàng (Mã GD: ${finalTransactionRef || 'N/A'})`;
+          const { refund: updated, alreadyFinalized } = await this.finalizeRefundSuccessInTx(client, refund, {
+            finalRefundAmount: requestedAmount,
+            note: manualNote,
+            proofUrl: finalProofUrl,
+            transactionRef: finalTransactionRef,
+            reviewerId,
+            actorRole: userRole,
+            source: 'MANUAL_BANK_TRANSFER',
           });
 
-          if (!payosResult.success) {
-            // PayOS gateway returned failure or timed out:
-            // Keep previous status (e.g. APPROVED or PENDING) so organizer can immediately retry or switch to manual transfer
-            await refundsRepository.updateStatus(
-              refundId,
-              {
-                status: refund.status || 'APPROVED',
-                organizer_note: payosResult.error,
-                processed_by_id: reviewerId,
-                reviewed_at: new Date(),
-              },
-              client,
-            );
-
-            await client.query('COMMIT');
-
-            throw new AppError(
-              payosResult.error,
-              400,
-              payosResult.errorCode || 'GATEWAY_ERROR',
-            );
+          await client.query('COMMIT');
+          if (!alreadyFinalized) {
+            this._dispatchRefundSuccessNotification(refund, updated, payload.refund_method || 'MANUAL_BANK_TRANSFER');
           }
-
-          finalTransactionRef = payosResult.transactionId;
-          finalNote = finalNote || `Đã hoàn tiền tự động qua PayOS (Mã GD: ${finalTransactionRef})`;
-        } else {
-          finalNote = finalNote || `Đã hoàn tiền thủ công qua chuyển khoản ngân hàng (Mã GD: ${finalTransactionRef || 'N/A'})`;
+          return this.mapRefund(updated);
         }
 
-        // Permanently invalidate the ticket: REFUND_PENDING / REFUND_REQUESTED -> REFUNDED
-        if (refund.ticket_id) {
-          await refundsRepository.invalidateTicketForRefund(refund.ticket_id, client);
-
-          // Release seat quota if seated event
-          if (refund.session_seat_id) {
-            await refundsRepository.releaseSessionSeat(refund.session_seat_id, client);
-          }
-        } else if (refund.order_id) {
-          // If refund request is for the entire order, invalidate all tickets belonging to this order
-          await client.query(
-            `UPDATE tickets 
-             SET status = 'REFUNDED' 
-             WHERE order_item_id IN (SELECT id FROM order_items WHERE order_id = $1)
-               AND status IN ('VALID', 'REFUND_PENDING', 'REFUND_REQUESTED')`,
-            [refund.order_id],
-          );
-          // Release all session seats of this order
-          await client.query(
-            `UPDATE session_seats
-             SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL
-             WHERE order_id = $1`,
-            [refund.order_id],
+        // Automated Gateway API via PayOS:
+        // Phase 1: Transition refund to PROCESSING (REFUND_PROCESSING) while keeping ticket & inventory locked
+        if (
+          refund.execution_mode === 'PAYOS_AUTO' &&
+          refund.gateway_refund_ref &&
+          ['PROCESSING', 'REFUND_PROCESSING'].includes(refund.status) &&
+          !options.forceRetry
+        ) {
+          throw new AppError(
+            'Lệnh hoàn tiền qua PayOS đang được xử lý và chờ PayOS xác nhận. Vui lòng đồng bộ trạng thái hoặc chờ webhook từ PayOS.',
+            409,
+            ErrorCodes.CONFLICT,
           );
         }
 
-        // Check if all tickets for this order are now refunded/cancelled
-        const remainingActive = await refundsRepository.countActiveOrderTickets(refund.order_id, client);
-        if (remainingActive === 0) {
-          await client.query(
-            `UPDATE orders SET status = 'REFUNDED', updated_at = now() WHERE id = $1`,
-            [refund.order_id],
-          );
-        }
+        const nextRetryCount = refund.status === 'FAILED' ? Number(refund.retry_count || 0) + 1 : Number(refund.retry_count || 0);
+        const existingAudit = Array.isArray(refund.audit_trail) ? refund.audit_trail : [];
 
-        // Update refund request status to REFUNDED
-        const updated = await refundsRepository.updateStatus(
+        lockedRefund = await refundsRepository.updateStatus(
           refundId,
           {
-            status: 'REFUNDED',
-            refund_amount: payload.final_refund_amount || refund.refund_amount,
-            organizer_note: finalNote,
-            organizer_proof_url: finalProofUrl,
-            organizer_transaction_ref: finalTransactionRef,
+            status: 'PROCESSING',
+            execution_mode: 'PAYOS_AUTO',
             processed_by_id: reviewerId,
             reviewed_at: refund.reviewed_at || new Date(),
-            refunded_at: new Date(),
+            retry_count: nextRetryCount,
+            failure_code: null,
+            audit_trail: [
+              ...existingAudit,
+              {
+                role: userRole,
+                action: 'INITIATE_PAYOS_REFUND',
+                retry_count: nextRetryCount,
+                timestamp: new Date().toISOString(),
+              },
+            ],
           },
           client,
         );
 
+        paymentOrder = await refundsRepository.findPaymentOrderWithChannel(refund.order_id, client);
+        effectiveChannel = await this._resolvePayosChannelForRefund(refund, paymentOrder, client);
+
         await client.query('COMMIT');
-
-        // Notify customer of successful refund asynchronously in background (no delay for HTTP response)
-        setImmediate(() => {
-          const emailData = buildRefundConfirmationEmail(refund, updated, {
-            refundMethod: payload.refund_method,
-          });
-
-          notificationsService
-            .notifyCustomer(
-              refund.customer_id,
-              {
-                eventId: refund.event_id,
-                title: 'Hoàn tiền vé thành công',
-                content: `Yêu cầu hoàn tiền vé ${refund.ticket_code || 'đơn ' + refund.order_code} đã hoàn tất. Số tiền: ${Number(updated.refund_amount).toLocaleString('vi-VN')} VND.`,
-                type: 'PAYMENT',
-                metadata: {
-                  action_url: '/my-tickets',
-                  event_id: refund.event_id,
-                },
-              },
-              {
-                email: refund.customer_email,
-                subject: emailData.subject,
-                message: emailData.text,
-                html: emailData.html,
-              },
-            )
-            .catch((err) => logger.warn(`[NOTIFY_REFUND_SUCCESS_FAIL] ${err.message}`));
-        });
-
-        return this.mapRefund(updated);
+      } else {
+        throw new AppError('Hành động xử lý không hợp lệ (APPROVE, REJECT, REFUND).', 400, ErrorCodes.INVALID_INPUT);
       }
-
-      throw new AppError('Hành động xử lý không hợp lệ (APPROVE, REJECT, REFUND).', 400, ErrorCodes.INVALID_INPUT);
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
     } finally {
       client.release();
     }
+
+    // Phase 2: Execute PayOS Payout API OUTSIDE the DB transaction lock
+    const payosResult = await payosRefundService.processRefund({
+      refundRequest: lockedRefund,
+      paymentOrder,
+      channel: effectiveChannel,
+      amount: requestedAmount,
+      options,
+    });
+
+    // Phase 3: Persist PayOS outcome atomically with row lock & webhook race protection
+    const phase3Client = await db.getClient();
+    try {
+      await phase3Client.query('BEGIN');
+      const freshRefund = await refundsRepository.findByIdForUpdate(refundId, phase3Client);
+
+      const freshAudit = Array.isArray(freshRefund?.audit_trail) ? freshRefund.audit_trail : [];
+      const alreadyFinalizedByWebhook =
+        freshRefund?.status === 'REFUNDED' &&
+        freshAudit.some((e) => e && e.action === 'FINALIZE_REFUND_EFFECTS');
+
+      if (alreadyFinalizedByWebhook) {
+        await phase3Client.query('COMMIT');
+        return this.mapRefund(freshRefund);
+      }
+
+      if (!payosResult.success) {
+        await refundsRepository.updateStatus(
+          refundId,
+          {
+            status: 'FAILED',
+            failure_code: payosResult.errorCode || 'GATEWAY_ERROR',
+            organizer_note: payosResult.error,
+            processed_by_id: reviewerId,
+            reviewed_at: freshRefund?.reviewed_at || new Date(),
+            audit_trail: [
+              ...freshAudit,
+              {
+                role: 'SYSTEM',
+                action: 'PAYOS_REFUND_FAILED',
+                error_code: payosResult.errorCode || 'GATEWAY_ERROR',
+                error: payosResult.error,
+                timestamp: new Date().toISOString(),
+              },
+            ],
+          },
+          phase3Client,
+        );
+        await phase3Client.query('COMMIT');
+
+        throw new AppError(
+          payosResult.error,
+          400,
+          payosResult.errorCode || 'GATEWAY_ERROR',
+        );
+      }
+
+      if (payosResult.pendingConfirmation) {
+        const processingRefund = await refundsRepository.updateStatus(
+          refundId,
+          {
+            status: 'PROCESSING',
+            execution_mode: 'PAYOS_AUTO',
+            gateway_refund_ref: payosResult.payoutId || payosResult.referenceId || payosResult.transactionId,
+            organizer_transaction_ref: payosResult.transactionId || null,
+            organizer_note: finalNote || `Đã gửi lệnh chi hộ PayOS (${payosResult.transactionId || payosResult.payoutId}), đang chờ PayOS xác nhận hoàn tất.`,
+            processed_by_id: reviewerId,
+            reviewed_at: freshRefund?.reviewed_at || new Date(),
+            audit_trail: [
+              ...freshAudit,
+              {
+                role: 'SYSTEM',
+                action: 'PAYOS_REFUND_PROCESSING',
+                payout_id: payosResult.payoutId || null,
+                reference_id: payosResult.referenceId || null,
+                transaction_id: payosResult.transactionId || null,
+                timestamp: new Date().toISOString(),
+              },
+            ],
+          },
+          phase3Client,
+        );
+        await phase3Client.query('COMMIT');
+        return this.mapRefund(processingRefund);
+      }
+
+      const gatewayTxRef = payosResult.transactionId;
+      const gatewayRef = payosResult.payoutId || payosResult.referenceId || gatewayTxRef;
+      const completedNote = finalNote || `Đã hoàn tiền tự động qua PayOS (Mã GD: ${gatewayTxRef})`;
+
+      const { refund: updated, alreadyFinalized } = await this.finalizeRefundSuccessInTx(phase3Client, freshRefund, {
+        finalRefundAmount: requestedAmount,
+        note: completedNote,
+        proofUrl: finalProofUrl,
+        transactionRef: gatewayTxRef,
+        gatewayRef,
+        reviewerId,
+        actorRole: userRole,
+        source: 'PAYOS_AUTO',
+      });
+
+      await phase3Client.query('COMMIT');
+
+      if (!alreadyFinalized) {
+        this._dispatchRefundSuccessNotification(freshRefund, updated, payload.refund_method || 'PAYOS');
+      }
+
+      return this.mapRefund(updated);
+    } catch (error) {
+      await phase3Client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      phase3Client.release();
+    }
+  }
+
+  /**
+   * Handles PayOS Payout webhook asynchronously with strict HMAC verification & idempotency.
+   */
+  async handlePayosPayoutWebhook(payload = {}, headers = {}) {
+    const data = payload?.data || payload || {};
+    const signature = headers?.['x-signature'] || headers?.['X-Signature'] || payload?.signature;
+
+    const payoutId = data.id || null;
+    const referenceId = data.referenceId || data.reference || null;
+    const firstTx = Array.isArray(data.transactions) ? data.transactions[0] : null;
+    const txRef = firstTx?.id || firstTx?.reference || data.transactionId || data.transaction_id || null;
+    const refundId = data.refundId || data.refund_id || null;
+
+    if (!payoutId && !referenceId && !txRef && !refundId) {
+      throw new AppError('Thiếu mã tham chiếu hoàn tiền PayOS.', 400, ErrorCodes.INVALID_INPUT);
+    }
+
+    const matchedRefund = await refundsRepository.findByGatewayOrTransactionRef({
+      payoutId,
+      referenceId,
+      txRef,
+      refundId,
+    });
+
+    if (!matchedRefund) {
+      throw new AppError('Không tìm thấy yêu cầu hoàn tiền tương ứng.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    }
+
+    const checksumCandidates = [];
+    const paymentOrder = await refundsRepository.findPaymentOrderWithChannel(matchedRefund.order_id);
+    const effectiveChannel = await this._resolvePayosChannelForRefund(matchedRefund, paymentOrder);
+
+    const orgId = effectiveChannel?.organizer_id || paymentOrder?.organizer_id || matchedRefund.organizer_id;
+    if (orgId) {
+      try {
+        const organizerPaymentsService = require('../organizer-payments/organizerPayments.service');
+        const creds = await organizerPaymentsService.getDecryptedCredentials(orgId);
+        if (creds?.payout?.checksumKey) checksumCandidates.push(creds.payout.checksumKey);
+        if (creds?.checksumKey) checksumCandidates.push(creds.checksumKey);
+      } catch (_) {}
+    }
+
+    const tryDecryptKey = (rawVal, fieldName) => {
+      if (!rawVal) return null;
+      if (!fieldCrypto.isEncrypted(rawVal)) return rawVal;
+      for (const candidateOrg of [orgId, matchedRefund.organizer_id, matchedRefund.event_organizer_id, 'platform']) {
+        if (!candidateOrg) continue;
+        try {
+          const decrypted = fieldCrypto.decrypt(rawVal, candidateOrg, fieldName, { allowLegacy: true });
+          if (decrypted) return decrypted;
+        } catch (_) {}
+      }
+      return null;
+    };
+
+    const rawPayoutChecksum = tryDecryptKey(effectiveChannel?.payout_checksum_key_encrypted, 'payos_payout_checksum_key');
+    const rawInboundChecksum = tryDecryptKey(effectiveChannel?.checksum_key_encrypted, 'payos_checksum_key');
+    if (rawPayoutChecksum) checksumCandidates.push(rawPayoutChecksum);
+    if (rawInboundChecksum) checksumCandidates.push(rawInboundChecksum);
+    if (env.PLATFORM_PAYOS_CHECKSUM_KEY) checksumCandidates.push(env.PLATFORM_PAYOS_CHECKSUM_KEY);
+
+    const uniqueKeys = [...new Set(checksumCandidates.filter(Boolean))];
+    const signatureValid =
+      Boolean(signature) &&
+      uniqueKeys.some((key) => payosRefundService.verifyPayoutWebhookSignature(data, signature, key));
+
+    if (!signatureValid) {
+      logger.warn(`[PAYOS_PAYOUT_WEBHOOK] Invalid signature refundId=${matchedRefund.id}`);
+      throw new AppError('Invalid PayOS payout webhook signature', 400, ErrorCodes.INVALID_INPUT);
+    }
+
+    const client = await db.getClient();
+    let updatedRefund = null;
+    let shouldNotifySuccess = false;
+    let webhookStatusResult = 'PROCESSING';
+
+    try {
+      await client.query('BEGIN');
+
+      const lockedRefund = await refundsRepository.findByIdForUpdate(matchedRefund.id, client);
+      if (!lockedRefund) {
+        throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+      }
+
+      const existingAudit = Array.isArray(lockedRefund.audit_trail) ? lockedRefund.audit_trail : [];
+      const alreadyEffectsApplied = existingAudit.some(
+        (entry) => entry && entry.action === 'FINALIZE_REFUND_EFFECTS',
+      );
+
+      if (lockedRefund.status === 'REFUNDED' && alreadyEffectsApplied) {
+        await client.query('COMMIT');
+        return {
+          ok: true,
+          idempotent: true,
+          status: 'REFUNDED',
+          refund_id: lockedRefund.id,
+        };
+      }
+
+      const rawCode = data.code ?? payload.code;
+      const approvalState = String(data.approvalState || data.status || '').toUpperCase();
+      const txState = String(firstTx?.state || '').toUpperCase();
+
+      const failedStates = new Set(['FAILED', 'REJECTED', 'CANCELLED']);
+      const pendingStates = new Set(['PENDING', 'PROCESSING', 'DRAFTING', 'WAITING']);
+      const successStates = new Set(['COMPLETED', 'SUCCEEDED', 'SUCCESS', 'PAID']);
+
+      const isFailure =
+        failedStates.has(approvalState) ||
+        failedStates.has(txState) ||
+        (rawCode !== undefined && rawCode !== null && String(rawCode) !== '00' && String(rawCode) !== '0');
+
+      const isPending =
+        !isFailure &&
+        (pendingStates.has(approvalState) || pendingStates.has(txState));
+
+      const isSuccess =
+        !isFailure &&
+        !isPending &&
+        (successStates.has(approvalState) || successStates.has(txState) || String(rawCode) === '00');
+
+      if (isFailure) {
+        const failReason = firstTx?.errorMessage || data.desc || payload.desc || 'PayOS xác nhận giao dịch hoàn tiền thất bại.';
+        const failCode = firstTx?.errorCode || approvalState || txState || String(rawCode || 'PAYOS_FAILED');
+        updatedRefund = await refundsRepository.updateStatus(
+          lockedRefund.id,
+          {
+            status: 'FAILED',
+            failure_code: failCode,
+            organizer_note: failReason,
+            gateway_refund_ref: payoutId || referenceId || lockedRefund.gateway_refund_ref,
+            organizer_transaction_ref: txRef || lockedRefund.organizer_transaction_ref,
+            audit_trail: [
+              ...existingAudit,
+              {
+                role: 'SYSTEM',
+                action: 'PAYOS_WEBHOOK_FAILED',
+                failure_code: failCode,
+                reason: failReason,
+                timestamp: new Date().toISOString(),
+              },
+            ],
+          },
+          client,
+        );
+        webhookStatusResult = 'FAILED';
+      } else if (isSuccess) {
+        const resolvedTxRef = txRef || lockedRefund.organizer_transaction_ref || payoutId || referenceId;
+        const resolvedGatewayRef = payoutId || referenceId || lockedRefund.gateway_refund_ref || resolvedTxRef;
+        const { refund: finalized, alreadyFinalized } = await this.finalizeRefundSuccessInTx(client, lockedRefund, {
+          finalRefundAmount: data.amount || lockedRefund.refund_amount,
+          note: lockedRefund.organizer_note || `Đã hoàn tiền tự động qua PayOS (Mã GD: ${resolvedTxRef})`,
+          transactionRef: resolvedTxRef,
+          gatewayRef: resolvedGatewayRef,
+          actorRole: 'SYSTEM',
+          source: 'PAYOS_WEBHOOK',
+        });
+        updatedRefund = finalized;
+        shouldNotifySuccess = !alreadyFinalized;
+        webhookStatusResult = 'REFUNDED';
+      } else {
+        updatedRefund = await refundsRepository.updateStatus(
+          lockedRefund.id,
+          {
+            status: 'PROCESSING',
+            gateway_refund_ref: payoutId || referenceId || lockedRefund.gateway_refund_ref,
+            organizer_transaction_ref: txRef || lockedRefund.organizer_transaction_ref,
+            audit_trail: [
+              ...existingAudit,
+              {
+                role: 'SYSTEM',
+                action: 'PAYOS_WEBHOOK_PROCESSING',
+                approval_state: approvalState || null,
+                tx_state: txState || null,
+                timestamp: new Date().toISOString(),
+              },
+            ],
+          },
+          client,
+        );
+        webhookStatusResult = 'PROCESSING';
+      }
+
+      await client.query('COMMIT');
+
+      if (shouldNotifySuccess && updatedRefund) {
+        this._dispatchRefundSuccessNotification(matchedRefund, updatedRefund, 'PAYOS');
+      }
+
+      return {
+        ok: true,
+        idempotent: false,
+        status: webhookStatusResult,
+        refund_id: matchedRefund.id,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Manually or automatically syncs an in-flight PROCESSING refund with PayOS Payout status API.
+   */
+  async syncPayosRefundStatus(refundId, userId, userRole = 'ORGANIZER') {
+    const refund = await refundsRepository.findById(refundId);
+    if (!refund) {
+      throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    }
+
+    const roleUpper = String(userRole || '').toUpperCase();
+    if (roleUpper !== 'ADMIN' && roleUpper !== 'SUPER_ADMIN') {
+      const isOwner =
+        refund.organizer_id === userId ||
+        (refund.event_id && (await refundsRepository.isEventOwnedByUser(refund.event_id, userId)));
+      if (!isOwner) {
+        throw new AppError('Yêu cầu hoàn tiền không thuộc sự kiện của bạn.', 403, ErrorCodes.AUTH_FORBIDDEN);
+      }
+    }
+
+    if (!['PROCESSING', 'REFUND_PROCESSING'].includes(refund.status)) {
+      return this.mapRefund(refund);
+    }
+
+    const paymentOrder = await refundsRepository.findPaymentOrderWithChannel(refund.order_id);
+    const effectiveChannel = await this._resolvePayosChannelForRefund(refund, paymentOrder);
+    const organizerId = effectiveChannel?.organizer_id || paymentOrder?.organizer_id || refund.organizer_id;
+
+    const statusRes = await payosRefundService.getPayoutStatus({
+      payoutId: refund.gateway_refund_ref,
+      referenceId: refund.organizer_transaction_ref,
+      organizerId,
+      channel: effectiveChannel,
+    });
+
+    if (!statusRes.success || statusRes.state === 'UNKNOWN') {
+      throw new AppError(
+        statusRes.error || 'Không thể kiểm tra trạng thái giao dịch từ PayOS.',
+        400,
+        statusRes.errorCode || 'PAYOS_STATUS_ERROR',
+      );
+    }
+
+    const client = await db.getClient();
+    let updated = null;
+    let notify = false;
+
+    try {
+      await client.query('BEGIN');
+      const locked = await refundsRepository.findByIdForUpdate(refundId, client);
+      const audit = Array.isArray(locked?.audit_trail) ? locked.audit_trail : [];
+
+      if (locked.status === 'REFUNDED' && audit.some((e) => e?.action === 'FINALIZE_REFUND_EFFECTS')) {
+        await client.query('COMMIT');
+        return this.mapRefund(locked);
+      }
+
+      if (statusRes.state === 'COMPLETED') {
+        const res = await this.finalizeRefundSuccessInTx(client, locked, {
+          finalRefundAmount: locked.refund_amount,
+          note: `Đã hoàn tiền tự động qua PayOS (Mã GD: ${statusRes.transactionId || locked.organizer_transaction_ref})`,
+          transactionRef: statusRes.transactionId || locked.organizer_transaction_ref,
+          gatewayRef: statusRes.payoutId || locked.gateway_refund_ref,
+          actorRole: 'SYSTEM',
+          source: 'PAYOS_STATUS_SYNC',
+        });
+        updated = res.refund;
+        notify = !res.alreadyFinalized;
+      } else if (statusRes.state === 'FAILED') {
+        updated = await refundsRepository.updateStatus(
+          refundId,
+          {
+            status: 'FAILED',
+            failure_code: statusRes.errorCode || 'PAYOS_FAILED',
+            organizer_note: statusRes.error || 'Giao dịch chi hộ PayOS thất bại.',
+            audit_trail: [
+              ...audit,
+              {
+                role: 'SYSTEM',
+                action: 'PAYOS_STATUS_SYNC_FAILED',
+                error_code: statusRes.errorCode,
+                timestamp: new Date().toISOString(),
+              },
+            ],
+          },
+          client,
+        );
+      } else {
+        updated = locked;
+      }
+
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    if (notify && updated) {
+      this._dispatchRefundSuccessNotification(refund, updated, 'PAYOS');
+    }
+
+    return this.mapRefund(updated);
   }
 
   /**
@@ -638,6 +1247,8 @@ class RefundsService {
     const results = {
       total: refundIds.length,
       successCount: 0,
+      refundedCount: 0,
+      processingCount: 0,
       failedCount: 0,
       items: [],
     };
@@ -652,6 +1263,11 @@ class RefundsService {
           userRole,
         );
         results.successCount += 1;
+        if (item?.status === 'PROCESSING' || item?.status === 'REFUND_PROCESSING') {
+          results.processingCount += 1;
+        } else {
+          results.refundedCount += 1;
+        }
         results.items.push({ id: refundId, success: true, data: item });
       } catch (err) {
         results.failedCount += 1;
@@ -694,6 +1310,9 @@ class RefundsService {
       organizer_note: row.organizer_note,
       proof_url: signDocumentUrlForView(row.organizer_proof_url),
       transaction_ref: row.organizer_transaction_ref,
+      gateway_refund_ref: row.gateway_refund_ref,
+      failure_code: row.failure_code,
+      retry_count: Number(row.retry_count || 0),
       processed_by_id: row.processed_by_id,
       execution_mode: row.execution_mode,
       refund_destination_source: row.refund_destination_source,
@@ -789,6 +1408,8 @@ class RefundsService {
             session_end_time: data.session_end_time,
             final_price: data.ticket_final_price,
             unit_price: data.ticket_unit_price,
+            ticket_source: data.ticket_source,
+            payable_price: data.ticket_payable_price,
             refund_policy_snapshot: data.ticket_refund_policy_snapshot,
           }
         : null,
@@ -799,6 +1420,7 @@ class RefundsService {
         total_amount: data.order_total_amount,
         subtotal: data.order_subtotal,
         discount_amount: data.order_discount_amount,
+        refunded_amount: data.order_refunded_amount,
         platform_fee: data.order_platform_fee,
       },
       event: {

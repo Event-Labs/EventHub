@@ -75,11 +75,24 @@ class RefundRuleEngine {
     }
 
     // 2b. Zero amount / Free order check
-    if (order.status === 'CONFIRMED' || Number(order.total_amount) === 0 || (ticket && Number(ticket.payable_price) === 0)) {
+    const hasExplicitPayablePrice =
+      ticket &&
+      ticket.payable_price !== null &&
+      ticket.payable_price !== undefined &&
+      ticket.payable_price !== '';
+    const isExplicitFreeTicket =
+      ticket &&
+      (['FREE', 'FULLY_DISCOUNTED', 'COMPLIMENTARY'].includes(ticket.ticket_source) ||
+        (hasExplicitPayablePrice && Number(ticket.payable_price) === 0));
+
+    if (order.status === 'CONFIRMED' || Number(order.total_amount) === 0 || isExplicitFreeTicket) {
       return {
         eligible: false,
         reason: 'Vé hoặc đơn hàng miễn phí không thể tạo yêu cầu hoàn tiền. Vui lòng sử dụng tính năng hủy vé miễn phí.',
         errorCode: 'REFUND_NOT_APPLICABLE_FOR_FREE_ORDER',
+        actualPaid: 0,
+        refundableAmount: 0,
+        refundRate: 0,
       };
     }
 
@@ -103,7 +116,7 @@ class RefundRuleEngine {
         };
       }
 
-      if (ticket.status === 'REFUND_PENDING') {
+      if (['REFUND_PENDING', 'REFUND_REQUESTED', 'REFUND_PROCESSING'].includes(ticket.status)) {
         return {
           eligible: false,
           reason: 'Vé đang có yêu cầu hoàn tiền đang chờ ban tổ chức xem xét.',
@@ -148,7 +161,7 @@ class RefundRuleEngine {
 
     // 5. Active Refund Request check (BR-72)
     if (activeRefund) {
-      const activeStatuses = ['PENDING', 'APPROVED', 'PROCESSING', 'REFUNDED'];
+      const activeStatuses = ['PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED', 'REFUNDED'];
       if (activeStatuses.includes(activeRefund.status)) {
         return {
           eligible: false,
@@ -161,6 +174,8 @@ class RefundRuleEngine {
     // 6. Calculate Actual Paid Amount (BR-75, no platform fee in current business rule)
     let originalPrice = 0;
     let actualPaid = 0;
+    const totalAmount = Number(order.total_amount || order.order_total_amount || 0);
+    const alreadyRefundedAmount = Number(order.refunded_amount || order.order_refunded_amount || 0);
 
     if (ticket) {
       originalPrice = Number(
@@ -172,9 +187,10 @@ class RefundRuleEngine {
       );
       const subtotal = Number(order.subtotal || order.order_subtotal || 0);
       const discountAmount = Number(order.discount_amount || order.order_discount_amount || 0);
-      const totalAmount = Number(order.total_amount || order.order_total_amount || 0);
 
-      if (subtotal > 0 && discountAmount > 0) {
+      if (hasExplicitPayablePrice && Number(ticket.payable_price) > 0) {
+        actualPaid = Number(ticket.payable_price);
+      } else if (subtotal > 0 && discountAmount > 0) {
         // Phân bổ giảm giá khuyến mãi tương ứng cho vé này
         const ticketDiscount = Math.round((originalPrice / subtotal) * discountAmount);
         actualPaid = Math.max(0, originalPrice - ticketDiscount);
@@ -184,12 +200,33 @@ class RefundRuleEngine {
         actualPaid = originalPrice;
       }
 
-      if (totalAmount > 0 && actualPaid > totalAmount) {
-        actualPaid = totalAmount;
+      if (totalAmount > 0) {
+        const remainingRefundable = Math.max(0, totalAmount - alreadyRefundedAmount);
+        if (actualPaid > remainingRefundable) {
+          actualPaid = remainingRefundable;
+        }
+      }
+
+      if (actualPaid <= 0) {
+        return {
+          eligible: false,
+          reason:
+            alreadyRefundedAmount > 0
+              ? 'Đơn hàng này đã được hoàn tiền tối đa số tiền đã thanh toán.'
+              : 'Vé hoặc đơn hàng miễn phí không thể tạo yêu cầu hoàn tiền. Vui lòng sử dụng tính năng hủy vé miễn phí.',
+          errorCode:
+            alreadyRefundedAmount > 0
+              ? 'ORDER_ALREADY_FULLY_REFUNDED'
+              : 'REFUND_NOT_APPLICABLE_FOR_FREE_ORDER',
+          originalPrice,
+          actualPaid: 0,
+          refundableAmount: 0,
+          refundRate: 0,
+        };
       }
     } else {
       originalPrice = Number(order.subtotal || order.total_amount || 0);
-      actualPaid = Number(order.total_amount || 0);
+      actualPaid = Math.max(0, totalAmount - alreadyRefundedAmount);
     }
 
     // 7. Event Refund Policy checks & Policy Snapshot Priority

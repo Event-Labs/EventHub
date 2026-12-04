@@ -10,5 +10,6 @@ router.get('/', refundsController.getOrganizerRefunds);
 router.post('/batch-process', refundsController.batchProcessRefunds);
 router.get('/:id', refundsController.getRefundDetail);
 router.patch('/:id/process', refundsController.processRefund);
+router.post('/:id/sync-payos', refundsController.syncPayosRefundStatus);
 
 module.exports = router;

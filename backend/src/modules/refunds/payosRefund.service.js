@@ -278,23 +278,6 @@ class PayOSRefundService {
       }
     }
 
-    // 2. Check for mock/simulation in test or configured environment (KHÔNG BAO GIỜ mock ở production)
-    const isMockAllowed =
-      options.mockSuccess ||
-      process.env.NODE_ENV === 'test' ||
-      (process.env.NODE_ENV !== 'production' && process.env.PAYOS_MOCK_REFUND === 'true');
-
-    if (isMockAllowed && process.env.NODE_ENV !== 'production') {
-      const mockTxId = `MOCK_PAYOS_RF_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      logger.info(`[PAYOS_REFUND] Mock refund success refundId=${refundId} txId=${mockTxId}`);
-      return {
-        success: true,
-        transactionId: mockTxId,
-        providerOrderCode,
-        rawData: { code: '00', desc: 'Mock refund successful', mock: true },
-      };
-    }
-
     if (options.mockFailure) {
       const failReason = options.mockFailureReason || 'PayOS Gateway balance insufficient';
       logger.warn(`[PAYOS_REFUND] Mock refund failure refundId=${refundId} reason=${failReason}`);
@@ -302,6 +285,43 @@ class PayOSRefundService {
         success: false,
         error: failReason,
         errorCode: 'MOCK_GATEWAY_ERROR',
+      };
+    }
+
+    // 2. Check for mock/simulation in test or configured environment (KHÔNG BAO GIỜ mock ở production)
+    const isMockAllowed =
+      !options.liveHttp &&
+      (options.mockSuccess ||
+        options.mockProcessing ||
+        process.env.NODE_ENV === 'test' ||
+        (process.env.NODE_ENV !== 'production' && process.env.PAYOS_MOCK_REFUND === 'true'));
+
+    if (isMockAllowed && process.env.NODE_ENV !== 'production') {
+      if (options.mockProcessing) {
+        const mockPayoutId = `MOCK_PO_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const mockRefId = `RF_${String(refundId).replace(/-/g, '').slice(0, 12)}_${Date.now()}`;
+        logger.info(`[PAYOS_REFUND] Mock refund processing refundId=${refundId} payoutId=${mockPayoutId}`);
+        return {
+          success: true,
+          state: 'PROCESSING',
+          pendingConfirmation: true,
+          payoutId: mockPayoutId,
+          referenceId: mockRefId,
+          transactionId: mockPayoutId,
+          providerOrderCode,
+          rawData: { code: '00', desc: 'Mock payout processing', id: mockPayoutId, referenceId: mockRefId, approvalState: 'PROCESSING' },
+        };
+      }
+      const mockTxId = `MOCK_PAYOS_RF_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      logger.info(`[PAYOS_REFUND] Mock refund success refundId=${refundId} txId=${mockTxId}`);
+      return {
+        success: true,
+        state: 'COMPLETED',
+        pendingConfirmation: false,
+        payoutId: mockTxId,
+        transactionId: mockTxId,
+        providerOrderCode,
+        rawData: { code: '00', desc: 'Mock refund successful', mock: true },
       };
     }
 
@@ -494,12 +514,23 @@ class PayOSRefundService {
         json.data?.reference ||
         referenceId;
 
+      const payoutId = json.data?.id || null;
+      const approvalStateUpper = String(approvalState || '').toUpperCase();
+      const firstTxStateUpper = String(firstTxState || '').toUpperCase();
+      const pendingStates = new Set(['PENDING', 'PROCESSING', 'DRAFTING', 'WAITING']);
+      const isPendingConfirmation =
+        pendingStates.has(approvalStateUpper) || pendingStates.has(firstTxStateUpper);
+
       logger.info(
-        `[PAYOS_REFUND] PayOS refund succeeded refundId=${refundId} txId=${transactionId}`,
+        `[PAYOS_REFUND] PayOS refund accepted refundId=${refundId} txId=${transactionId} payoutId=${payoutId || 'none'} pendingConfirmation=${isPendingConfirmation}`,
       );
 
       return {
         success: true,
+        state: isPendingConfirmation ? 'PROCESSING' : 'COMPLETED',
+        pendingConfirmation: isPendingConfirmation,
+        payoutId,
+        referenceId: json.data?.referenceId || referenceId,
         transactionId,
         providerOrderCode,
         rawData: json.data || json,
@@ -522,6 +553,140 @@ class PayOSRefundService {
       };
     }
   }
+
+  /**
+   * Verifies PayOS Payout webhook signature (HMAC-SHA256) using constant-time comparison.
+   */
+  verifyPayoutWebhookSignature(data, signature, checksumKey) {
+    if (!data || !signature || !checksumKey) return false;
+    const expectedPayoutSig = createPayoutSignature(data, checksumKey);
+    const sigBuf = Buffer.from(String(signature).trim(), 'utf8');
+    const expectedBuf = Buffer.from(String(expectedPayoutSig), 'utf8');
+    if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return true;
+    }
+
+    const { verifyWebhookData } = require('../../infrastructure/payos/payos.client');
+    return verifyWebhookData(data, signature, checksumKey);
+  }
+
+  /**
+   * Queries PayOS Payout API (/v1/payouts/:id or ?referenceId=...) to confirm async payout state.
+   */
+  async getPayoutStatus({ payoutId, referenceId, organizerId, channel } = {}) {
+    if (!payoutId && !referenceId) {
+      return { success: false, error: 'Thiếu mã giao dịch chi hộ PayOS.', errorCode: 'MISSING_PAYOUT_REF' };
+    }
+
+    let activeClientId = null;
+    let activeApiKey = null;
+
+    if (organizerId) {
+      try {
+        const organizerPaymentsService = require('../organizer-payments/organizerPayments.service');
+        const creds = await organizerPaymentsService.getDecryptedCredentials(organizerId);
+        if (creds) {
+          if (creds.payout && !creds.payout.isSameAsInbound) {
+            activeClientId = creds.payout.clientId;
+            activeApiKey = creds.payout.apiKey;
+          } else {
+            activeClientId = creds.clientId;
+            activeApiKey = creds.apiKey;
+          }
+        }
+      } catch (err) {
+        logger.error(`[PAYOS_PAYOUT_STATUS] Failed to load creds for organizer ${organizerId}: ${err.message}`);
+      }
+    }
+
+    if (!activeClientId && channel) {
+      const hasDedicated = Boolean(channel.payout_client_id && channel.payout_api_key_encrypted);
+      activeClientId = hasDedicated ? channel.payout_client_id : channel.client_id;
+      const fieldCrypto = require('../../core/security/fieldCrypto');
+      const rawApi = hasDedicated ? channel.payout_api_key_encrypted : channel.api_key_encrypted;
+      activeApiKey = rawApi && fieldCrypto.isEncrypted(rawApi)
+        ? fieldCrypto.decrypt(rawApi, channel.organizer_id || organizerId, hasDedicated ? 'payos_payout_api_key' : 'payos_api_key', { allowLegacy: true })
+        : rawApi;
+    }
+
+    if (!activeClientId || !activeApiKey) {
+      return { success: false, error: 'Chưa cấu hình khóa kết nối PayOS để kiểm tra trạng thái chi hộ.', errorCode: 'PAYOS_CHANNEL_NOT_CONFIGURED' };
+    }
+
+    try {
+      const endpoint = payoutId && !String(payoutId).startsWith('RF_')
+        ? `${PAYOS_BASE_URL}/v1/payouts/${encodeURIComponent(payoutId)}`
+        : `${PAYOS_BASE_URL}/v1/payouts?referenceId=${encodeURIComponent(referenceId || payoutId)}`;
+
+      const response = await axios.get(endpoint, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-client-id': activeClientId,
+          'x-api-key': activeApiKey,
+        },
+        timeout: 12000,
+        validateStatus: () => true,
+        ...payoutAxiosConfig(),
+      });
+
+      const json = response.data || {};
+      const isHttpOk = response.status >= 200 && response.status < 300;
+      const isCodeOk = json.code === '00' || json.code === '0' || json.code === 0;
+      if (!isHttpOk || !isCodeOk) {
+        return {
+          success: false,
+          state: 'UNKNOWN',
+          error: json.desc || json.message || `HTTP ${response.status}`,
+          errorCode: json.code || `HTTP_${response.status}`,
+        };
+      }
+
+      const payoutData = Array.isArray(json.data?.payouts) ? json.data.payouts[0] : (json.data || {});
+      const approvalState = String(payoutData?.approvalState || '').toUpperCase();
+      const firstTx = payoutData?.transactions?.[0];
+      const txState = String(firstTx?.state || '').toUpperCase();
+      const transactionId = firstTx?.id || firstTx?.reference || payoutData?.id || payoutId || referenceId;
+
+      if (['FAILED', 'REJECTED', 'CANCELLED'].includes(approvalState) || ['FAILED', 'CANCELLED'].includes(txState)) {
+        return {
+          success: true,
+          state: 'FAILED',
+          transactionId,
+          payoutId: payoutData?.id || payoutId,
+          error: firstTx?.errorMessage || 'Giao dịch chi hộ PayOS thất bại.',
+          errorCode: firstTx?.errorCode || approvalState || txState,
+          rawData: payoutData,
+        };
+      }
+
+      if (['COMPLETED', 'SUCCEEDED'].includes(approvalState) && (!txState || ['SUCCEEDED', 'COMPLETED'].includes(txState))) {
+        return {
+          success: true,
+          state: 'COMPLETED',
+          transactionId,
+          payoutId: payoutData?.id || payoutId,
+          rawData: payoutData,
+        };
+      }
+
+      return {
+        success: true,
+        state: 'PROCESSING',
+        transactionId,
+        payoutId: payoutData?.id || payoutId,
+        rawData: payoutData,
+      };
+    } catch (err) {
+      return {
+        success: false,
+        state: 'UNKNOWN',
+        error: err.message,
+        errorCode: 'PAYOS_STATUS_QUERY_ERROR',
+      };
+    }
+  }
 }
 
 module.exports = new PayOSRefundService();
+module.exports.createPayoutSignature = createPayoutSignature;
+module.exports.resolveBankBin = resolveBankBin;

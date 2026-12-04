@@ -89,7 +89,13 @@ function buildTicketPayload(row) {
       let ticketDiscount = 0;
       let actualPaidPrice = unitPrice;
 
-      if (subtotal > 0 && orderDiscount > 0) {
+      if (row.payable_price !== null && row.payable_price !== undefined) {
+        actualPaidPrice = Number(row.payable_price);
+        ticketDiscount =
+          row.discount_allocated !== null && row.discount_allocated !== undefined
+            ? Number(row.discount_allocated)
+            : Math.max(0, unitPrice - actualPaidPrice);
+      } else if (subtotal > 0 && orderDiscount > 0) {
         ticketDiscount = Math.round((unitPrice / subtotal) * orderDiscount);
         actualPaidPrice = Math.max(0, unitPrice - ticketDiscount);
       } else if (totalAmount > 0 && totalAmount < unitPrice) {
@@ -297,7 +303,9 @@ function assertCheckInOpen(ticket) {
 function invalidTicketMessage(status) {
   if (status === 'USED') return 'Vé này đã được sử dụng.';
   if (status === 'CANCELLED') return 'Vé đã bị hủy hoặc không còn hợp lệ.';
-  if (status === 'REFUND_PENDING') return 'Vé đang trong quá trình xử lý hoàn tiền, không thể check-in.';
+  if (['REFUND_PENDING', 'REFUND_REQUESTED', 'REFUND_PROCESSING'].includes(status)) {
+    return 'Vé đang trong quá trình xử lý hoàn tiền, không thể check-in.';
+  }
   if (status === 'REFUNDED') return 'Vé đã được hoàn tiền, không còn hợp lệ để check-in.';
   return 'Vé không hợp lệ để check-in.';
 }
@@ -657,7 +665,16 @@ class TicketsService {
           success: false,
           message: invalidTicketMessage(status),
         });
-      } else if (['REFUND_REQUESTED', 'REFUND_PENDING', 'REFUNDED'].includes(status)) {
+      } else if (status === 'REFUNDED') {
+        await this.recordStaffScanLog(staffId, {
+          ticket,
+          qrCodeRaw,
+          action: 'verify',
+          result: 'INVALID',
+          success: false,
+          message: invalidTicketMessage(status),
+        });
+      } else if (['REFUND_REQUESTED', 'REFUND_PENDING', 'REFUND_PROCESSING'].includes(status)) {
         await this.recordStaffScanLog(staffId, {
           ticket,
           qrCodeRaw,

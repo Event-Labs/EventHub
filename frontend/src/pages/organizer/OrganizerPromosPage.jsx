@@ -122,6 +122,50 @@ function toLocalDateTimeInputValue(dateValue) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+function getCurrentMinuteStart() {
+  const now = new Date()
+  now.setSeconds(0, 0)
+  return now
+}
+
+function validatePromoTimeFields({
+  start_time,
+  end_time,
+  isEdit = false,
+  originalStartTime = '',
+  requireBoth = false,
+}) {
+  const timeErrors = {}
+  const currentMinuteStart = getCurrentMinuteStart()
+  const startDate = start_time ? new Date(start_time) : null
+  const endDate = end_time ? new Date(end_time) : null
+
+  if (!start_time) {
+    if (requireBoth) {
+      timeErrors.start_time = 'Vui lòng chọn thời gian bắt đầu hợp lệ'
+    }
+  } else if (Number.isNaN(startDate.getTime())) {
+    timeErrors.start_time = 'Thời gian bắt đầu không hợp lệ'
+  } else {
+    const isUnchangedEditStart = Boolean(isEdit && originalStartTime && start_time === originalStartTime)
+    if (!isUnchangedEditStart && startDate < currentMinuteStart) {
+      timeErrors.start_time = 'Thời gian bắt đầu phải từ thời điểm hiện tại trở đi, không được trong quá khứ'
+    }
+  }
+
+  if (!end_time) {
+    if (requireBoth) {
+      timeErrors.end_time = 'Vui lòng chọn thời gian kết thúc hợp lệ'
+    }
+  } else if (Number.isNaN(endDate.getTime())) {
+    timeErrors.end_time = 'Thời gian kết thúc không hợp lệ'
+  } else if (startDate && !Number.isNaN(startDate.getTime()) && endDate <= startDate) {
+    timeErrors.end_time = 'Thời gian kết thúc phải sau thời gian bắt đầu'
+  }
+
+  return timeErrors
+}
+
 function normalizeSearchText(value) {
   return String(value || '')
     .normalize('NFD')
@@ -222,6 +266,11 @@ export function OrganizerPromosPage() {
     [events],
   )
 
+  const originalEditStartTime = useMemo(
+    () => toLocalDateTimeInputValue(selectedPromo?.start_time),
+    [selectedPromo],
+  )
+
   const fetchData = useCallback(async (currentFilters) => {
     setLoading(true)
     try {
@@ -257,7 +306,7 @@ export function OrganizerPromosPage() {
     fetchData(newFilters)
   }
 
-  const validatePromoForm = () => {
+  const validatePromoForm = (isEdit = false) => {
     const errors = {}
     const codeError = getPromoCodeValidationError(formData.code)
     if (codeError) {
@@ -266,16 +315,23 @@ export function OrganizerPromosPage() {
     if (!formData.applyToAllEvents && !formData.eventIds?.length) {
       errors.eventIds = 'Vui lòng chọn ít nhất 1 sự kiện áp dụng'
     }
-    if (formData.start_time && formData.end_time && new Date(formData.start_time) >= new Date(formData.end_time)) {
-      errors.end_time = 'Thời gian kết thúc phải sau thời gian bắt đầu'
-    }
+    Object.assign(
+      errors,
+      validatePromoTimeFields({
+        start_time: formData.start_time,
+        end_time: formData.end_time,
+        isEdit,
+        originalStartTime: originalEditStartTime,
+        requireBoth: true,
+      }),
+    )
     setFormErrors(errors)
     return Object.keys(errors).length === 0
   }
 
   const handleCreate = async (e) => {
     e.preventDefault()
-    if (!validatePromoForm()) return
+    if (!validatePromoForm(false)) return
     if (eligibleEvents.length === 0) {
       toast.error('Chưa có sự kiện nào đã được duyệt, công khai và chưa kết thúc để tạo mã khuyến mãi.')
       return
@@ -305,7 +361,7 @@ export function OrganizerPromosPage() {
 
   const handleEdit = async (e) => {
     e.preventDefault()
-    if (!validatePromoForm()) return
+    if (!validatePromoForm(true)) return
 
     try {
       const submissionData = buildPromoSubmissionData(formData)
@@ -519,6 +575,7 @@ export function OrganizerPromosPage() {
         events={events}
         isEdit
         currentUsage={selectedPromo?.usage_percentage}
+        originalStartTime={originalEditStartTime}
       />
 
       <PromoDetailModal
@@ -626,10 +683,54 @@ function FormattedMoneyInput({ value, onChangeDigits, className, placeholder = '
   )
 }
 
-function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData, errors = {}, setErrors, events, isEdit, currentUsage }) {
+function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData, errors = {}, setErrors, events, isEdit, currentUsage, originalStartTime = '' }) {
   const [eventSearch, setEventSearch] = useState('')
   const fieldClass = 'mt-1.5 h-11 w-full rounded-lg border border-white/15 bg-[#0d172e] px-3 text-sm text-white font-medium outline-none transition focus:border-tertiary focus:ring-2 focus:ring-tertiary/15 placeholder:text-slate-400 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-slate-400'
   const errorFieldClass = 'border-error bg-error/5 ring-1 ring-error/20 text-white'
+  const currentMinDateTime = open ? toLocalDateTimeInputValue(getCurrentMinuteStart()) : ''
+  const startInputMin = !isEdit || (originalStartTime && originalStartTime >= currentMinDateTime)
+    ? currentMinDateTime
+    : undefined
+  const endInputMin = formData.start_time || (!isEdit ? currentMinDateTime : undefined)
+
+  const handleDateTimeChange = (field, e) => {
+    const nextValue = e.target.value
+    const hasBadInput = Boolean(e.target.validity?.badInput)
+    const nextFormData = { ...formData, [field]: nextValue }
+    setFormData(nextFormData)
+
+    if (typeof setErrors !== 'function') return
+
+    const nextTimeErrors = validatePromoTimeFields({
+      start_time: nextFormData.start_time,
+      end_time: nextFormData.end_time,
+      isEdit,
+      originalStartTime,
+      requireBoth: false,
+    })
+
+    if (hasBadInput && !nextValue) {
+      nextTimeErrors[field] =
+        field === 'start_time'
+          ? 'Thời gian bắt đầu không hợp lệ'
+          : 'Thời gian kết thúc không hợp lệ'
+    }
+
+    setErrors((prev) => {
+      const updated = { ...prev }
+      if (nextTimeErrors.start_time) {
+        updated.start_time = nextTimeErrors.start_time
+      } else {
+        delete updated.start_time
+      }
+      if (nextTimeErrors.end_time) {
+        updated.end_time = nextTimeErrors.end_time
+      } else {
+        delete updated.end_time
+      }
+      return updated
+    })
+  }
 
   useEffect(() => {
     if (!open) {
@@ -1012,9 +1113,10 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
               <span className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Thời gian bắt đầu</span>
               <input
                 type="datetime-local"
+                min={startInputMin}
                 className={`${fieldClass} ${errors.start_time ? errorFieldClass : ''}`}
                 value={formData.start_time}
-                onChange={(e) => setFormData({ ...formData, start_time: e.target.value })}
+                onChange={(e) => handleDateTimeChange('start_time', e)}
                 required
               />
               {errors.start_time && <p className="mt-1 text-xs font-medium text-error animate-in fade-in slide-in-from-top-1">{errors.start_time}</p>}
@@ -1024,9 +1126,10 @@ function PromoFormModal({ open, onClose, title, onSubmit, formData, setFormData,
               <span className="text-sm font-bold uppercase font-display tracking-tight text-white [html.light_&]:text-[#0D1B2A]">Thời gian kết thúc</span>
               <input
                 type="datetime-local"
+                min={endInputMin}
                 className={`${fieldClass} ${errors.end_time ? errorFieldClass : ''}`}
                 value={formData.end_time}
-                onChange={(e) => setFormData({ ...formData, end_time: e.target.value })}
+                onChange={(e) => handleDateTimeChange('end_time', e)}
                 required
               />
               {errors.end_time && <p className="mt-1 text-xs font-medium text-error animate-in fade-in slide-in-from-top-1">{errors.end_time}</p>}

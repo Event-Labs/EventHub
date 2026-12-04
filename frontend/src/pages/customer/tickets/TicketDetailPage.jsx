@@ -288,13 +288,14 @@ export function TicketDetailPage() {
         : null
   const isSessionEnded = sessionEndTime ? sessionEndTime <= Date.now() : false
   const canReviewEvent = (isCheckedIn || isSessionEnded || ticket.event?.status === 'COMPLETED') &&
-    ticket.status !== 'CANCELLED' && ticket.status !== 'REFUNDED' && ticket.status !== 'REFUND_PENDING' 
+    ticket.status !== 'CANCELLED' && ticket.status !== 'REFUNDED' && ticket.status !== 'REFUND_PENDING' && ticket.status !== 'REFUND_PROCESSING'
 
   const hasRefundInfo = Boolean(
     refundRequest ||
     ticket.status === 'REFUND_PENDING' ||
-    ticket.status === 'REFUNDED' ||
     ticket.status === 'REFUND_REQUESTED' ||
+    ticket.status === 'REFUND_PROCESSING' ||
+    ticket.status === 'REFUNDED' ||
     ticket.event?.status === 'CANCELLED'
   )
 
@@ -320,13 +321,13 @@ export function TicketDetailPage() {
 
       <div className="mt-6 grid gap-8 lg:grid-cols-[minmax(0,740px)_360px] lg:items-start relative">
         <aside className="order-2 space-y-6 lg:order-2 lg:sticky lg:top-32">
-          <Panel title={isEnglish ? 'Payment' : 'Thanh toán'} icon={ReceiptText}>
+          <Panel title={isEnglish ? 'Payment' : 'Thanh toán'}>
             <Info label={isEnglish ? 'Transaction Code' : 'Mã giao dịch'} value={ticket.payment?.transaction_code || (ticket.order?.status === 'CONFIRMED' ? (isEnglish ? 'Free' : 'Miễn phí') : 'N/A')} />
             <Info label={isEnglish ? 'Method' : 'Phương thức'} value={ticket.order?.payment_method === 'FREE' || ticket.order?.status === 'CONFIRMED' ? (isEnglish ? 'Free' : 'Miễn phí') : (ticket.payment?.provider || ticket.payment?.method || 'N/A')} />
             <Info label={isEnglish ? 'Total Payment' : 'Tổng thanh toán'} value={formatCurrency(ticket.order?.total_amount, isEnglish)} />
             <Info label={isEnglish ? 'Paid At' : 'Thanh toán lúc'} value={ticket.payment?.paid_at ? formatDateTime(ticket.payment?.paid_at, isEnglish) : (ticket.order?.status === 'CONFIRMED' ? formatDateTime(ticket.order?.created_at, isEnglish) : 'N/A')} />
           </Panel>
-          <Panel title={isEnglish ? 'Check-in Information' : 'Thông tin check-in'} icon={CheckCircle2}>
+          <Panel title={isEnglish ? 'Check-in Information' : 'Thông tin check-in'}>
             <Info label={isEnglish ? 'Status' : 'Trạng thái'} value={statusText(ticket, refundRequest, isEnglish)} />
             {ticket.status === 'EXPIRED' ? (
               <Info label={isEnglish ? 'Check-in' : 'Check-in'} value={isEnglish ? 'Closed due to expired ticket' : 'Đã đóng do vé hết hạn'} />
@@ -353,7 +354,7 @@ export function TicketDetailPage() {
                 <div className="flex flex-wrap items-center gap-3">
                   <span className={`rounded-full px-4 py-1.5 text-[10px] font-black tracking-widest uppercase backdrop-blur-md ${isTicketRefunded
                     ? 'bg-purple-500/20 text-purple-300 shadow-[0_0_10px_rgba(168,85,247,0.25)] border border-purple-500/40'
-                    : ticket.status === 'REFUND_PENDING' || ticket.status === 'REFUND_REQUESTED'
+                    : ticket.status === 'REFUND_PENDING' || ticket.status === 'REFUND_REQUESTED' || ticket.status === 'REFUND_PROCESSING'
                       ? 'bg-amber-500/25 text-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.3)] border border-amber-500/40'
                       : ticket.status === 'EXPIRED' || ticket.status === 'CANCELLED' || ticket.status === 'USED'
                         ? 'bg-slate-500/20 text-slate-300 border border-slate-500/30'
@@ -412,14 +413,14 @@ export function TicketDetailPage() {
                   <div className="py-8 text-center relative z-10">
                     <p className={`font-black text-sm uppercase tracking-wider drop-shadow-[0_0_10px_currentColor] ${isTicketRefunded
                       ? 'text-purple-400'
-                      : ticket.status === 'REFUND_PENDING' || ticket.status === 'REFUND_REQUESTED'
+                      : ticket.status === 'REFUND_PENDING' || ticket.status === 'REFUND_REQUESTED' || ticket.status === 'REFUND_PROCESSING'
                         ? 'text-amber-400'
                         : 'text-slate-400'
                       }`}>
                       {isTicketRefunded
                         ? (isEnglish ? 'This ticket has been refunded and is no longer valid' : 'Vé này đã được hoàn tiền thành công và không còn hiệu lực')
-                        : ticket.status === 'REFUND_PENDING' || ticket.status === 'REFUND_REQUESTED'
-                          ? (isEnglish ? 'Ticket has a pending refund request awaiting organizer review within 48h' : 'Vé đang có yêu cầu hoàn tiền đang chờ ban tổ chức xem xét trong vòng 48h')
+                        : ticket.status === 'REFUND_PENDING' || ticket.status === 'REFUND_REQUESTED' || ticket.status === 'REFUND_PROCESSING'
+                          ? (isEnglish ? 'Ticket is temporarily locked while the refund request is being processed' : 'Vé đang tạm khóa trong thời gian xử lý yêu cầu hoàn tiền')
                           : (isEnglish ? 'Ticket is expired or no longer valid for check-in' : 'Vé đã hết hạn hoặc không còn hợp lệ để check-in')}
                     </p>
 
@@ -846,7 +847,7 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
                       <div>
                         <span className="text-slate-400 font-medium">{isEnglish ? 'Actually Paid: ' : 'Thực tế đã trả: '}</span>
                         <span className="font-bold text-[#E6C17A] drop-shadow-[0_0_5px_rgba(201,154,71,0.3)]">
-                          {formatCurrency(previewData?.paid_amount ?? actualPaid, isEnglish)}
+                          {formatCurrency(previewData && Number(previewData.paid_amount) > 0 ? previewData.paid_amount : actualPaid, isEnglish)}
                         </span>
                       </div>
                       {ticket.session?.start_time && (
@@ -1070,7 +1071,7 @@ function Panel({ title, icon: Icon, children }) {
     <section className="glass-panel relative overflow-hidden rounded-[24px] border-primary/20 bg-slate-950/40 p-8 shadow-[0_8px_32px_0_rgba(6,182,212,0.15)]">
       <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_top_right,_var(--color-primary)_0%,_transparent_50%)] opacity-10" />
       <div className="mb-6 flex items-center gap-3 text-primary">
-        <Icon className="size-6 drop-shadow-[0_0_10px_rgba(6,182,212,0.5)]" />
+        {Icon && <Icon className="size-6 drop-shadow-[0_0_10px_rgba(6,182,212,0.5)]" />}
         <h2 className="font-display text-xl font-black uppercase tracking-widest text-white drop-shadow-sm">{title}</h2>
       </div>
       <div className="space-y-5">{children}</div>
@@ -1313,8 +1314,8 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
     switch (status) {
       case 'PENDING':
         return (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3.5 py-1 text-xs font-bold text-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.3)]">
-            <Clock3 className="size-3.5" /> {isEnglish ? 'Pending Review' : 'Đang chờ duyệt'}
+          <span className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/15 px-3.5 py-1 text-xs font-bold text-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.3)]">
+            {isEnglish ? 'Pending Review' : 'Đang chờ duyệt'}
           </span>
         )
       case 'CUSTOMER_INPUT':
@@ -1330,6 +1331,7 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
           </span>
         )
       case 'PROCESSING':
+      case 'REFUND_PROCESSING':
         return (
           <span className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-bold ${
             currentRefundRequest?.disputed
@@ -1339,7 +1341,13 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
             <Clock3 className="size-3.5" />
             {currentRefundRequest?.disputed
               ? (isEnglish ? 'Disputed (Under Review)' : 'Đang khiếu nại (Chờ kiểm tra)')
-              : (isEnglish ? 'Processing' : 'Đang xử lý hoàn tiền')}
+              : (isEnglish ? 'Processing via PayOS' : 'Đang xử lý hoàn tiền')}
+          </span>
+        )
+      case 'FAILED':
+        return (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/40 bg-red-500/15 px-3.5 py-1 text-xs font-bold text-red-300">
+            <AlertCircle className="size-3.5" /> {isEnglish ? 'Payout Failed (Awaiting Retry)' : 'Hoàn tiền thất bại (Chờ BTC xử lý lại)'}
           </span>
         )
       case 'REFUNDED':
@@ -1594,7 +1602,7 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-slate-400 font-medium shrink-0">{isEnglish ? 'Account No:' : 'Số TK:'}</span>
-                  <span className="font-mono font-bold text-amber-300 tracking-wider">
+                  <span className="font-mono font-bold text-white tracking-wider">
                     {currentRefundRequest.bank_account_number?.startsWith?.('enc.') ? '••••••••' : currentRefundRequest.bank_account_number}
                   </span>
                 </div>
@@ -1607,14 +1615,11 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
               {/* Action buttons if customer has not yet confirmed payout account */}
               {!isBankConfirmed && status !== 'REFUNDED' && status !== 'REJECTED' && (
                 <div className="mt-3.5 pt-3 border-t border-amber-500/25 space-y-2.5">
-                  <div className="flex items-start gap-2 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-xl p-2.5">
-                    <AlertCircle className="size-4 text-amber-400 shrink-0 mt-0.5" />
-                    <p className="leading-snug">
-                      {isEnglish
-                        ? 'Please verify if this payout bank info is correct so the organizer can proceed with the refund transfer.'
-                        : 'Vui lòng kiểm tra và xác nhận STK bên trên để Ban tổ chức có thể tiến hành chuyển khoản hoàn tiền.'}
-                    </p>
-                  </div>
+                  <p className="text-xs text-amber-200/90 leading-snug">
+                    {isEnglish
+                      ? 'Please verify if this payout bank info is correct so the organizer can proceed with the refund transfer.'
+                      : 'Vui lòng kiểm tra và xác nhận STK bên trên để Ban tổ chức có thể tiến hành chuyển khoản hoàn tiền.'}
+                  </p>
                   <div className="flex flex-col sm:flex-row items-center gap-2">
                     <button
                       type="button"
