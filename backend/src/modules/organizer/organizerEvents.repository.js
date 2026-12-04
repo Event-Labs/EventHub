@@ -582,22 +582,50 @@ class OrganizerEventsRepository {
       `
       SELECT e.id, e.status, e.start_time,
         COALESCE((
-          SELECT SUM(oi.quantity)
+          SELECT SUM(
+            CASE
+              WHEN o.status NOT IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED') THEN 0
+              WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+              WHEN o.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+              ELSE 0
+            END
+          )
           FROM order_items oi
           JOIN orders o ON o.id = oi.order_id
           JOIN ticket_types tt ON tt.id = oi.ticket_type_id
           JOIN event_sessions es ON es.id = tt.event_session_id
-          WHERE es.event_id = e.id AND o.status IN ('PAID', 'CONFIRMED')
+          LEFT JOIN LATERAL (
+            SELECT
+              COUNT(*)::int AS total_tickets,
+              COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+            FROM tickets t
+            WHERE t.order_item_id = oi.id
+          ) tk_agg ON true
+          WHERE es.event_id = e.id AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
         ), 0)::int AS paid_tickets,
         COALESCE((
           SELECT json_object_agg(sales.ticket_type_id, sales.paid_quantity)
           FROM (
             SELECT tt.id AS ticket_type_id,
-              COALESCE(SUM(oi.quantity) FILTER (WHERE o.status IN ('PAID', 'CONFIRMED')), 0)::int AS paid_quantity
+              COALESCE(SUM(
+                CASE
+                  WHEN o.status NOT IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED') THEN 0
+                  WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+                  WHEN o.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+                  ELSE 0
+                END
+              ), 0)::int AS paid_quantity
             FROM event_sessions es
             JOIN ticket_types tt ON tt.event_session_id = es.id
             LEFT JOIN order_items oi ON oi.ticket_type_id = tt.id
             LEFT JOIN orders o ON o.id = oi.order_id
+            LEFT JOIN LATERAL (
+              SELECT
+                COUNT(*)::int AS total_tickets,
+                COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+              FROM tickets t
+              WHERE t.order_item_id = oi.id
+            ) tk_agg ON true
             WHERE es.event_id = e.id
             GROUP BY tt.id
           ) sales

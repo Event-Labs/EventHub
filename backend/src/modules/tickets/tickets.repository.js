@@ -323,7 +323,7 @@ class TicketsRepository {
         )
         AND COALESCE(es.checkin_start_time, es.start_time) <= now()
         AND COALESCE(e.end_time, e.start_time) >= now()
-        AND o.status IN ('PAID', 'CONFIRMED')
+        AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
         ${conditions.length ? `AND ${conditions.join(' AND ')}` : ''}
       ORDER BY es.start_time DESC, t.created_at DESC
       LIMIT 25
@@ -404,11 +404,6 @@ class TicketsRepository {
       return 'SESSION_CANCELLED';
     }
 
-    // Section 8.2: Ticket REFUND_REQUESTED -> TICKET_REFUND_IN_PROGRESS (AC-SC-03)
-    if (lockedTicket.status === 'REFUND_REQUESTED') {
-      return 'TICKET_REFUND_IN_PROGRESS';
-    }
-
     // Section 8.2: Ticket already USED -> ALREADY_CHECKED_IN
     if (lockedTicket.status === 'USED') {
       return 'ALREADY_CHECKED_IN';
@@ -419,11 +414,17 @@ class TicketsRepository {
       return 'TICKET_NOT_VALID';
     }
 
+    // Section 8.2: Ticket REFUND_PENDING / REFUND_REQUESTED / REFUND_PROCESSING or open refund -> TICKET_REFUND_IN_PROGRESS
+    if (['REFUND_REQUESTED', 'REFUND_PENDING', 'REFUND_PROCESSING'].includes(lockedTicket.status) || lockedTicket.has_open_refund) {
+      return 'TICKET_REFUND_IN_PROGRESS';
+    }
+
     if (lockedTicket.status !== 'VALID') {
       return 'TICKET_NOT_VALID';
     }
 
-    if (!COMPLETED_ORDER_STATUSES.includes(lockedTicket.order_status)) {
+    // Allow REFUND_REQUESTED on order for sibling VALID tickets in partial-refund orders
+    if (![...COMPLETED_ORDER_STATUSES, 'REFUND_REQUESTED'].includes(lockedTicket.order_status)) {
       return 'INVALID_ORDER';
     }
 
@@ -488,6 +489,12 @@ class TicketsRepository {
           es.end_time AS session_end_time,
           COALESCE(es.checkin_start_time, es.start_time) AS checkin_start_time,
           o.status AS order_status,
+          EXISTS (
+            SELECT 1
+            FROM refund_requests rr
+            WHERE (rr.ticket_id = t.id OR (rr.ticket_id IS NULL AND rr.order_id = o.id))
+              AND rr.status IN ('PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED')
+          ) AS has_open_refund,
           EXISTS (
             SELECT 1
             FROM event_staffs staff_scope
@@ -608,7 +615,13 @@ class TicketsRepository {
           es.status AS session_status,
           es.end_time AS session_end_time,
           COALESCE(es.checkin_start_time, es.start_time) AS checkin_start_time,
-          o.status AS order_status
+          o.status AS order_status,
+          EXISTS (
+            SELECT 1
+            FROM refund_requests rr
+            WHERE (rr.ticket_id = t.id OR (rr.ticket_id IS NULL AND rr.order_id = o.id))
+              AND rr.status IN ('PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED')
+          ) AS has_open_refund
         FROM tickets t
         JOIN event_sessions es ON es.id = t.event_session_id
         JOIN order_items oi ON oi.id = t.order_item_id

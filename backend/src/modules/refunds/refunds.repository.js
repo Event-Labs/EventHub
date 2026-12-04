@@ -29,6 +29,10 @@ const REFUND_SELECT = `
   rr.disputed,
   rr.dispute_reason,
   rr.disputed_at,
+  rr.refund_code,
+  rr.gateway_refund_ref,
+  rr.failure_code,
+  rr.retry_count,
   rr.audit_trail,
   rr.requested_at,
   rr.reviewed_at,
@@ -47,10 +51,14 @@ const REFUND_SELECT = `
   o.total_amount AS order_total_amount,
   o.subtotal AS order_subtotal,
   o.discount_amount AS order_discount_amount,
+  o.refunded_amount AS order_refunded_amount,
+  o.promo_code_id AS order_promo_code_id,
   o.status AS order_status,
   t.ticket_code,
   t.status AS ticket_status,
   t.checked_in_at,
+  t.ticket_source AS ticket_source,
+  t.payable_price AS ticket_payable_price,
   t.refund_policy_snapshot AS ticket_refund_policy_snapshot,
   COALESCE(t.session_seat_id, oi.session_seat_id) AS session_seat_id,
   es.start_time AS session_start_time,
@@ -118,11 +126,14 @@ class RefundsRepository {
         o.total_amount AS order_total_amount,
         o.subtotal AS order_subtotal,
         o.discount_amount AS order_discount_amount,
+        o.refunded_amount AS order_refunded_amount,
         o.platform_fee AS order_platform_fee,
         t.id AS ticket_id,
         t.ticket_code,
         t.status AS ticket_status,
         t.checked_in_at,
+        t.ticket_source AS ticket_source,
+        t.payable_price AS ticket_payable_price,
         t.refund_policy_snapshot AS ticket_refund_policy_snapshot,
         COALESCE(t.session_seat_id, oi.session_seat_id) AS session_seat_id,
         e.id AS event_id,
@@ -160,11 +171,34 @@ class RefundsRepository {
       SELECT *
       FROM refund_requests
       WHERE ($1::uuid IS NULL OR order_id = $1)
-        AND ($2::uuid IS NULL OR ticket_id = $2)
-        AND status IN ('PENDING', 'APPROVED', 'PROCESSING', 'REFUNDED')
+        AND ($2::uuid IS NULL OR ticket_id = $2 OR ticket_id IS NULL)
+        AND status IN ('PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED', 'REFUNDED')
       LIMIT 1
       `,
       [orderId || null, ticketId || null],
+    );
+    return rows[0] || null;
+  }
+
+  async findByGatewayOrTransactionRef({ payoutId = null, referenceId = null, txRef = null, refundId = null } = {}, client = db, forUpdate = false) {
+    const refPrefixMatch = typeof referenceId === 'string' ? referenceId.match(/^RF_([0-9a-f]{12})(?:_|$)/i) : null;
+    const refundHexPrefix = refPrefixMatch ? refPrefixMatch[1].toLowerCase() : null;
+    const lockClause = forUpdate ? 'FOR UPDATE OF rr' : '';
+
+    const { rows } = await client.query(
+      `
+      SELECT ${REFUND_SELECT}
+      ${REFUND_JOINS}
+      WHERE ($1::text IS NOT NULL AND rr.id::text = $1)
+         OR ($2::text IS NOT NULL AND (rr.gateway_refund_ref = $2 OR rr.organizer_transaction_ref = $2))
+         OR ($3::text IS NOT NULL AND (rr.gateway_refund_ref = $3 OR rr.organizer_transaction_ref = $3 OR rr.refund_code = $3))
+         OR ($4::text IS NOT NULL AND (rr.gateway_refund_ref = $4 OR rr.organizer_transaction_ref = $4))
+         OR ($5::text IS NOT NULL AND REPLACE(rr.id::text, '-', '') LIKE ($5 || '%'))
+      ORDER BY rr.updated_at DESC NULLS LAST, rr.created_at DESC
+      ${lockClause}
+      LIMIT 1
+      `,
+      [refundId || null, payoutId || null, referenceId || null, txRef || null, refundHexPrefix || null],
     );
     return rows[0] || null;
   }
@@ -301,7 +335,7 @@ class RefundsRepository {
       `
       UPDATE tickets
       SET status = 'VALID'
-      WHERE id = $1 AND status = 'REFUND_PENDING'
+      WHERE id = $1 AND status IN ('REFUND_PENDING', 'REFUND_REQUESTED')
       RETURNING *
       `,
       [ticketId],
@@ -315,6 +349,7 @@ class RefundsRepository {
       UPDATE tickets
       SET status = 'REFUNDED'
       WHERE id = $1
+        AND status IN ('VALID', 'REFUND_PENDING', 'REFUND_REQUESTED')
       RETURNING *
       `,
       [ticketId],
@@ -322,7 +357,7 @@ class RefundsRepository {
     return rows[0] || null;
   }
 
-  async releaseSessionSeat(sessionSeatId, client = db) {
+  async releaseSessionSeat(sessionSeatId, orderId = null, client = db) {
     if (!sessionSeatId) return null;
     const { rows } = await client.query(
       `
@@ -332,9 +367,11 @@ class RefundsRepository {
           held_until = NULL,
           order_id = NULL
       WHERE id = $1
+        AND ($2::uuid IS NULL OR order_id = $2)
+        AND status != 'AVAILABLE'
       RETURNING *
       `,
-      [sessionSeatId],
+      [sessionSeatId, orderId],
     );
     return rows[0] || null;
   }
@@ -344,10 +381,13 @@ class RefundsRepository {
     const where = ['rr.customer_id = $1'];
 
     if (filters.status && filters.status !== 'ALL') {
-      if (filters.status.toUpperCase() === 'DISPUTED') {
+      const st = filters.status.toUpperCase();
+      if (st === 'DISPUTED') {
         where.push('rr.disputed = true');
+      } else if (st === 'PROCESSING' || st === 'REFUND_PROCESSING') {
+        where.push("rr.status IN ('PROCESSING', 'REFUND_PROCESSING')");
       } else {
-        params.push(filters.status.toUpperCase());
+        params.push(st);
         where.push(`rr.status = $${params.length}`);
       }
     }
@@ -397,10 +437,13 @@ class RefundsRepository {
     }
 
     if (filters.status && filters.status !== 'ALL') {
-      if (filters.status.toUpperCase() === 'DISPUTED') {
+      const st = filters.status.toUpperCase();
+      if (st === 'DISPUTED') {
         where.push('rr.disputed = true');
+      } else if (st === 'PROCESSING' || st === 'REFUND_PROCESSING') {
+        where.push("rr.status IN ('PROCESSING', 'REFUND_PROCESSING')");
       } else {
-        params.push(filters.status.toUpperCase());
+        params.push(st);
         where.push(`rr.status = $${params.length}`);
       }
     }
@@ -442,16 +485,21 @@ class RefundsRepository {
   async updateStatus(id, updates, client = db) {
     const sets = [];
     const values = [];
-    const addSet = (column, val) => {
+    const addSet = (column, val, cast = '') => {
       values.push(val);
-      sets.push(`${column} = $${values.length}`);
+      sets.push(`${column} = $${values.length}${cast}`);
     };
 
     if (updates.status !== undefined) addSet('status', updates.status);
     if (updates.refund_amount !== undefined) addSet('refund_amount', updates.refund_amount);
+    if (updates.execution_mode !== undefined) addSet('execution_mode', updates.execution_mode);
     if (updates.organizer_note !== undefined) addSet('organizer_note', updates.organizer_note);
     if (updates.organizer_proof_url !== undefined) addSet('organizer_proof_url', updates.organizer_proof_url);
     if (updates.organizer_transaction_ref !== undefined) addSet('organizer_transaction_ref', updates.organizer_transaction_ref);
+    if (updates.gateway_refund_ref !== undefined) addSet('gateway_refund_ref', updates.gateway_refund_ref);
+    if (updates.failure_code !== undefined) addSet('failure_code', updates.failure_code);
+    if (updates.retry_count !== undefined) addSet('retry_count', updates.retry_count);
+    if (updates.audit_trail !== undefined) addSet('audit_trail', JSON.stringify(updates.audit_trail), '::jsonb');
     if (updates.processed_by_id !== undefined) addSet('processed_by_id', updates.processed_by_id);
     if (updates.reviewed_at !== undefined) addSet('reviewed_at', updates.reviewed_at);
     if (updates.refunded_at !== undefined) addSet('refunded_at', updates.refunded_at);
@@ -477,7 +525,7 @@ class RefundsRepository {
       SELECT COUNT(*)::int AS count
       FROM tickets t
       JOIN order_items oi ON oi.id = t.order_item_id
-      WHERE oi.order_id = $1 AND t.status IN ('VALID', 'USED')
+      WHERE oi.order_id = $1 AND t.status IN ('VALID', 'USED', 'REFUND_PENDING', 'REFUND_REQUESTED')
       `,
       [orderId],
     );

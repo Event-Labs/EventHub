@@ -275,7 +275,7 @@ class OrganizerOrdersRepository {
       LEFT JOIN session_seats ss ON ss.id = COALESCE(t.session_seat_id, oi.session_seat_id)
       LEFT JOIN seats s ON s.id = ss.seat_id
       WHERE ${whereClause}
-        AND o.status IN ('PAID', 'CONFIRMED')
+        AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
         AND e.deleted_at IS NULL
       ORDER BY es.start_time ASC, t.attendee_name ASC
       LIMIT $${idx} OFFSET $${idx + 1}
@@ -290,7 +290,7 @@ class OrganizerOrdersRepository {
       JOIN event_sessions es ON es.id = t.event_session_id
       JOIN ticket_types tt ON tt.id = t.ticket_type_id
       WHERE ${whereClause}
-        AND o.status IN ('PAID', 'CONFIRMED')
+        AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
         AND e.deleted_at IS NULL
     `;
 
@@ -381,7 +381,7 @@ class OrganizerOrdersRepository {
       LEFT JOIN session_seats ss ON ss.id = COALESCE(t.session_seat_id, oi.session_seat_id)
       LEFT JOIN seats s ON s.id = ss.seat_id
       WHERE ${whereClause}
-        AND o.status IN ('PAID', 'CONFIRMED')
+        AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
         AND e.deleted_at IS NULL
       ORDER BY es.start_time ASC, t.attendee_name ASC
       `,
@@ -959,7 +959,7 @@ class OrganizerOrdersRepository {
           FROM orders o
           JOIN order_items oi ON oi.order_id = o.id
           WHERE oi.id = t.order_item_id
-            AND o.status IN ('PAID', 'CONFIRMED')
+            AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
         )
       `,
       ticketOpsParams,

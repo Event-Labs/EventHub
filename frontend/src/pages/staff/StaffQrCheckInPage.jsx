@@ -83,7 +83,7 @@ function ticketStatusLabel(ticket, isEnglish = false) {
   if (ticket?.status === 'VALID') return isEnglish ? 'Not Checked-in' : 'Chưa soát vé'
   if (ticket?.status === 'CANCELLED') return isEnglish ? 'Cancelled' : 'Đã hủy'
   if (ticket?.status === 'REFUNDED') return isEnglish ? 'Refunded' : 'Đã hoàn tiền'
-  if (ticket?.status === 'REFUND_PENDING') return isEnglish ? 'Refund Pending' : 'Đang hoàn tiền'
+  if (['REFUND_PENDING', 'REFUND_REQUESTED', 'REFUND_PROCESSING'].includes(ticket?.status)) return isEnglish ? 'Refund Pending' : 'Đang hoàn tiền'
   if (ticket?.status === 'EXPIRED') return isEnglish ? 'Expired' : 'Đã hết hạn'
   return isEnglish ? 'Invalid' : 'Không hợp lệ'
 }

@@ -63,6 +63,11 @@ export async function processOrganizerRefund(id, payload) {
   return response.data.data
 }
 
+export async function syncOrganizerRefundPayos(id) {
+  const response = await http.post(`/organizer/refunds/${id}/sync-payos`)
+  return response.data.data
+}
+
 export async function batchProcessOrganizerRefunds(payload) {
   const response = await http.post('/organizer/refunds/batch-process', payload)
   return response.data.data

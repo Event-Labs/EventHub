@@ -237,7 +237,7 @@ function buildUniversalTicketSvg(ticket, qrDataUrl = '', logoDataUrl = '', optio
     statusColor = '#DC2626';
     statusText = labels.statusCancelled;
     statusType = 'CANCELLED';
-  } else if (status === 'REFUND_PENDING' || status === 'REFUND_REQUESTED') {
+  } else if (status === 'REFUND_PENDING' || status === 'REFUND_REQUESTED' || status === 'REFUND_PROCESSING') {
     statusBg = '#FEF3C7';
     statusBorder = '#FCD34D';
     statusColor = '#B45309';

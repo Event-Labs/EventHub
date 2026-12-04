@@ -319,11 +319,24 @@ class EventsRepository {
       sold_by_tt AS (
         SELECT
           oi.ticket_type_id,
-          COALESCE(SUM(oi.quantity), 0)::int AS sold_quantity
+          COALESCE(SUM(
+            CASE
+              WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+              WHEN o.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+              ELSE 0
+            END
+          ), 0)::int AS sold_quantity
         FROM order_items oi
         JOIN orders o ON o.id = oi.order_id
+        LEFT JOIN LATERAL (
+          SELECT
+            COUNT(*)::int AS total_tickets,
+            COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+          FROM tickets t
+          WHERE t.order_item_id = oi.id
+        ) tk_agg ON true
         WHERE oi.ticket_type_id IN (SELECT id FROM event_ticket_types)
-          AND o.status IN ('PAID', 'CONFIRMED')
+          AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
         GROUP BY oi.ticket_type_id
       ),
       holds_by_tt AS (
@@ -548,8 +561,8 @@ class EventsRepository {
             JOIN orders o_sold ON o_sold.id = oi_sold.order_id
             LEFT JOIN tickets t_sold ON t_sold.order_item_id = oi_sold.id
             WHERE COALESCE(t_sold.session_seat_id, oi_sold.session_seat_id) = ss.id
-              AND o_sold.status IN ('PAID', 'CONFIRMED')
-              AND (t_sold.id IS NULL OR t_sold.status <> 'CANCELLED')
+              AND o_sold.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+              AND (t_sold.id IS NULL OR t_sold.status NOT IN ('CANCELLED', 'REFUNDED'))
           ) THEN 'SOLD'
           WHEN ss.status = 'HELD' AND ss.held_until <= now() THEN 'AVAILABLE'
           ELSE ss.status
@@ -678,7 +691,14 @@ class EventsRepository {
       unseated_usage AS (
         SELECT
           ti.ticket_type_id,
-          COALESCE(SUM(oi.quantity) FILTER (WHERE o.status IN ('PAID', 'CONFIRMED')), 0)::int AS sold_quantity,
+          COALESCE(SUM(
+            CASE
+              WHEN o.status NOT IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED') THEN 0
+              WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+              WHEN o.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+              ELSE 0
+            END
+          ), 0)::int AS sold_quantity,
           COALESCE((
             SELECT SUM(th.quantity)::int
             FROM ticket_holds th
@@ -689,6 +709,13 @@ class EventsRepository {
         FROM ticket_info ti
         LEFT JOIN order_items oi ON oi.ticket_type_id = ti.ticket_type_id
         LEFT JOIN orders o ON o.id = oi.order_id
+        LEFT JOIN LATERAL (
+          SELECT
+            COUNT(*)::int AS total_tickets,
+            COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+          FROM tickets t
+          WHERE t.order_item_id = oi.id
+        ) tk_agg ON true
         GROUP BY ti.ticket_type_id
       ),
       selected_seats AS (
@@ -702,8 +729,8 @@ class EventsRepository {
               JOIN orders o_sold ON o_sold.id = oi_sold.order_id
               LEFT JOIN tickets t_sold ON t_sold.order_item_id = oi_sold.id
               WHERE COALESCE(t_sold.session_seat_id, oi_sold.session_seat_id) = ss.id
-                AND o_sold.status IN ('PAID', 'CONFIRMED')
-                AND (t_sold.id IS NULL OR t_sold.status <> 'CANCELLED')
+                AND o_sold.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+                AND (t_sold.id IS NULL OR t_sold.status NOT IN ('CANCELLED', 'REFUNDED'))
             ) THEN 'SOLD'
               WHEN ss.status = 'HELD' AND ss.held_until <= now() THEN 'AVAILABLE'
             ELSE ss.status
@@ -800,8 +827,8 @@ class EventsRepository {
             JOIN orders o_sold ON o_sold.id = oi_sold.order_id
             LEFT JOIN tickets t_sold ON t_sold.order_item_id = oi_sold.id
             WHERE COALESCE(t_sold.session_seat_id, oi_sold.session_seat_id) = ss.id
-              AND o_sold.status IN ('PAID', 'CONFIRMED')
-              AND (t_sold.id IS NULL OR t_sold.status <> 'CANCELLED')
+              AND o_sold.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+              AND (t_sold.id IS NULL OR t_sold.status NOT IN ('CANCELLED', 'REFUNDED'))
           ) THEN 'SOLD'
           WHEN ss.status = 'HELD' AND ss.held_until <= now() THEN 'AVAILABLE'
           ELSE ss.status
@@ -1326,8 +1353,8 @@ class EventsRepository {
                 JOIN orders o_sold ON o_sold.id = oi_sold.order_id
                 LEFT JOIN tickets t_sold ON t_sold.order_item_id = oi_sold.id
                 WHERE COALESCE(t_sold.session_seat_id, oi_sold.session_seat_id) = ss.id
-                  AND o_sold.status IN ('PAID', 'CONFIRMED')
-                  AND (t_sold.id IS NULL OR t_sold.status <> 'CANCELLED')
+                  AND o_sold.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+                  AND (t_sold.id IS NULL OR t_sold.status NOT IN ('CANCELLED', 'REFUNDED'))
               ) AS has_paid_ticket
             FROM session_seats ss
             JOIN seats s ON s.id = ss.seat_id
@@ -1371,7 +1398,14 @@ class EventsRepository {
           const gaAvailabilityRes = await client.query(
             `
             SELECT
-              COALESCE(SUM(oi.quantity) FILTER (WHERE o.status IN ('PAID', 'CONFIRMED')), 0)::int AS sold_quantity,
+              COALESCE(SUM(
+                CASE
+                  WHEN o.status NOT IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED') THEN 0
+                  WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+                  WHEN o.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+                  ELSE 0
+                END
+              ), 0)::int AS sold_quantity,
               COALESCE((
                 SELECT SUM(th.quantity)::int
                 FROM ticket_holds th
@@ -1382,6 +1416,13 @@ class EventsRepository {
               ), 0) AS other_active_hold_quantity
             FROM order_items oi
             JOIN orders o ON o.id = oi.order_id
+            LEFT JOIN LATERAL (
+              SELECT
+                COUNT(*)::int AS total_tickets,
+                COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+              FROM tickets t
+              WHERE t.order_item_id = oi.id
+            ) tk_agg ON true
             WHERE oi.ticket_type_id = $1
             `,
             [item.ticket_type_id, sessionId],

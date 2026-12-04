@@ -4,6 +4,9 @@ const { protect } = require('../../middlewares/auth.middleware');
 
 const router = express.Router();
 
+// Public webhook endpoint for PayOS Payout confirmation (signature-verified)
+router.post('/payos/webhook', refundsController.payosPayoutWebhook);
+
 router.use(protect);
 
 router.post('/', refundsController.submitRefundRequest);

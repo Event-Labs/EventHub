@@ -64,6 +64,7 @@ export const STATUS_CONFIG_MAP = {
   PARTIALLY_REFUNDED: { label: 'Hoàn một phần', tone: 'green' },
   FAILED: { label: 'Thất bại', tone: 'red' },
   PROCESSING: { label: 'Đang xử lý', tone: 'amber' },
+  REFUND_PROCESSING: { label: 'Đang hoàn tiền (PayOS)', tone: 'amber' },
 
   // ─── Refunds ─────────────────────────────────────────────
   APPROVED: { label: 'Đã duyệt', tone: 'green' },

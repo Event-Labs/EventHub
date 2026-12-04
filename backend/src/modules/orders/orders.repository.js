@@ -8,6 +8,49 @@ const fieldCrypto = require('../../core/security/fieldCrypto');
 const { resolveBankBin, resolveBankName } = require('../../common/utils/bankHelper');
 const { COMPLETED_ORDER_STATUSES, TICKET_SOURCES } = require('./orders.constants');
 
+/**
+ * Distributes order-level discount proportionally across ticket slots with
+ * deterministic 1-VND remainder allocation (price DESC, slot index ASC).
+ */
+function allocateTicketPricing(ticketSlots, rawDiscountAmount, rawSubtotal) {
+  const totalDiscount = Math.max(0, Math.round(Number(rawDiscountAmount || 0)));
+  const computedSubtotal = ticketSlots.reduce((sum, s) => sum + Math.max(0, Math.round(Number(s.original_price || 0))), 0);
+  const orderSubtotal = Math.max(1, Math.round(Number(rawSubtotal || computedSubtotal || 0)));
+  let allocatedSum = 0;
+
+  ticketSlots.forEach((slot) => {
+    slot.original_price = Math.max(0, Math.round(Number(slot.original_price || 0)));
+    if (slot.original_price === 0) {
+      slot.discount_allocated = 0;
+      slot.payable_price = 0;
+      slot.ticket_source = 'FREE';
+    } else {
+      const alloc = Math.min(slot.original_price, Math.floor((totalDiscount * slot.original_price) / orderSubtotal));
+      slot.discount_allocated = alloc;
+      allocatedSum += alloc;
+    }
+  });
+
+  let remainder = totalDiscount - allocatedSum;
+  const discountableSlots = [...ticketSlots]
+    .filter((s) => s.original_price > 0 && s.discount_allocated < s.original_price)
+    .sort((a, b) => b.original_price - a.original_price || a.index - b.index);
+
+  for (let i = 0; i < discountableSlots.length && remainder > 0; i++) {
+    discountableSlots[i].discount_allocated += 1;
+    remainder -= 1;
+  }
+
+  ticketSlots.forEach((slot) => {
+    if (slot.original_price > 0) {
+      slot.payable_price = Math.max(0, slot.original_price - slot.discount_allocated);
+      slot.ticket_source = slot.payable_price === 0 ? 'FULLY_DISCOUNTED' : 'STANDARD';
+    }
+  });
+
+  return ticketSlots;
+}
+
 function validateIdempotencyPayload(existingOrder, { userId, eventId, promoCode, items }) {
   if (existingOrder.user_id && existingOrder.user_id !== userId) {
     throw new AppError('Khóa Idempotency không thuộc về tài khoản này.', 403, ErrorCodes.AUTH_FORBIDDEN);
@@ -566,8 +609,8 @@ class OrdersRepository {
                 JOIN orders o_sold ON o_sold.id = oi_sold.order_id
                 LEFT JOIN tickets t_sold ON t_sold.order_item_id = oi_sold.id
                 WHERE COALESCE(t_sold.session_seat_id, oi_sold.session_seat_id) = ss.id
-                  AND o_sold.status IN ('PAID', 'CONFIRMED')
-                  AND (t_sold.id IS NULL OR t_sold.status <> 'CANCELLED')
+                  AND o_sold.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+                  AND (t_sold.id IS NULL OR t_sold.status NOT IN ('CANCELLED', 'REFUNDED'))
               ) AS has_paid_ticket
             FROM session_seats ss
             JOIN seats s ON s.id = ss.seat_id
@@ -602,8 +645,8 @@ class OrdersRepository {
                   JOIN orders o_sold ON o_sold.id = oi_sold.order_id
                   LEFT JOIN tickets t_sold ON t_sold.order_item_id = oi_sold.id
                   WHERE COALESCE(t_sold.session_seat_id, oi_sold.session_seat_id) = ss.id
-                    AND o_sold.status IN ('PAID', 'CONFIRMED')
-                    AND (t_sold.id IS NULL OR t_sold.status <> 'CANCELLED')
+                    AND o_sold.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+                    AND (t_sold.id IS NULL OR t_sold.status NOT IN ('CANCELLED', 'REFUNDED'))
                 ) THEN 'SOLD'
                 WHEN ss.status = 'HELD' AND ss.held_until <= now() THEN 'AVAILABLE'
                 ELSE ss.status
@@ -725,7 +768,14 @@ class OrdersRepository {
           const availabilityResult = await client.query(
             `
             SELECT
-              COALESCE(SUM(oi.quantity) FILTER (WHERE o.status IN ('PAID', 'CONFIRMED')), 0)::int AS sold_quantity,
+              COALESCE(SUM(
+                CASE
+                  WHEN o.status NOT IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED') THEN 0
+                  WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+                  WHEN o.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+                  ELSE 0
+                END
+              ), 0)::int AS sold_quantity,
               COALESCE((
                 SELECT SUM(th.quantity)::int
                 FROM ticket_holds th
@@ -736,6 +786,13 @@ class OrdersRepository {
               ), 0) AS active_hold_quantity
             FROM order_items oi
             JOIN orders o ON o.id = oi.order_id
+            LEFT JOIN LATERAL (
+              SELECT
+                COUNT(*)::int AS total_tickets,
+                COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+              FROM tickets t
+              WHERE t.order_item_id = oi.id
+            ) tk_agg ON true
             WHERE oi.ticket_type_id = $1
             `,
             [item.ticket_type_id, userId],
@@ -882,7 +939,14 @@ class OrdersRepository {
           tt.sale_start,
           tt.sale_end,
           tt.is_seated,
-          COALESCE(SUM(oi.quantity) FILTER (WHERE o.status IN ('PAID', 'CONFIRMED')), 0)::int AS sold_quantity,
+          COALESCE(SUM(
+            CASE
+              WHEN o.status NOT IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED') THEN 0
+              WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+              WHEN o.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+              ELSE 0
+            END
+          ), 0)::int AS sold_quantity,
           COALESCE((
             SELECT SUM(th.quantity)::int
             FROM ticket_holds th
@@ -893,6 +957,13 @@ class OrdersRepository {
         FROM ticket_types tt
         LEFT JOIN order_items oi ON oi.ticket_type_id = tt.id
         LEFT JOIN orders o ON o.id = oi.order_id
+        LEFT JOIN LATERAL (
+          SELECT
+            COUNT(*)::int AS total_tickets,
+            COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+          FROM tickets t
+          WHERE t.order_item_id = oi.id
+        ) tk_agg ON true
         GROUP BY tt.id
       )
       SELECT
@@ -1177,8 +1248,8 @@ class OrdersRepository {
           JOIN order_items oi ON oi.id = t.order_item_id
           JOIN orders o ON o.id = oi.order_id
           WHERE oi.ticket_type_id = $1
-            AND o.status IN ('PAID', 'CONFIRMED')
-            AND t.status IN ('VALID', 'USED')
+            AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+            AND t.status IN ('VALID', 'USED', 'REFUND_PENDING', 'REFUND_REQUESTED')
           `,
           [tt.id],
         );
@@ -1543,7 +1614,14 @@ class OrdersRepository {
         const availabilityResult = await client.query(
           `
           SELECT
-            COALESCE(SUM(oi.quantity) FILTER (WHERE o.status IN ('PAID', 'CONFIRMED')), 0)::int AS sold_quantity,
+            COALESCE(SUM(
+              CASE
+                WHEN o.status NOT IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED') THEN 0
+                WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+                WHEN o.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+                ELSE 0
+              END
+            ), 0)::int AS sold_quantity,
             COALESCE((
               SELECT SUM(th.quantity)::int
               FROM ticket_holds th
@@ -1553,6 +1631,13 @@ class OrdersRepository {
             ), 0) AS active_hold_quantity
           FROM order_items oi
           JOIN orders o ON o.id = oi.order_id
+          LEFT JOIN LATERAL (
+            SELECT
+              COUNT(*)::int AS total_tickets,
+              COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+            FROM tickets t
+            WHERE t.order_item_id = oi.id
+          ) tk_agg ON true
           WHERE oi.ticket_type_id = $1
           `,
           [item.ticket_type_id],
@@ -2551,10 +2636,23 @@ class OrdersRepository {
         for (const ga of gaItems.rows) {
           const soldRes = await client.query(
             `
-            SELECT COALESCE(SUM(oi2.quantity), 0) AS sold_qty
+            SELECT COALESCE(SUM(
+              CASE
+                WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+                WHEN o2.status IN ('PAID', 'CONFIRMED') THEN oi2.quantity
+                ELSE 0
+              END
+            ), 0) AS sold_qty
             FROM order_items oi2
             JOIN orders o2 ON o2.id = oi2.order_id
-            WHERE oi2.ticket_type_id = $1 AND o2.status = 'PAID'
+            LEFT JOIN LATERAL (
+              SELECT
+                COUNT(*)::int AS total_tickets,
+                COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+              FROM tickets t
+              WHERE t.order_item_id = oi2.id
+            ) tk_agg ON true
+            WHERE oi2.ticket_type_id = $1 AND o2.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
             `,
             [ga.ticket_type_id],
           );
@@ -2659,6 +2757,7 @@ class OrdersRepository {
         SELECT
           oi.*,
           tt.event_session_id,
+          tt.price AS ticket_type_price,
           es.event_id,
           e.refund_policy AS event_refund_policy,
           e.require_attendee_info,
@@ -2674,35 +2773,57 @@ class OrdersRepository {
         [order.id],
       );
 
-      const ticketsToInsert = [];
+      const ticketSlots = [];
       for (const item of itemResult.rows) {
         if (item.existing_ticket_id) continue;
 
         const quantity = item.session_seat_id ? 1 : Number(item.quantity);
         const attendeeInfo = Array.isArray(item.attendee_info) ? item.attendee_info : [];
+        const unitPrice = Number(item.unit_price ?? item.ticket_type_price ?? 0);
         for (let index = 0; index < quantity; index += 1) {
           const attendee = item.require_attendee_info ? attendeeInfo[index] : null;
-          const code = ticketCode();
-          ticketsToInsert.push([
-            item.id,
-            item.event_id,
-            item.event_session_id,
-            item.ticket_type_id,
-            item.session_seat_id,
-            code,
-            code,
-            attendee?.name || null,
-            attendee?.email || null,
-            item.event_refund_policy ? JSON.stringify(item.event_refund_policy) : null,
-          ]);
+          ticketSlots.push({
+            order_item_id: item.id,
+            event_id: item.event_id,
+            event_session_id: item.event_session_id,
+            ticket_type_id: item.ticket_type_id,
+            session_seat_id: item.session_seat_id,
+            attendee_name: attendee?.name || null,
+            attendee_email: attendee?.email || null,
+            refund_policy_snapshot: item.event_refund_policy ? JSON.stringify(item.event_refund_policy) : null,
+            original_price: unitPrice,
+            index: ticketSlots.length,
+          });
         }
       }
+
+      allocateTicketPricing(ticketSlots, order.discount_amount, order.subtotal);
+
+      const ticketsToInsert = ticketSlots.map((slot) => {
+        const code = ticketCode();
+        return [
+          slot.order_item_id,
+          slot.event_id,
+          slot.event_session_id,
+          slot.ticket_type_id,
+          slot.session_seat_id,
+          code,
+          code,
+          slot.attendee_name,
+          slot.attendee_email,
+          slot.refund_policy_snapshot,
+          slot.ticket_source,
+          slot.original_price,
+          slot.discount_allocated,
+          slot.payable_price,
+        ];
+      });
 
       let issuedTickets = [];
       if (ticketsToInsert.length > 0) {
         const placeholders = ticketsToInsert.map((_, idx) => {
-          const o = idx * 10;
-          return `($${o + 1}, $${o + 2}, $${o + 3}, $${o + 4}, $${o + 5}, $${o + 6}, $${o + 7}, $${o + 8}, $${o + 9}, $${o + 10}::jsonb, 'VALID')`;
+          const o = idx * 14;
+          return `($${o + 1}, $${o + 2}, $${o + 3}, $${o + 4}, $${o + 5}, $${o + 6}, $${o + 7}, $${o + 8}, $${o + 9}, $${o + 10}::jsonb, 'VALID', $${o + 11}, $${o + 12}, $${o + 13}, $${o + 14})`;
         }).join(', ');
         const ticketResult = await client.query(
           `
@@ -2717,10 +2838,14 @@ class OrdersRepository {
             attendee_name,
             attendee_email,
             refund_policy_snapshot,
-            status
+            status,
+            ticket_source,
+            original_price,
+            discount_allocated,
+            payable_price
           )
           VALUES ${placeholders}
-          RETURNING id, ticket_code, status, created_at
+          RETURNING id, ticket_code, status, ticket_source, original_price, discount_allocated, payable_price, created_at
           `,
           ticketsToInsert.flat(),
         );
@@ -3110,8 +3235,8 @@ class OrdersRepository {
                 JOIN orders o_sold ON o_sold.id = oi_sold.order_id
                 LEFT JOIN tickets t_sold ON t_sold.order_item_id = oi_sold.id
                 WHERE COALESCE(t_sold.session_seat_id, oi_sold.session_seat_id) = ss.id
-                  AND o_sold.status IN ('PAID', 'CONFIRMED')
-                  AND (t_sold.id IS NULL OR t_sold.status <> 'CANCELLED')
+                  AND o_sold.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+                  AND (t_sold.id IS NULL OR t_sold.status NOT IN ('CANCELLED', 'REFUNDED'))
               ) AS has_confirmed_ticket
             FROM session_seats ss
             JOIN seats s ON s.id = ss.seat_id
@@ -3149,7 +3274,14 @@ class OrdersRepository {
           const availabilityResult = await client.query(
             `
             SELECT
-              COALESCE(SUM(oi.quantity) FILTER (WHERE o.status IN ('PAID', 'CONFIRMED')), 0)::int AS sold_quantity,
+              COALESCE(SUM(
+                CASE
+                  WHEN o.status NOT IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED') THEN 0
+                  WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+                  WHEN o.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+                  ELSE 0
+                END
+              ), 0)::int AS sold_quantity,
               COALESCE((
                 SELECT SUM(th.quantity)::int
                 FROM ticket_holds th
@@ -3160,6 +3292,13 @@ class OrdersRepository {
               ), 0) AS active_hold_quantity
             FROM order_items oi
             JOIN orders o ON o.id = oi.order_id
+            LEFT JOIN LATERAL (
+              SELECT
+                COUNT(*)::int AS total_tickets,
+                COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+              FROM tickets t
+              WHERE t.order_item_id = oi.id
+            ) tk_agg ON true
             WHERE oi.ticket_type_id = $1
             `,
             [item.ticket_type_id, userId],
@@ -3274,38 +3413,7 @@ class OrdersRepository {
       }
 
       // Proportional discount distribution: floor + remainder 1đ by price DESC, id ASC
-      const totalDiscount = Math.round(Number(discountAmount || 0));
-      const orderSubtotal = Math.max(1, Math.round(Number(subtotal || 0)));
-      let allocatedSum = 0;
-
-      ticketSlots.forEach((slot) => {
-        if (slot.original_price === 0) {
-          slot.discount_allocated = 0;
-          slot.payable_price = 0;
-          slot.ticket_source = 'FREE';
-        } else {
-          const alloc = Math.min(slot.original_price, Math.floor((totalDiscount * slot.original_price) / orderSubtotal));
-          slot.discount_allocated = alloc;
-          allocatedSum += alloc;
-        }
-      });
-
-      let remainder = totalDiscount - allocatedSum;
-      const discountableSlots = [...ticketSlots]
-        .filter((s) => s.original_price > 0 && s.discount_allocated < s.original_price)
-        .sort((a, b) => b.original_price - a.original_price || a.index - b.index);
-
-      for (let i = 0; i < discountableSlots.length && remainder > 0; i++) {
-        discountableSlots[i].discount_allocated += 1;
-        remainder -= 1;
-      }
-
-      ticketSlots.forEach((slot) => {
-        if (slot.original_price > 0) {
-          slot.payable_price = Math.max(0, slot.original_price - slot.discount_allocated);
-          slot.ticket_source = slot.payable_price === 0 ? 'FULLY_DISCOUNTED' : 'STANDARD';
-        }
-      });
+      allocateTicketPricing(ticketSlots, discountAmount, subtotal);
 
       // 7. Insert tickets
       const ticketsToInsert = ticketSlots.map((slot) => {

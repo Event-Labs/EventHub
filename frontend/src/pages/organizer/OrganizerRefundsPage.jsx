@@ -119,6 +119,8 @@ export function OrganizerRefundsPage() {
       // 1. Lọc theo trạng thái hoặc khiếu nại
       if (selectedStatus === 'DISPUTED') {
         if (!item.disputed) return false
+      } else if (selectedStatus === 'PROCESSING') {
+        if (!['PROCESSING', 'REFUND_PROCESSING'].includes(item.status)) return false
       } else if (selectedStatus !== 'ALL' && item.status !== selectedStatus) {
         return false
       }
@@ -198,8 +200,13 @@ export function OrganizerRefundsPage() {
       const cleanError = formatShortErrorMessage(uniqueErrors[0])
 
       if (res.successCount > 0 && res.failedCount === 0) {
-        // Tất cả thành công
-        toast.success(`Hoàn tiền thành công toàn bộ ${res.successCount} yêu cầu qua PayOS!`)
+        if (res.processingCount > 0 && res.refundedCount === 0) {
+          toast.info(`Đã gửi ${res.processingCount} lệnh hoàn tiền qua PayOS. Hệ thống đang chờ PayOS xác nhận hoàn tất.`)
+        } else if (res.processingCount > 0) {
+          toast.success(`Đã xử lý ${res.successCount} yêu cầu (${res.refundedCount} hoàn tất, ${res.processingCount} đang chờ PayOS xác nhận).`)
+        } else {
+          toast.success(`Hoàn tiền thành công toàn bộ ${res.successCount} yêu cầu qua PayOS!`)
+        }
         setSelectedIds([])
       } else if (res.successCount > 0 && res.failedCount > 0) {
         // Một phần thành công
@@ -227,7 +234,7 @@ export function OrganizerRefundsPage() {
       all: rawList.length,
       pending: rawList.filter((r) => r.status === 'PENDING').length,
       approved: rawList.filter((r) => r.status === 'APPROVED').length,
-      processing: rawList.filter((r) => r.status === 'PROCESSING').length,
+      processing: rawList.filter((r) => r.status === 'PROCESSING' || r.status === 'REFUND_PROCESSING').length,
       refunded: rawList.filter((r) => r.status === 'REFUNDED').length,
       disputed: rawList.filter((r) => Boolean(r.disputed)).length,
       rejected: rawList.filter((r) => r.status === 'REJECTED').length,

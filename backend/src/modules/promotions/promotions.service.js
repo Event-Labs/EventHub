@@ -217,11 +217,51 @@ class PromotionsService {
   }
 
   _assertValidTimeRange(data, existingPromo = null) {
-    const startTime = data.start_time || existingPromo?.start_time;
-    const endTime = data.end_time || existingPromo?.end_time;
+    const isCreate = !existingPromo;
+    const startTime = data.start_time !== undefined ? data.start_time : existingPromo?.start_time;
+    const endTime = data.end_time !== undefined ? data.end_time : existingPromo?.end_time;
 
-    if (startTime && endTime && new Date(startTime) >= new Date(endTime)) {
-      throw new AppError('Thời gian bắt đầu phải diễn ra trước thời gian kết thúc.', 400, ErrorCodes.INVALID_INPUT);
+    const currentMinuteStart = new Date();
+    currentMinuteStart.setSeconds(0, 0);
+
+    const startDate = startTime ? new Date(startTime) : null;
+    const endDate = endTime ? new Date(endTime) : null;
+
+    if (startDate && Number.isNaN(startDate.getTime())) {
+      throw new AppError('Thời gian bắt đầu không hợp lệ.', 400, ErrorCodes.INVALID_INPUT);
+    }
+    if (endDate && Number.isNaN(endDate.getTime())) {
+      throw new AppError('Thời gian kết thúc không hợp lệ.', 400, ErrorCodes.INVALID_INPUT);
+    }
+
+    if (isCreate) {
+      if (!startDate) {
+        throw new AppError('Vui lòng chọn thời gian bắt đầu.', 400, ErrorCodes.INVALID_INPUT);
+      }
+      if (startDate < currentMinuteStart) {
+        throw new AppError(
+          'Thời gian bắt đầu phải từ thời điểm hiện tại trở đi, không được trong quá khứ.',
+          400,
+          ErrorCodes.INVALID_INPUT,
+        );
+      }
+    } else if (data.start_time !== undefined && data.start_time !== null && startDate) {
+      const existingStart = existingPromo?.start_time ? new Date(existingPromo.start_time) : null;
+      const isUnchangedStart =
+        existingStart &&
+        !Number.isNaN(existingStart.getTime()) &&
+        Math.abs(startDate.getTime() - existingStart.getTime()) < 60000;
+      if (!isUnchangedStart && startDate < currentMinuteStart) {
+        throw new AppError(
+          'Thời gian bắt đầu phải từ thời điểm hiện tại trở đi, không được trong quá khứ.',
+          400,
+          ErrorCodes.INVALID_INPUT,
+        );
+      }
+    }
+
+    if (startDate && endDate && endDate <= startDate) {
+      throw new AppError('Thời gian kết thúc phải sau thời gian bắt đầu.', 400, ErrorCodes.INVALID_INPUT);
     }
   }
 

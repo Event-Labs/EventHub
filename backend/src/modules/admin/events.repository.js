@@ -185,11 +185,24 @@ class EventsAdminRepository {
           ORDER BY tt_inner.event_session_id, tt_inner.name, tt_inner.price, tt_inner.is_seated, tt_inner.created_at DESC
         ) tt
         LEFT JOIN LATERAL (
-          SELECT COALESCE(SUM(oi.quantity), 0)::int AS sold_quantity
+          SELECT COALESCE(SUM(
+            CASE
+              WHEN tk_agg.total_tickets > 0 THEN tk_agg.active_tickets
+              WHEN ord.status IN ('PAID', 'CONFIRMED') THEN oi.quantity
+              ELSE 0
+            END
+          ), 0)::int AS sold_quantity
           FROM order_items oi
           JOIN orders ord ON ord.id = oi.order_id
+          LEFT JOIN LATERAL (
+            SELECT
+              COUNT(*)::int AS total_tickets,
+              COUNT(*) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED'))::int AS active_tickets
+            FROM tickets t
+            WHERE t.order_item_id = oi.id
+          ) tk_agg ON true
           WHERE oi.ticket_type_id = tt.id
-            AND ord.status IN ('PAID', 'CONFIRMED')
+            AND ord.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
         ) sold ON true
       ) ticket_summary ON true
       WHERE e.id = $1
