@@ -2,15 +2,13 @@ import { useState, useEffect, useMemo } from 'react'
 import {
   Globe,
   AlertTriangle,
-  Archive,
-  ArchiveRestore,
   PlayCircle,
   PauseCircle,
   Trash2,
   RotateCcw,
-  ShieldAlert,
   Ticket,
   LayoutGrid,
+  X,
 } from 'lucide-react'
 import { fetchOrganizerEvent } from '@/services/organizerEvents.js'
 import { fetchSessionSeats } from '@/services/events.js'
@@ -115,20 +113,26 @@ export function ToggleHideConfirmModal({ event, onConfirm, onClose, loading }) {
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0b1329] p-6 shadow-2xl shadow-black/90 text-white">
-        <div className="flex items-start gap-3">
-          <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${isCurrentlyHidden ? 'bg-primary/15 text-primary' : 'bg-amber-500/15 text-amber-400'}`}>
-            {isCurrentlyHidden ? <ArchiveRestore className="size-5" /> : <Archive className="size-5" />}
-          </span>
-          <div>
+        <div>
+          <div className="flex items-center justify-between gap-4">
             <h3 className="text-xl font-black text-white">
               {isCurrentlyHidden ? 'Xác nhận hiện lại sự kiện' : 'Xác nhận tạm ẩn sự kiện'}
             </h3>
-            <p className="mt-1 text-sm text-slate-300">
-              {isCurrentlyHidden
-                ? 'Sự kiện sẽ được hiển thị công khai trở lại trên trang chủ và tìm kiếm.'
-                : 'Sự kiện sẽ bị ẩn khỏi trang chủ và kết quả tìm kiếm của khách hàng.'}
-            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={loading}
+              aria-label="Đóng modal"
+              className="grid size-8 shrink-0 place-items-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer [html.light_&]:text-slate-500 [html.light_&]:hover:bg-slate-200/60 [html.light_&]:hover:text-slate-800"
+            >
+              <X className="size-4" />
+            </button>
           </div>
+          {isCurrentlyHidden && (
+            <p className="mt-1 text-sm text-slate-300">
+              Sự kiện sẽ được hiển thị công khai trở lại trên trang chủ và tìm kiếm.
+            </p>
+          )}
         </div>
 
         <div className="mt-4 rounded-xl border border-white/10 bg-[#121c38] p-4">
@@ -154,20 +158,16 @@ export function ToggleHideConfirmModal({ event, onConfirm, onClose, loading }) {
         )}
 
         {/* Warning / Note */}
-        <div className={`mt-4 rounded-xl border p-3 text-xs ${
-          isCurrentlyHidden
-            ? 'border-primary/30 bg-primary/10 text-primary-200 [html.light_&]:border-[#C99A47]/40 [html.light_&]:bg-[#C99A47]/15 [html.light_&]:text-[#5c3e0a] font-medium'
-            : 'border-amber-500/30 bg-amber-500/10 text-amber-200 [html.light_&]:border-amber-500/40 [html.light_&]:bg-amber-500/15 [html.light_&]:text-amber-950 font-medium'
-        }`}>
-          {isCurrentlyHidden ? (
+        {isCurrentlyHidden ? (
+          <div className="mt-4 rounded-xl border p-3 text-xs border-primary/30 bg-primary/10 text-primary-200 [html.light_&]:border-[#C99A47]/40 [html.light_&]:bg-[#C99A47]/15 [html.light_&]:text-[#5c3e0a] font-medium">
             <p>💡 Người dùng có thể tìm thấy sự kiện và tiếp tục xem thông tin bình thường sau khi mở lại.</p>
-          ) : (
-            <div className="space-y-1">
-              <p>⚠️ <strong>Lưu ý:</strong> Khi tạm ẩn sự kiện, tính năng bán vé sẽ <strong>tự động tạm dừng</strong>.</p>
-              <p className="text-amber-300/80 [html.light_&]:text-amber-900 font-medium">Bạn cần hiện lại sự kiện trước nếu muốn tiếp tục mở bán vé cho khách hàng.</p>
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-1 text-xs leading-relaxed text-white [html.light_&]:text-[#0D1B2A]">
+            <p><strong className="font-semibold">Lưu ý:</strong> Khi tạm ẩn sự kiện, tính năng bán vé sẽ tự động tạm dừng.</p>
+            <p>Bạn cần hiện lại sự kiện trước nếu muốn tiếp tục mở bán vé cho khách hàng.</p>
+          </div>
+        )}
 
         <div className="mt-6 flex gap-3">
           <button
@@ -297,6 +297,31 @@ export function ToggleSalesConfirmModal({ event, onConfirm, onClose, loading }) 
     }
   }, [scope, selectedSessionId, seatedSessions])
 
+  const sessionInfoById = useMemo(() => {
+    const map = new Map()
+    ;(currentEvent?.sessions || []).forEach((s, idx) => {
+      const rawName = (s.session_name || s.name || '').trim()
+      const label = rawName
+        ? (/^phiên\s*\d+/i.test(rawName) ? rawName : `Phiên ${idx + 1}: ${rawName}`)
+        : `Phiên ${idx + 1}`
+      map.set(String(s.id), {
+        index: idx,
+        label,
+        timeStr: s.start_time ? formatModalDate(s.start_time) : '',
+      })
+    })
+    return map
+  }, [currentEvent?.sessions])
+
+  const orderedTicketTypes = useMemo(() => {
+    return [...ticketTypes].sort((a, b) => {
+      const sA = sessionInfoById.get(String(a.event_session_id))?.index ?? Number.MAX_SAFE_INTEGER
+      const sB = sessionInfoById.get(String(b.event_session_id))?.index ?? Number.MAX_SAFE_INTEGER
+      if (sA !== sB) return sA - sB
+      return Number(a.price || 0) - Number(b.price || 0)
+    })
+  }, [ticketTypes, sessionInfoById])
+
   // Active sales blocks
   const activeSpecificBlocks = (currentEvent?.sales_blocks || []).filter(
     (b) => !b.released_at && (b.metadata?.scope === 'SPECIFIC' || b.metadata?.ticket_type_id)
@@ -419,20 +444,26 @@ export function ToggleSalesConfirmModal({ event, onConfirm, onClose, loading }) 
       <div className={`w-full rounded-2xl border border-white/15 bg-[#0b1329] p-6 sm:p-7 shadow-2xl shadow-black/90 text-white my-8 transition-all duration-300 ${
         scope === 'SEATS' ? 'max-w-4xl' : 'max-w-2xl'
       }`}>
-        <div className="flex items-start gap-3">
-          <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${isCurrentlyPaused ? 'bg-emerald-500/15 text-emerald-400' : 'border border-[#C99A47]/35 bg-[#C99A47]/15 text-[#E6C17A]'}`}>
-            {isCurrentlyPaused ? <PlayCircle className="size-5" /> : <PauseCircle className="size-5" />}
-          </span>
-          <div>
+        <div>
+          <div className="flex items-center justify-between gap-4">
             <h3 className="text-xl font-black text-white">
               {isCurrentlyPaused ? 'Xác nhận mở bán lại vé' : 'Tạm dừng bán vé'}
             </h3>
-            <p className="mt-1 text-sm text-white">
-              {isCurrentlyPaused
-                ? 'Khách hàng có thể tiếp tục mua vé sau khi mở bán lại.'
-                : 'Tạm dừng bán toàn bộ sự kiện, theo loại vé hoặc tùy chọn trực tiếp từng vị trí trên sơ đồ ghế.'}
-            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={loading}
+              aria-label="Đóng modal"
+              className="grid size-8 shrink-0 place-items-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer [html.light_&]:text-slate-500 [html.light_&]:hover:bg-slate-200/60 [html.light_&]:hover:text-slate-800"
+            >
+              <X className="size-4" />
+            </button>
           </div>
+          {isCurrentlyPaused && (
+            <p className="mt-1 text-sm text-white">
+              Khách hàng có thể tiếp tục mua vé sau khi mở bán lại.
+            </p>
+          )}
         </div>
 
         <div className="mt-4 rounded-xl border border-white/10 bg-[#121c38] p-3.5">
@@ -692,9 +723,10 @@ export function ToggleSalesConfirmModal({ event, onConfirm, onClose, loading }) 
                   </div>
                 ) : (
                   <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                    {ticketTypes.map((tt) => {
+                    {orderedTicketTypes.map((tt) => {
                       const isTtPaused = pausedTicketIds.has(String(tt.id))
                       const isChecked = selectedTicketTypeIds.includes(String(tt.id))
+                      const sessionMeta = sessionInfoById.get(String(tt.event_session_id))
                       return (
                         <div
                           key={tt.id}
@@ -722,8 +754,16 @@ export function ToggleSalesConfirmModal({ event, onConfirm, onClose, loading }) 
                               className="size-4 rounded border-white/20 text-[#C99A47] focus:ring-[#C99A47] cursor-pointer"
                             />
                             <div className="min-w-0">
-                              <p className="text-sm font-bold text-white truncate">{tt.name}</p>
-                              <p className="text-xs text-slate-300">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <p className="text-sm font-bold text-white truncate">{tt.name}</p>
+                                {sessionMeta && (
+                                  <span className="shrink-0 rounded-md border border-[#C99A47]/30 bg-[#C99A47]/10 px-1.5 py-0.5 text-[11px] font-semibold text-[#E6C17A]">
+                                    {sessionMeta.label}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-300 mt-0.5">
+                                {sessionMeta?.timeStr ? `${sessionMeta.timeStr} • ` : ''}
                                 {tt.is_seated ? 'Ghế ngồi' : 'Vé đứng'}
                                 {tt.quantity ? ` • Tổng ${tt.quantity} vé` : ''}
                               </p>
@@ -767,35 +807,40 @@ export function ToggleSalesConfirmModal({ event, onConfirm, onClose, loading }) 
                   )}
                 </div>
                 <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
-                  {activeSpecificBlocks.map((b) => (
-                    <div
-                      key={b.id || b.metadata?.ticket_type_id}
-                      className="flex items-center justify-between rounded-lg bg-[#0b1329]/80 px-2.5 py-1.5 text-xs"
-                    >
-                      <div className="min-w-0 pr-2">
-                        <p className="font-semibold text-slate-200 truncate">
-                          {b.metadata?.ticket_type_name || 'Hạng vé cụ thể'}
-                        </p>
-                        {b.metadata?.reason && (
-                          <p className="text-[11px] text-slate-400 truncate">Lý do: {b.metadata.reason}</p>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onConfirm({
-                            action: 'RESUME_TICKET_TYPE',
-                            ticketTypeId: b.metadata?.ticket_type_id,
-                            ticketTypeName: b.metadata?.ticket_type_name,
-                          })
-                        }
-                        disabled={loading}
-                        className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25 transition disabled:opacity-50"
+                  {activeSpecificBlocks.map((b) => {
+                    const matchedTt = ticketTypes.find((t) => String(t.id) === String(b.metadata?.ticket_type_id))
+                    const sessionMeta = matchedTt ? sessionInfoById.get(String(matchedTt.event_session_id)) : null
+                    return (
+                      <div
+                        key={b.id || b.metadata?.ticket_type_id}
+                        className="flex items-center justify-between rounded-lg bg-[#0b1329]/80 px-2.5 py-1.5 text-xs"
                       >
-                        Mở bán lại
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0 pr-2">
+                          <p className="font-semibold text-slate-200 truncate">
+                            {b.metadata?.ticket_type_name || 'Hạng vé cụ thể'}
+                            {sessionMeta ? ` (${sessionMeta.label})` : ''}
+                          </p>
+                          {b.metadata?.reason && (
+                            <p className="text-[11px] text-slate-400 truncate">Lý do: {b.metadata.reason}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onConfirm({
+                              action: 'RESUME_TICKET_TYPE',
+                              ticketTypeId: b.metadata?.ticket_type_id,
+                              ticketTypeName: b.metadata?.ticket_type_name,
+                            })
+                          }
+                          disabled={loading}
+                          className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25 transition disabled:opacity-50"
+                        >
+                          Mở bán lại
+                        </button>
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
             )}
@@ -811,6 +856,7 @@ export function ToggleSalesConfirmModal({ event, onConfirm, onClose, loading }) 
                     const count = b.metadata?.count || (b.metadata?.seat_ids || []).length || 0
                     const labels = (b.metadata?.seat_labels || []).slice(0, 8).join(', ')
                     const hasMore = (b.metadata?.seat_labels || []).length > 8
+                    const sessionMeta = sessionInfoById.get(String(b.metadata?.session_id))
                     return (
                       <div
                         key={b.id}
@@ -819,6 +865,7 @@ export function ToggleSalesConfirmModal({ event, onConfirm, onClose, loading }) 
                         <div className="min-w-0 pr-2">
                           <p className="font-semibold text-slate-200 truncate">
                             {count} ghế {labels ? `(${labels}${hasMore ? '...' : ''})` : ''}
+                            {sessionMeta ? ` • ${sessionMeta.label}` : ''}
                           </p>
                           {b.metadata?.reason && (
                             <p className="text-[11px] text-slate-400 truncate">Lý do: {b.metadata.reason}</p>
@@ -863,17 +910,15 @@ export function ToggleSalesConfirmModal({ event, onConfirm, onClose, loading }) 
         ) : null}
 
         {!isHidden && (
-          <div className={`mt-4 rounded-xl border p-3.5 text-sm font-medium ${
-            isCurrentlyPaused
-              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200 [html.light_&]:border-emerald-600/40 [html.light_&]:bg-emerald-500/15 [html.light_&]:text-emerald-950'
-              : 'border-[#C99A47]/35 bg-[#C99A47]/12 text-white [html.light_&]:border-[#C99A47]/50 [html.light_&]:bg-[#C99A47]/15 [html.light_&]:text-[#0D1B2A]'
-          }`}>
-            {isCurrentlyPaused ? (
+          isCurrentlyPaused ? (
+            <div className="mt-4 rounded-xl border p-3.5 text-sm font-medium border-emerald-500/30 bg-emerald-500/10 text-emerald-200 [html.light_&]:border-emerald-600/40 [html.light_&]:bg-emerald-500/15 [html.light_&]:text-emerald-950">
               <p>Các loại vé và ghế còn số lượng sẽ ngay lập tức mở cho khách hàng đặt mua.</p>
-            ) : (
-              <p>Các giao dịch thanh toán hoặc giữ chỗ đang diễn ra sẽ không bị ảnh hưởng. Người mua mới sẽ thấy trạng thái &quot;Tạm dừng bán&quot; đối với loại vé hoặc vị trí ghế đã chọn.</p>
-            )}
-          </div>
+            </div>
+          ) : (
+            <p className="mt-4 text-sm leading-relaxed text-white [html.light_&]:text-[#0D1B2A]">
+              <strong className="font-semibold">Lưu ý:</strong> Các giao dịch thanh toán hoặc giữ chỗ đang diễn ra sẽ không bị ảnh hưởng. Người mua mới sẽ thấy trạng thái &quot;Tạm dừng bán&quot; đối với loại vé hoặc vị trí ghế đã chọn.
+            </p>
+          )
         )}
 
         <div className="mt-6 flex gap-3">
@@ -950,20 +995,26 @@ export function CancelOrRequestCancelModal({ event, onConfirm, onClose, loading,
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-sm overflow-y-auto">
       <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-[#0b1329] p-6 sm:p-7 shadow-2xl shadow-black/90 text-white my-8">
-        <div className="flex items-start gap-3">
-          <span className={`grid size-11 shrink-0 place-items-center rounded-xl ${hasPaidOrders ? 'bg-amber-500/15 text-amber-400' : 'bg-rose-500/15 text-rose-400'}`}>
-            {hasPaidOrders ? <ShieldAlert className="size-6" /> : <AlertTriangle className="size-6" />}
-          </span>
-          <div>
+        <div>
+          <div className="flex items-center justify-between gap-4">
             <h3 className="text-xl font-black text-white">
               {hasPaidOrders ? 'Gửi yêu cầu hủy sự kiện' : 'Xác nhận hủy sự kiện'}
             </h3>
-            <p className="mt-1 text-xs text-slate-300">
-              {hasPaidOrders
-                ? 'Sự kiện đã phát sinh đơn hàng. Cần gửi yêu cầu và cam kết hoàn tiền để Admin phê duyệt.'
-                : 'Sự kiện chưa bán được vé nào. Bạn có thể hủy trực tiếp ngay lập tức.'}
-            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={loading}
+              aria-label="Đóng modal"
+              className="grid size-8 shrink-0 place-items-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer [html.light_&]:text-slate-500 [html.light_&]:hover:bg-slate-200/60 [html.light_&]:hover:text-slate-800"
+            >
+              <X className="size-4" />
+            </button>
           </div>
+          {!hasPaidOrders && (
+            <p className="mt-1 text-xs text-slate-300">
+              Sự kiện chưa bán được vé nào. Bạn có thể hủy trực tiếp ngay lập tức.
+            </p>
+          )}
         </div>
 
         <div className="mt-4 rounded-xl border border-white/10 bg-[#121c38] p-4">

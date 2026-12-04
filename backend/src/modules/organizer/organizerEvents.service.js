@@ -154,6 +154,22 @@ function mapEvent(row) {
     };
   });
 
+  const refundPolicyRaw =
+    typeof row.refund_policy === 'string'
+      ? JSON.parse(row.refund_policy)
+      : row.refund_policy || {};
+  const signedPermitFiles = Array.isArray(refundPolicyRaw.permit_files)
+    ? mapPermitFilesForView(refundPolicyRaw.permit_files)
+    : refundPolicyRaw.permit_files;
+  const signedPolicyFileUrl = refundPolicyRaw.policy_file_url
+    ? signDocumentUrlForView(refundPolicyRaw.policy_file_url)
+    : refundPolicyRaw.policy_file_url;
+  const refundPolicy = {
+    ...refundPolicyRaw,
+    ...(signedPermitFiles !== undefined ? { permit_files: signedPermitFiles } : {}),
+    ...(signedPolicyFileUrl !== undefined ? { policy_file_url: signedPolicyFileUrl } : {}),
+  };
+
   return {
     ...row,
     venue_name: venueName,
@@ -168,19 +184,8 @@ function mapEvent(row) {
         ? Number(seatingRulesRaw.max_tickets_per_order)
         : 10,
     },
-    refund_policy: (() => {
-      const parsed =
-        typeof row.refund_policy === 'string'
-          ? JSON.parse(row.refund_policy)
-          : row.refund_policy || {};
-      if (Array.isArray(parsed.permit_files)) {
-        return {
-          ...parsed,
-          permit_files: mapPermitFilesForView(parsed.permit_files),
-        };
-      }
-      return parsed;
-    })(),
+    permits: Array.isArray(signedPermitFiles) ? signedPermitFiles : [],
+    refund_policy: refundPolicy,
     sessions: mappedSessions,
     ticket_types: eventTicketTypes,
   };
