@@ -19,7 +19,7 @@ import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { fetchAdminServersHealth } from '@/services/adminServerHealth.js'
 import { Panel } from './AdminComponents.jsx'
 
-const POLL_INTERVAL_MS = 10_000
+const POLL_INTERVAL_MS = 5_000
 
 function formatUptime(uptimeSec, isEnglish = false) {
   if (uptimeSec === null || uptimeSec === undefined) return '—'
@@ -176,15 +176,15 @@ function classifyFetchError(err, isEnglish = false) {
       isBackendUnreachable: true,
       statusCode: status || null,
       title: isEnglish
-        ? 'Backend system is currently unresponsive'
-        : 'Hệ thống backend hiện không phản hồi',
+        ? 'Server system is currently unresponsive'
+        : 'Hệ thống máy chủ hiện không phản hồi',
       detail: isEnglish
         ? status
-          ? `Gateway returned HTTP ${status}. All backend instances may be down.`
-          : 'Unable to establish a network connection to the backend server.'
+          ? `Unable to reach the server cluster (HTTP ${status}). All servers may be offline or under maintenance.`
+          : 'Unable to establish a network connection to the server system or the request timed out.'
         : status
-          ? `Cổng kết nối trả về HTTP ${status}. Toàn bộ máy chủ backend có thể đang ngưng hoạt động.`
-          : 'Không thể kết nối mạng tới máy chủ backend hoặc yêu cầu đã quá thời gian chờ.',
+          ? `Không thể kết nối tới cụm máy chủ (mã lỗi ${status}). Toàn bộ máy chủ có thể đang ngưng hoạt động hoặc bảo trì.`
+          : 'Không thể thiết lập kết nối tới hệ thống máy chủ hoặc yêu cầu đã quá thời gian chờ.',
     }
   }
 
@@ -546,7 +546,6 @@ export function ServerHealthMonitor() {
   const [healthData, setHealthData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [realtimeEnabled, setRealtimeEnabled] = useState(false)
   const [fetchError, setFetchError] = useState(null)
 
   const mountedRef = useRef(true)
@@ -588,23 +587,16 @@ export function ServerHealthMonitor() {
       loadHealth()
     }, 0)
 
-    return () => {
-      mountedRef.current = false
-      clearTimeout(initialTimer)
-    }
-  }, [loadHealth])
-
-  useEffect(() => {
-    if (!realtimeEnabled) return undefined
-
     const timerId = setInterval(() => {
       loadHealth()
     }, POLL_INTERVAL_MS)
 
     return () => {
+      mountedRef.current = false
+      clearTimeout(initialTimer)
       clearInterval(timerId)
     }
-  }, [realtimeEnabled, loadHealth])
+  }, [loadHealth])
 
   const backendServers = healthData?.servers || []
   const aiServers = healthData?.aiServers || []
@@ -644,7 +636,7 @@ export function ServerHealthMonitor() {
                 <Badge tone={summaryBadgeTone}>
                   {fetchError?.isBackendUnreachable
                     ? isEnglish
-                      ? 'Backend Unreachable'
+                      ? 'System Unreachable'
                       : 'Hệ thống mất kết nối'
                     : isEnglish
                       ? `${summary.up}/${summary.total} Servers Online`
@@ -653,58 +645,22 @@ export function ServerHealthMonitor() {
               )}
             </div>
             <p className="mt-0.5 text-xs font-medium text-subtle">
-              {realtimeEnabled
-                ? isEnglish
-                  ? `Auto-refreshing every 10s · Last updated: ${checkedAtLabel}`
-                  : `Đang tự động cập nhật mỗi 10s · Cập nhật lúc: ${checkedAtLabel}`
-                : isEnglish
-                  ? `Manual check mode · Last updated: ${checkedAtLabel}`
-                  : `Chế độ kiểm tra thủ công · Cập nhật lúc: ${checkedAtLabel}`}
+              {isEnglish
+                ? `Auto-refreshing every 5s · Last updated: ${checkedAtLabel}`
+                : `Đang tự động cập nhật mỗi 5s · Cập nhật lúc: ${checkedAtLabel}`}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={realtimeEnabled}
-            onClick={() => setRealtimeEnabled((prev) => !prev)}
-            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition cursor-pointer ${
-              realtimeEnabled
-                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 [html.light_&]:border-emerald-400 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700'
-                : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-100 [html.light_&]:text-slate-700'
-            }`}
-          >
+          <span className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-bold text-emerald-300 [html.light_&]:border-emerald-300 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700">
             <span
               className={`size-2 rounded-full ${
-                fetchError?.isBackendUnreachable
-                  ? 'bg-rose-500'
-                  : realtimeEnabled
-                    ? 'bg-emerald-400 animate-pulse'
-                    : 'bg-slate-400'
+                fetchError?.isBackendUnreachable ? 'bg-rose-500' : 'bg-emerald-400 animate-pulse'
               }`}
             />
-            <span>
-              {realtimeEnabled
-                ? isEnglish
-                  ? 'Auto-refresh: ON (10s)'
-                  : 'Tự động làm mới: BẬT (10s)'
-                : isEnglish
-                  ? 'Auto-refresh: OFF'
-                  : 'Tự động làm mới: TẮT'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => loadHealth({ manual: true })}
-            disabled={refreshing || loading}
-            className="inline-flex items-center gap-2 rounded-xl border border-[#C99A47]/40 bg-[#C99A47]/15 px-3.5 py-2 text-xs font-bold text-[#E6C17A] transition hover:bg-[#C99A47]/25 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer [html.light_&]:border-[#C99A47] [html.light_&]:bg-[#C99A47]/15 [html.light_&]:text-[#854d0e]"
-          >
-            <RefreshCw className={`size-3.5 ${refreshing || loading ? 'animate-spin' : ''}`} />
-            <span>{isEnglish ? 'Refresh Now' : 'Làm mới ngay'}</span>
-          </button>
+            <span>{isEnglish ? 'Live · 5s' : 'Tự động · 5s'}</span>
+          </span>
         </div>
       </div>
 
@@ -754,8 +710,8 @@ export function ServerHealthMonitor() {
           </p>
           <p className="mt-1 text-xs text-subtle">
             {isEnglish
-              ? 'Configure SERVER_NODES and AI_SERVER_NODES in backend environment settings.'
-              : 'Vui lòng cấu hình biến môi trường SERVER_NODES và AI_SERVER_NODES ở backend.'}
+              ? 'No servers are currently registered in the system configuration.'
+              : 'Chưa có máy chủ nào được đăng ký trong cấu hình hệ thống.'}
           </p>
         </div>
       ) : (
@@ -767,7 +723,7 @@ export function ServerHealthMonitor() {
                 <div className="flex items-center gap-2">
                   <Server className="size-4 text-cyan-400 [html.light_&]:text-cyan-700" />
                   <h3 className="text-sm font-extrabold uppercase tracking-wider text-white [html.light_&]:text-[#0D1B2A]">
-                    {isEnglish ? 'Backend Servers' : 'Máy chủ Backend'}
+                    {isEnglish ? 'Application Servers' : 'Máy chủ Ứng dụng'}
                   </h3>
                 </div>
                 <Badge tone={getSummaryTone(backendSummary)}>
