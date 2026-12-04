@@ -206,12 +206,12 @@ function getSummaryTone(summary) {
   return 'amber'
 }
 
-function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
+function ServerCard({ server, isEnglish, isAi = false }) {
   const isUp = server.status === 'UP'
   const isOllamaOnly = isAi && server.metricsSource === 'ollama'
   const ramColors = getUsageColor(server.ramUsagePercent)
   const cpuColors = getUsageColor(server.cpuUsagePercent)
-  const ramWidth = Math.min(100, Math.max(0, Number(server.ramUsagePercent) || 0))
+  const cpuWidth = Math.min(100, Math.max(0, Number(server.cpuUsagePercent) || 0))
   const platformLabel = formatPlatformLabel(server.platform)
   const hasCpuPercent =
     server.cpuUsagePercent !== null &&
@@ -305,7 +305,7 @@ function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
                 isUp ? 'bg-emerald-300 [html.light_&]:bg-emerald-600' : 'bg-rose-300 [html.light_&]:bg-rose-600'
               }`}
             />
-            {isUp ? (isEnglish ? 'Online' : 'Hoạt động') : isEnglish ? 'Offline' : 'Ngưng hoạt động'}
+            {isUp ? (isEnglish ? 'Online' : 'Trực tuyến') : isEnglish ? 'Offline' : 'Ngoại tuyến'}
           </Badge>
         </div>
 
@@ -314,33 +314,33 @@ function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
           <div className="mt-4 space-y-2.5">
             {/* Latency Row */}
             <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-xl border border-white/5 bg-white/[0.03] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
-                <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
+              <div className="rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
                   <Activity className="size-3" />
-                  <span>{isEnglish ? 'Network Ping' : 'Độ trễ mạng'}</span>
+                  <span>{isEnglish ? 'Network Ping' : 'Ping mạng'}</span>
                 </div>
-                <p className={`mt-0.5 text-sm font-black ${getLatencyColor(server.pingMs)}`}>
+                <p className={`mt-0.5 text-sm font-black tabular-nums ${getLatencyColor(server.pingMs)}`}>
                   {server.pingMs} ms
                 </p>
               </div>
 
               {isOllamaOnly ? (
-                <div className="rounded-xl border border-white/5 bg-white/[0.03] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
-                  <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
+                <div className="rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
                     <Bot className="size-3" />
-                    <span>{isEnglish ? 'AI Models' : 'Mô hình AI'}</span>
+                    <span>{isEnglish ? 'Model Registry' : 'Kho mô hình'}</span>
                   </div>
-                  <p className="mt-0.5 text-sm font-black text-violet-300 [html.light_&]:text-violet-700">
-                    {server.modelsCount ?? 0} {isEnglish ? 'models' : 'mô hình'}
+                  <p className="mt-0.5 text-sm font-black tabular-nums text-violet-300 [html.light_&]:text-violet-700">
+                    {server.modelsCount ?? 0} {isEnglish ? 'ready' : 'sẵn sàng'}
                   </p>
                 </div>
               ) : (
-                <div className="rounded-xl border border-white/5 bg-white/[0.03] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
-                  <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
+                <div className="rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
                     <Gauge className="size-3" />
-                    <span>{isEnglish ? 'App Latency' : 'Độ trễ ứng dụng'}</span>
+                    <span>{isEnglish ? 'API Processing' : 'Xử lý API'}</span>
                   </div>
-                  <p className={`mt-0.5 text-sm font-black ${getLatencyColor(server.avgAppLatencyMs)}`}>
+                  <p className={`mt-0.5 text-sm font-black tabular-nums ${getLatencyColor(server.avgAppLatencyMs)}`}>
                     {server.avgAppLatencyMs} ms
                   </p>
                 </div>
@@ -371,9 +371,9 @@ function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
                     <div>
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
-                          {isEnglish ? 'GPU Load' : 'Tải GPU'}
+                          {isEnglish ? 'GPU Utilization' : 'Hiệu suất GPU'}
                         </span>
-                        <span className={`font-black ${hasGpuUtil ? gpuUtilColors.text : 'text-slate-400'}`}>
+                        <span className={`font-black tabular-nums ${hasGpuUtil ? gpuUtilColors.text : 'text-slate-400'}`}>
                           {hasGpuUtil ? `${gpu.utilizationPercent}%` : '—'}
                         </span>
                       </div>
@@ -393,7 +393,7 @@ function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
                         <span className="font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
                           VRAM
                         </span>
-                        <span className={`font-black ${gpu?.memoryUsagePercent !== null && gpu?.memoryUsagePercent !== undefined ? gpuVramColors.text : 'text-violet-200 [html.light_&]:text-violet-900'}`}>
+                        <span className={`font-black tabular-nums ${gpu?.memoryUsagePercent !== null && gpu?.memoryUsagePercent !== undefined ? gpuVramColors.text : 'text-violet-200 [html.light_&]:text-violet-900'}`}>
                           {hasGpuVramTotal && hasGpuVramUsed
                             ? `${formatVramMb(gpu.memoryUsedMb)} / ${formatVramMb(gpu.memoryTotalMb)} (${gpu.memoryUsagePercent}%)`
                             : hasGpuVramUsed
@@ -412,12 +412,14 @@ function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
                     </div>
 
                     {Array.isArray(server.loadedModels) && server.loadedModels.length > 0 && (
-                      <p className="truncate text-[11px] font-medium text-violet-200/85 [html.light_&]:text-violet-800">
-                        {isEnglish ? 'Active:' : 'Đang nạp:'}{' '}
-                        <span className="font-bold">
+                      <div className="flex items-center gap-1.5 pt-0.5 text-[11px] text-violet-200/85 [html.light_&]:text-violet-800">
+                        <span className="shrink-0 font-medium text-slate-400 [html.light_&]:text-slate-500">
+                          {isEnglish ? 'Active model:' : 'Đang chạy:'}
+                        </span>
+                        <span className="truncate rounded-md border border-violet-400/25 bg-violet-500/15 px-1.5 py-0.5 font-bold text-violet-200 [html.light_&]:border-violet-200 [html.light_&]:bg-white [html.light_&]:text-violet-800">
                           {server.loadedModels.map((m) => m.name).join(', ')}
                         </span>
-                      </p>
+                      </div>
                     )}
                   </div>
                 ) : (
@@ -430,57 +432,52 @@ function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
               </div>
             )}
 
-            {/* RAM Usage + Progress Bar */}
+            {/* CPU Usage + Progress Bar */}
             {!isOllamaOnly && (
               <>
-                <div className="rounded-xl border border-white/5 bg-white/[0.03] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
-                      <MemoryStick className="size-3" />
-                      RAM
+                <div className="rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
+                      <Cpu className="size-3" />
+                      <span>CPU</span>
+                      {hasCpuPercent && server.cpuCores ? (
+                        <span className="font-semibold normal-case tracking-normal text-slate-400/80">
+                          · {server.cpuCores} {isEnglish ? 'cores' : 'nhân'}
+                        </span>
+                      ) : null}
                     </span>
-                    <span className={`font-black ${ramColors.text}`}>
-                      {hasRamPercent ? `${server.ramUsagePercent}%` : '—'}
+                    <span className={`font-black tabular-nums ${hasCpuPercent ? cpuColors.text : 'text-slate-300'}`}>
+                      {hasCpuPercent ? `${server.cpuUsagePercent}%` : server.cpuLoad1m ?? '—'}
                     </span>
                   </div>
                   <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10 [html.light_&]:bg-slate-200">
                     <div
-                      className={`h-full rounded-full transition-all duration-500 ${ramColors.bar}`}
-                      style={{ width: `${ramWidth}%` }}
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        hasCpuPercent ? cpuColors.bar : 'bg-slate-500/40'
+                      }`}
+                      style={{ width: `${hasCpuPercent ? cpuWidth : 0}%` }}
                     />
                   </div>
                 </div>
 
-                {/* CPU & Uptime */}
+                {/* RAM & Uptime */}
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl border border-white/5 bg-white/[0.03] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
-                    <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
-                      <Cpu className="size-3" />
-                      <span>CPU</span>
+                  <div className="rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
+                      <MemoryStick className="size-3" />
+                      <span>RAM</span>
                     </div>
-                    {hasCpuPercent ? (
-                      <div className="mt-0.5">
-                        <p className={`text-sm font-black ${cpuColors.text}`}>
-                          {server.cpuUsagePercent}%
-                        </p>
-                        <p className="truncate text-[10px] font-semibold text-slate-400 [html.light_&]:text-slate-500">
-                          {isEnglish ? 'Load' : 'Tải'} {server.cpuLoad1m}
-                          {server.cpuCores ? ` · ${server.cpuCores} ${isEnglish ? 'cores' : 'nhân'}` : ''}
-                        </p>
-                      </div>
-                    ) : (
-                      <p className="mt-0.5 text-sm font-black text-white [html.light_&]:text-[#0D1B2A]">
-                        {server.cpuLoad1m ?? '—'}
-                      </p>
-                    )}
+                    <p className={`mt-0.5 text-sm font-black tabular-nums ${hasRamPercent ? ramColors.text : 'text-slate-300'}`}>
+                      {hasRamPercent ? `${server.ramUsagePercent}%` : '—'}
+                    </p>
                   </div>
 
-                  <div className="rounded-xl border border-white/5 bg-white/[0.03] px-2.5 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
-                    <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
+                  <div className="rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
                       <Clock className="size-3" />
-                      <span>{isEnglish ? 'Uptime' : 'Thời gian chạy'}</span>
+                      <span>{isEnglish ? 'Uptime' : 'Vận hành'}</span>
                     </div>
-                    <p className="mt-0.5 truncate text-xs font-black text-slate-200 [html.light_&]:text-[#0D1B2A]">
+                    <p className="mt-0.5 truncate text-xs font-black tabular-nums text-slate-200 [html.light_&]:text-[#0D1B2A]">
                       {formatUptime(server.uptimeSec, isEnglish)}
                     </p>
                   </div>
@@ -528,14 +525,6 @@ function ServerCard({ server, checkedAtLabel, isEnglish, isAi = false }) {
             )
           })()
         )}
-      </div>
-
-      {/* Card Footer */}
-      <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-2.5 text-[11px] font-medium text-slate-400 [html.light_&]:border-slate-200 [html.light_&]:text-slate-500">
-        <span>{isEnglish ? 'Updated' : 'Cập nhật'}</span>
-        <span className="font-semibold text-slate-300 [html.light_&]:text-slate-700">
-          {checkedAtLabel}
-        </span>
       </div>
     </article>
   )
@@ -622,46 +611,38 @@ export function ServerHealthMonitor() {
       <div className="pointer-events-none absolute -right-12 -top-12 size-48 rounded-full bg-emerald-500/5 blur-3xl" />
 
       {/* ── Overview Header Bar ── */}
-      <div className="mb-6 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+      <div className="mb-6 flex flex-col gap-3 rounded-2xl border border-white/5 bg-white/[0.02] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50/70">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-cyan-500/25 bg-cyan-500/15 text-cyan-300 [html.light_&]:border-cyan-200 [html.light_&]:bg-cyan-50 [html.light_&]:text-cyan-700">
-            <Server className="size-5" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="text-base font-bold text-white [html.light_&]:text-[#0D1B2A]">
-                {isEnglish ? 'System Infrastructure Health & Latency' : 'Giám sát sức khỏe & độ trễ Hệ thống'}
-              </h2>
-              {!loading && (
-                <Badge tone={summaryBadgeTone}>
-                  {fetchError?.isBackendUnreachable
-                    ? isEnglish
-                      ? 'System Unreachable'
-                      : 'Hệ thống mất kết nối'
-                    : isEnglish
-                      ? `${summary.up}/${summary.total} Servers Online`
-                      : `${summary.up}/${summary.total} Máy chủ đang hoạt động`}
-                </Badge>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs font-medium text-subtle">
-              {isEnglish
-                ? `Auto-refreshing every 5s · Last updated: ${checkedAtLabel}`
-                : `Đang tự động cập nhật mỗi 5s · Cập nhật lúc: ${checkedAtLabel}`}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-bold text-emerald-300 [html.light_&]:border-emerald-300 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700">
-            <span
-              className={`size-2 rounded-full ${
-                fetchError?.isBackendUnreachable ? 'bg-rose-500' : 'bg-emerald-400 animate-pulse'
-              }`}
-            />
-            <span>{isEnglish ? 'Live · 5s' : 'Tự động · 5s'}</span>
+          {!loading && (
+            <Badge tone={summaryBadgeTone}>
+              {fetchError?.isBackendUnreachable
+                ? isEnglish
+                  ? 'System Unreachable'
+                  : 'Hệ thống mất kết nối'
+                : isEnglish
+                  ? `${summary.up}/${summary.total} Online`
+                  : `${summary.up}/${summary.total} Trực tuyến`}
+            </Badge>
+          )}
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 [html.light_&]:text-slate-600">
+            <Clock className="size-3.5 text-slate-400" />
+            <span>
+              {isEnglish ? 'Last synced:' : 'Đồng bộ lúc:'}{' '}
+              <strong className="font-bold tabular-nums text-white [html.light_&]:text-[#0D1B2A]">
+                {checkedAtLabel}
+              </strong>
+            </span>
           </span>
         </div>
+
+        <span className="inline-flex w-fit items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-bold text-emerald-300 [html.light_&]:border-emerald-300 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700">
+          <span
+            className={`size-2 rounded-full ${
+              fetchError?.isBackendUnreachable ? 'bg-rose-500' : 'bg-emerald-400 animate-pulse'
+            }`}
+          />
+          <span>{isEnglish ? 'Realtime · 5s' : 'Chu kỳ 5s'}</span>
+        </span>
       </div>
 
       {/* ── Critical Outage / Error Banner ── */}
@@ -728,8 +709,8 @@ export function ServerHealthMonitor() {
                 </div>
                 <Badge tone={getSummaryTone(backendSummary)}>
                   {isEnglish
-                    ? `${backendSummary.up}/${backendSummary.total} Online`
-                    : `${backendSummary.up}/${backendSummary.total} Hoạt động`}
+                    ? `${backendSummary.up}/${backendSummary.total} Ready`
+                    : `${backendSummary.up}/${backendSummary.total} Sẵn sàng`}
                 </Badge>
               </div>
 
@@ -738,7 +719,6 @@ export function ServerHealthMonitor() {
                   <ServerCard
                     key={`backend-${server.id}-${idx}`}
                     server={server}
-                    checkedAtLabel={checkedAtLabel}
                     isEnglish={isEnglish}
                     isAi={false}
                   />
@@ -759,8 +739,8 @@ export function ServerHealthMonitor() {
                 </div>
                 <Badge tone={getSummaryTone(aiSummary)}>
                   {isEnglish
-                    ? `${aiSummary.up}/${aiSummary.total} Online`
-                    : `${aiSummary.up}/${aiSummary.total} Hoạt động`}
+                    ? `${aiSummary.up}/${aiSummary.total} Ready`
+                    : `${aiSummary.up}/${aiSummary.total} Sẵn sàng`}
                 </Badge>
               </div>
 
@@ -769,7 +749,6 @@ export function ServerHealthMonitor() {
                   <ServerCard
                     key={`ai-${server.id}-${idx}`}
                     server={server}
-                    checkedAtLabel={checkedAtLabel}
                     isEnglish={isEnglish}
                     isAi
                   />
