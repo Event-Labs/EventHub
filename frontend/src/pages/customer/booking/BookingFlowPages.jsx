@@ -617,6 +617,7 @@ export function BookingSeatsPage() {
         ...prev,
         selectedSeatIds: [],
         items: [],
+        holdId: null,
         holdExpiresAt: null,
         hold_expires_at: null,
       }))
@@ -954,6 +955,7 @@ export function BookingSeatsPage() {
         selectedSeatIds: [],
         items: [],
         attendees: {},
+        holdId: null,
         holdExpiresAt: null,
         hold_expires_at: null,
         promo: null,
@@ -2311,12 +2313,14 @@ export function BookingPaymentPage() {
     if (!orderId) return
     try {
       await cancelOrder(orderId)
-      clearBookingDraft()
-      toast.success('Đã hủy đặt vé.')
-      const returnPath = cart?.eventSlug ? `/events/${cart.eventSlug}` : cart?.eventId ? `/events/${cart.eventId}` : '/events'
-      navigate(returnPath, { replace: true })
+      clearBookingDraft(cart?.eventId || cart?.eventSlug)
+      toast.success(isEnglish ? 'Booking cancelled.' : 'Đã hủy đặt vé.')
     } catch (err) {
-      toast.error(getApiMessage(err, 'Không thể hủy đặt vé. Vui lòng thử lại.'))
+      if (err?.response?.status === 404) {
+        clearBookingDraft(cart?.eventId || cart?.eventSlug)
+        return
+      }
+      toast.error(getApiMessage(err, isEnglish ? 'Unable to cancel booking. Please try again.' : 'Không thể hủy đặt vé. Vui lòng thử lại.'))
       throw err
     }
   }
@@ -2763,7 +2767,9 @@ function OrderCard({
   isPaused = false,
 }) {
   const { isEnglish, t } = useLanguage()
+  const toast = useToast()
   const [cancelOpen, setCancelOpen] = useState(false)
+  const [isCancelling, setIsCancelling] = useState(false)
   const [resetOpen, setResetOpen] = useState(false)
 
   const selectedItems = (cart?.items || []).filter((item) => Number(item?.quantity || 0) > 0)
@@ -3010,13 +3016,54 @@ function OrderCard({
 
       {cancelOpen && (
         <CancelBookingModal
-          onStay={() => setCancelOpen(false)}
-          onCancel={() => {
-            setCancelOpen(false)
-            Promise.resolve(onCancel?.()).finally(() => {
-              clearBookingDraft()
-              window.location.href = `/events/${cart.eventSlug || cart.eventId}`
-            })
+          isCancelling={isCancelling}
+          onStay={() => {
+            if (!isCancelling) setCancelOpen(false)
+          }}
+          onCancel={async () => {
+            if (isCancelling) return
+            setIsCancelling(true)
+            try {
+              if (onCancel) {
+                await onCancel()
+              } else {
+                const eventIdentifier = cart?.eventId || cart?.eventSlug
+                const hasHold = Boolean(
+                  hasActiveSeatHold(cart) ||
+                  cart?.holdId ||
+                  cart?.holdExpiresAt ||
+                  cart?.hold_expires_at
+                )
+                if (cart?.orderId) {
+                  try {
+                    await cancelOrder(cart.orderId)
+                  } catch (err) {
+                    if (err?.response?.status !== 404) {
+                      throw err
+                    }
+                  }
+                }
+                if (eventIdentifier && hasHold) {
+                  await cancelActiveHold(eventIdentifier)
+                }
+                toast.success(isEnglish ? 'Booking cancelled.' : 'Đã hủy đặt vé.')
+              }
+
+              setCancelOpen(false)
+              clearBookingDraft(cart?.eventId || cart?.eventSlug)
+              const returnPath = cart?.eventSlug
+                ? `/events/${cart.eventSlug}`
+                : cart?.eventId
+                  ? `/events/${cart.eventId}`
+                  : '/events'
+              window.location.href = returnPath
+            } catch (err) {
+              if (!onCancel) {
+                toast.error(getApiMessage(err, isEnglish ? 'Unable to cancel booking. Please try again.' : 'Không thể hủy đặt vé. Vui lòng thử lại.'))
+              }
+            } finally {
+              setIsCancelling(false)
+            }
           }}
         />
       )}
@@ -3298,10 +3345,10 @@ function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSele
   )
 }
 
-function CancelBookingModal({ onStay, onCancel }) {
+function CancelBookingModal({ onStay, onCancel, isCancelling = false }) {
   const { isEnglish } = useLanguage()
   return createPortal(
-    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" onMouseDown={(event) => event.target === event.currentTarget && onStay()}>
+    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" onMouseDown={(event) => event.target === event.currentTarget && !isCancelling && onStay()}>
       <section role="alertdialog" aria-modal="true" aria-labelledby="cancel-booking-title" className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6 text-white shadow-[0_24px_80px_rgba(0,0,0,0.8)]">
         <div className="flex items-start gap-4">
           <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-error/15"><AlertTriangle className="size-5 text-error" /></span>
@@ -3315,8 +3362,11 @@ function CancelBookingModal({ onStay, onCancel }) {
           <li className="flex gap-2"><span className="text-error">&bull;</span><span>{isEnglish ? 'The pending order will be cancelled.' : 'Đơn hàng đang thanh toán có thể bị hủy.'}</span></li>
         </ul>
         <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-          <button type="button" onClick={onStay} className="rounded-xl border border-white/10 px-5 py-2.5 font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white">{isEnglish ? 'Stay' : 'Ở lại'}</button>
-          <button type="button" onClick={onCancel} className="rounded-xl bg-error px-5 py-2.5 font-bold text-white transition hover:bg-error/90">{isEnglish ? 'Cancel Order' : 'Hủy đơn'}</button>
+          <button type="button" disabled={isCancelling} onClick={onStay} className="rounded-xl border border-white/10 px-5 py-2.5 font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50 cursor-pointer">{isEnglish ? 'Stay' : 'Ở lại'}</button>
+          <button type="button" disabled={isCancelling} onClick={onCancel} className="inline-flex items-center justify-center gap-2 rounded-xl bg-error px-5 py-2.5 font-bold text-white transition hover:bg-error/90 disabled:opacity-60 cursor-pointer">
+            {isCancelling && <Loader2 className="size-4 animate-spin" />}
+            <span>{isCancelling ? (isEnglish ? 'Cancelling...' : 'Đang hủy...') : (isEnglish ? 'Cancel Order' : 'Hủy đơn')}</span>
+          </button>
         </div>
       </section>
     </div>,
