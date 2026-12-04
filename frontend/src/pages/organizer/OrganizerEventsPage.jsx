@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
-  Archive,
-  ArchiveRestore,
   CalendarDays,
   CheckCircle2,
   ChevronLeft,
@@ -16,7 +14,6 @@ import {
   Plus,
   RotateCcw,
   Search,
-  ShieldAlert,
   Trash2,
   X,
 } from 'lucide-react'
@@ -262,26 +259,30 @@ function CancelOrRequestCancelModal({ event, onConfirm, onClose, loading, error 
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-sm overflow-y-auto">
       <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-[#0b1329] p-6 sm:p-7 shadow-2xl shadow-black/90 text-white my-8">
         {/* Header */}
-        <div className="flex items-start gap-3">
-          <span className={`grid size-11 shrink-0 place-items-center rounded-xl ${hasPaidOrders ? 'bg-amber-500/15 text-amber-400' : 'bg-error/15 text-error'}`}>
-            {hasPaidOrders ? <ShieldAlert className="size-6" /> : <AlertTriangle className="size-6" />}
-          </span>
-          <div>
+        <div>
+          <div className="flex items-center justify-between gap-4">
             <h3 className="text-xl font-black text-white">
               {hasPaidOrders
                 ? (isEnglish ? 'Request Event Cancellation' : 'Gửi yêu cầu hủy sự kiện')
                 : (isEnglish ? 'Confirm Event Cancellation' : 'Xác nhận hủy sự kiện')}
             </h3>
-            <p className="mt-1 text-xs text-slate-300">
-              {hasPaidOrders
-                ? (isEnglish
-                    ? 'Orders have been placed for this event. You must submit a request and refund commitment for Admin approval.'
-                    : 'Sự kiện đã phát sinh đơn hàng. Cần gửi yêu cầu và cam kết hoàn tiền để Admin phê duyệt.')
-                : (isEnglish
-                    ? 'No tickets sold yet. You can cancel immediately.'
-                    : 'Sự kiện chưa bán được vé nào. Bạn có thể hủy trực tiếp ngay lập tức.')}
-            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={loading}
+              aria-label={isEnglish ? 'Close modal' : 'Đóng modal'}
+              className="grid size-8 shrink-0 place-items-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer [html.light_&]:text-slate-500 [html.light_&]:hover:bg-slate-200/60 [html.light_&]:hover:text-slate-800"
+            >
+              <X className="size-4" />
+            </button>
           </div>
+          {!hasPaidOrders && (
+            <p className="mt-1 text-xs text-slate-300">
+              {isEnglish
+                ? 'No tickets sold yet. You can cancel immediately.'
+                : 'Sự kiện chưa bán được vé nào. Bạn có thể hủy trực tiếp ngay lập tức.'}
+            </p>
+          )}
         </div>
 
         {/* Event info */}
@@ -437,26 +438,30 @@ function ToggleHideConfirmModal({ event, onConfirm, onClose, loading }) {
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0b1329] p-6 shadow-2xl shadow-black/90 text-white">
         {/* Header */}
-        <div className="flex items-start gap-3">
-          <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${isCurrentlyHidden ? 'bg-primary/15 text-primary' : 'bg-amber-500/15 text-amber-400'}`}>
-            {isCurrentlyHidden ? <ArchiveRestore className="size-5" /> : <Archive className="size-5" />}
-          </span>
-          <div>
+        <div>
+          <div className="flex items-center justify-between gap-4">
             <h3 className="text-xl font-black text-white">
               {isCurrentlyHidden
                 ? (isEnglish ? 'Confirm Unhiding Event' : 'Xác nhận hiện lại sự kiện')
                 : (isEnglish ? 'Confirm Hiding Event' : 'Xác nhận tạm ẩn sự kiện')}
             </h3>
-            <p className="mt-1 text-sm text-slate-300">
-              {isCurrentlyHidden
-                ? (isEnglish
-                    ? 'The event will be publicly visible again on homepage and search.'
-                    : 'Sự kiện sẽ được hiển thị công khai trở lại trên trang chủ và tìm kiếm.')
-                : (isEnglish
-                    ? 'The event will be hidden from homepage and customer search results.'
-                    : 'Sự kiện sẽ bị ẩn khỏi trang chủ và kết quả tìm kiếm của khách hàng.')}
-            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={loading}
+              aria-label={isEnglish ? 'Close modal' : 'Đóng modal'}
+              className="grid size-8 shrink-0 place-items-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer [html.light_&]:text-slate-500 [html.light_&]:hover:bg-slate-200/60 [html.light_&]:hover:text-slate-800"
+            >
+              <X className="size-4" />
+            </button>
           </div>
+          {isCurrentlyHidden && (
+            <p className="mt-1 text-sm text-slate-300">
+              {isEnglish
+                ? 'The event will be publicly visible again on homepage and search.'
+                : 'Sự kiện sẽ được hiển thị công khai trở lại trên trang chủ và tìm kiếm.'}
+            </p>
+          )}
         </div>
 
         {/* Event info */}
@@ -483,20 +488,25 @@ function ToggleHideConfirmModal({ event, onConfirm, onClose, loading }) {
         )}
 
         {/* Warning / Note */}
-        <div className={`mt-4 rounded-xl border p-3 text-xs ${isCurrentlyHidden ? 'border-primary/30 bg-primary/10 text-primary-200' : 'border-amber-500/30 bg-amber-500/10 text-amber-200'}`}>
-          {isCurrentlyHidden ? (
+        {isCurrentlyHidden ? (
+          <div className="mt-4 rounded-xl border p-3 text-xs border-primary/30 bg-primary/10 text-primary-200">
             <p>💡 {isEnglish ? 'Users can search and view event details normally after unhiding.' : 'Người dùng có thể tìm thấy sự kiện và tiếp tục xem thông tin bình thường sau khi mở lại.'}</p>
-          ) : (
-            <div className="space-y-1">
-              <p>⚠️ <strong>{isEnglish ? 'Note:' : 'Lưu ý:'}</strong> {isEnglish ? 'When hiding the event, ticket sales will be automatically paused.' : 'Khi tạm ẩn sự kiện, tính năng bán vé sẽ tự động tạm dừng.'}</p>
-              <p className="text-amber-300/80">
-                {isEnglish
-                  ? 'You will need to unhide the event first before reopening ticket sales.'
-                  : 'Bạn cần hiện lại sự kiện trước nếu muốn tiếp tục mở bán vé cho khách hàng.'}
-              </p>
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-1 text-xs leading-relaxed text-white [html.light_&]:text-[#0D1B2A]">
+            <p>
+              <strong className="font-semibold">{isEnglish ? 'Note:' : 'Lưu ý:'}</strong>{' '}
+              {isEnglish
+                ? 'When hiding the event, ticket sales will be automatically paused.'
+                : 'Khi tạm ẩn sự kiện, tính năng bán vé sẽ tự động tạm dừng.'}
+            </p>
+            <p>
+              {isEnglish
+                ? 'You will need to unhide the event first before reopening ticket sales.'
+                : 'Bạn cần hiện lại sự kiện trước nếu muốn tiếp tục mở bán vé cho khách hàng.'}
+            </p>
+          </div>
+        )}
 
         {/* Buttons */}
         <div className="mt-6 flex gap-3">

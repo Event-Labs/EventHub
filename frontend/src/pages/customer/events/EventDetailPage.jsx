@@ -647,55 +647,27 @@ export function EventDetailPage() {
         </div>
       </section>
 
-      {/* Prominent Announcement Banner for Cancelled or Suspended Event */}
-      {(isCancelled || isSuspended) && (
+      {/* Prominent Announcement Banner for Suspended Event */}
+      {!isCancelled && isSuspended && (
         <div className="relative z-10 mx-auto w-full max-w-7xl px-4 pt-8 sm:px-6 lg:px-8">
-          {isCancelled && (
-            <div className="relative overflow-hidden rounded-[24px] border border-rose-500/40 bg-gradient-to-r from-rose-950/70 via-rose-900/40 to-slate-900/80 p-6 sm:p-7 shadow-[0_8px_32px_rgba(244,63,94,0.2)] backdrop-blur-md">
-              <div className="flex items-start gap-4">
-                <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/30 shadow-[0_0_15px_rgba(244,63,94,0.3)]">
-                  <XCircle className="size-6" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <span className="rounded-full bg-rose-500/20 px-3 py-0.5 text-xs font-black uppercase tracking-wider text-rose-300 border border-rose-500/30">
-                    {isEnglish ? 'Important Announcement' : 'Thông báo quan trọng'}
-                  </span>
-                  <h3 className="mt-2 font-display text-xl sm:text-2xl font-black text-white">
-                    {isEnglish ? 'Event Cancelled' : 'Sự kiện đã bị hủy bỏ'}
-                  </h3>
-                  <p className="mt-2 text-sm sm:text-base leading-relaxed text-rose-100/90">
-                    {isEnglish ? 'This event has been officially cancelled. All paid orders will be refunded according to the event refund policy.' : 'Sự kiện này đã chính thức bị hủy bỏ. Mọi đơn hàng đã thanh toán sẽ được hoàn tiền theo chính sách hoàn vé của sự kiện.'}
-                  </p>
-                  {event.cancel_reason_note && (
-                    <p className="mt-3 rounded-xl border border-rose-500/25 bg-rose-950/50 px-4 py-2 text-xs sm:text-sm text-rose-200 italic">
-                      {isEnglish ? 'Cancellation reason:' : 'Lý do hủy:'} "{event.cancel_reason_note}"
-                    </p>
-                  )}
-                </div>
+          <div className="relative overflow-hidden rounded-[24px] border border-red-500/40 bg-gradient-to-r from-red-950/70 via-red-900/40 to-slate-900/80 p-6 sm:p-7 shadow-[0_8px_32px_rgba(239,68,68,0.2)] backdrop-blur-md">
+            <div className="flex items-start gap-4">
+              <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-red-500/20 text-red-400 border border-red-500/30">
+                <AlertTriangle className="size-6" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <span className="rounded-full bg-red-500/20 px-3 py-0.5 text-xs font-black uppercase tracking-wider text-red-300 border border-red-500/30">
+                  {isEnglish ? 'Moderation Warning' : 'Cảnh báo kiểm duyệt'}
+                </span>
+                <h3 className="mt-2 font-display text-xl sm:text-2xl font-black text-white">
+                  {isEnglish ? 'Event Suspended' : 'Sự kiện tạm dừng hoạt động'}
+                </h3>
+                <p className="mt-2 text-sm sm:text-base leading-relaxed text-red-100/90">
+                  {isEnglish ? 'The event is temporarily suspended by platform administration.' : 'Sự kiện đang tạm thời bị đình chỉ bởi Ban quản trị nền tảng.'}
+                </p>
               </div>
             </div>
-          )}
-
-          {!isCancelled && isSuspended && (
-            <div className="relative overflow-hidden rounded-[24px] border border-red-500/40 bg-gradient-to-r from-red-950/70 via-red-900/40 to-slate-900/80 p-6 sm:p-7 shadow-[0_8px_32px_rgba(239,68,68,0.2)] backdrop-blur-md">
-              <div className="flex items-start gap-4">
-                <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-red-500/20 text-red-400 border border-red-500/30">
-                  <AlertTriangle className="size-6" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <span className="rounded-full bg-red-500/20 px-3 py-0.5 text-xs font-black uppercase tracking-wider text-red-300 border border-red-500/30">
-                    {isEnglish ? 'Moderation Warning' : 'Cảnh báo kiểm duyệt'}
-                  </span>
-                  <h3 className="mt-2 font-display text-xl sm:text-2xl font-black text-white">
-                    {isEnglish ? 'Event Suspended' : 'Sự kiện tạm dừng hoạt động'}
-                  </h3>
-                  <p className="mt-2 text-sm sm:text-base leading-relaxed text-red-100/90">
-                    {isEnglish ? 'The event is temporarily suspended by platform administration.' : 'Sự kiện đang tạm thời bị đình chỉ bởi Ban quản trị nền tảng.'}
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
+          </div>
         </div>
       )}
 
