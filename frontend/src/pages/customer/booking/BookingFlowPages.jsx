@@ -2022,7 +2022,19 @@ export function BookingReviewPage() {
       setPromoCode(found.code)
       setSelectedPromo(found)
       setPromoInput(found.code)
-      setCart((prev) => (prev ? { ...prev, orderId: null } : prev))
+      setCart((prev) => {
+        if (!prev) return prev
+        const updated = {
+          ...prev,
+          staleOrderId: prev.orderId || prev.staleOrderId || null,
+          orderId: null,
+          idempotencyKey: null,
+          promoCode: found.code,
+          promo: found,
+        }
+        saveBookingDraft(updated)
+        return updated
+      })
       toast.success(
         isEnglish
           ? `Promo code ${found.code} applied successfully!`
@@ -2044,7 +2056,19 @@ export function BookingReviewPage() {
     setPromoCode('')
     setSelectedPromo(null)
     setPromoInput('')
-    setCart((prev) => (prev ? { ...prev, orderId: null } : prev))
+    setCart((prev) => {
+      if (!prev) return prev
+      const updated = {
+        ...prev,
+        staleOrderId: prev.orderId || prev.staleOrderId || null,
+        orderId: null,
+        idempotencyKey: null,
+        promoCode: '',
+        promo: null,
+      }
+      saveBookingDraft(updated)
+      return updated
+    })
     toast.info('Đã hủy áp dụng mã khuyến mãi.')
   }
 
@@ -2151,20 +2175,53 @@ export function BookingReviewPage() {
       }
 
       const isZeroPayable = payableTotal(nextCart) === 0
+      const expectedPayable = payableTotal(nextCart)
+      const cartPromoNorm = String(nextCart.promoCode || '').trim().toUpperCase()
+      let orderToSupersede = nextCart.staleOrderId || null
 
       if (isZeroPayable) {
-        // Free ticket or 100% discount promo: Never resume an old pending payment order!
+        if (nextCart.orderId) {
+          orderToSupersede = nextCart.orderId
+        }
         nextCart.orderId = null
       } else if (nextCart.orderId) {
         try {
           const status = await fetchOrderStatus(nextCart.orderId)
-          if (status?.order?.status === 'PENDING' && status?.payment) {
+          const existingAmount = Number(status?.order?.total_amount ?? -1)
+          const existingPromoNorm = String(status?.order?.promo_code || '').trim().toUpperCase()
+          if (
+            status?.order?.status === 'PENDING' &&
+            status?.payment &&
+            existingAmount === expectedPayable &&
+            existingPromoNorm === cartPromoNorm
+          ) {
             navigate(`/booking/payment?orderId=${nextCart.orderId}`, {
               state: { cart: nextCart, checkout: status },
             })
             return
           }
-        } catch (_) {}
+          if (status?.order?.status === 'PENDING') {
+            orderToSupersede = nextCart.orderId
+          }
+          nextCart.orderId = null
+          nextCart.idempotencyKey = null
+        } catch (_) {
+          nextCart.orderId = null
+          nextCart.idempotencyKey = null
+        }
+      }
+
+      if (orderToSupersede) {
+        await cancelOrder(orderToSupersede).catch(() => {})
+        const reholdKey = `rehold-${nextCart.eventId}-${Date.now()}`
+        const reheld = await holdSeats(availabilityPayloadFromCart(nextCart), reholdKey).catch(() => null)
+        if (reheld?.hold_expires_at) {
+          nextCart.holdId = reheld.hold_id || nextCart.holdId
+          nextCart.holdExpiresAt = reheld.hold_expires_at
+          nextCart.hold_expires_at = reheld.hold_expires_at
+        }
+        nextCart.staleOrderId = null
+        nextCart.idempotencyKey = null
       }
 
       const idempotencyKey =
@@ -2463,6 +2520,7 @@ export function BookingReviewPage() {
           selectedPromo={selectedPromo}
           setSelectedPromo={setSelectedPromo}
           setPromoInput={setPromoInput}
+          setCart={setCart}
           cart={cart}
           onClose={() => setVoucherOpen(false)}
         />
@@ -3557,7 +3615,7 @@ function isPromoUsable(promo, subtotal) {
   return subtotal > 0 && subtotal >= Number(promo.min_order_value || 0)
 }
 
-function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSelectedPromo, setPromoInput, cart, onClose }) {
+function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSelectedPromo, setPromoInput, setCart, cart, onClose }) {
   const { isEnglish } = useLanguage()
   const toast = useToast()
   const subtotal = cartTotal(cart)
@@ -3598,6 +3656,19 @@ function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSele
       setPromoCode(tempSelected.code)
       setSelectedPromo(tempSelected)
       setPromoInput?.(tempSelected.code)
+      setCart?.((prev) => {
+        if (!prev) return prev
+        const updated = {
+          ...prev,
+          staleOrderId: prev.orderId || prev.staleOrderId || null,
+          orderId: null,
+          idempotencyKey: null,
+          promoCode: tempSelected.code,
+          promo: tempSelected,
+        }
+        saveBookingDraft(updated)
+        return updated
+      })
       toast.success(
         isEnglish
           ? `Promo code ${tempSelected.code} applied successfully!`
@@ -3607,6 +3678,19 @@ function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSele
       setPromoCode('')
       setSelectedPromo(null)
       setPromoInput?.('')
+      setCart?.((prev) => {
+        if (!prev) return prev
+        const updated = {
+          ...prev,
+          staleOrderId: prev.orderId || prev.staleOrderId || null,
+          orderId: null,
+          idempotencyKey: null,
+          promoCode: '',
+          promo: null,
+        }
+        saveBookingDraft(updated)
+        return updated
+      })
     }
     onClose()
   }
