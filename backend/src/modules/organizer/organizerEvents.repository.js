@@ -848,11 +848,41 @@ class OrganizerEventsRepository {
   }
 
   async deleteTicketType(ticketTypeId, sessionId) {
-    const { rowCount } = await db.query(
-      'DELETE FROM ticket_types WHERE id = $1 AND event_session_id = $2',
-      [ticketTypeId, sessionId],
-    );
-    return rowCount > 0;
+    const client = await db.getClient();
+    try {
+      await client.query('BEGIN');
+      const { rows: blockingCheck } = await client.query(
+        `
+        SELECT 1 FROM order_items oi WHERE oi.ticket_type_id = $1
+        UNION ALL
+        SELECT 1 FROM tickets t WHERE t.ticket_type_id = $1
+        UNION ALL
+        SELECT 1 FROM ticket_holds th WHERE th.ticket_type_id = $1 AND th.status = 'ACTIVE' AND th.expires_at > NOW()
+        LIMIT 1
+        `,
+        [ticketTypeId],
+      );
+      if (blockingCheck.length > 0) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+
+      await client.query(
+        `DELETE FROM ticket_holds WHERE ticket_type_id = $1 AND (status != 'ACTIVE' OR expires_at <= NOW())`,
+        [ticketTypeId],
+      );
+      const { rowCount } = await client.query(
+        'DELETE FROM ticket_types WHERE id = $1 AND event_session_id = $2',
+        [ticketTypeId, sessionId],
+      );
+      await client.query('COMMIT');
+      return rowCount > 0;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async findTicketType(sessionId, ticketTypeId) {

@@ -2272,14 +2272,25 @@ class EventBusinessRulesService {
             }
           }
 
-          // Delete removed ticket types only if they have NO paid orders
+          // Delete removed ticket types only if they have NO orders, issued tickets, or active holds
           for (const [existingId] of existingMap) {
             if (!payloadIds.has(existingId)) {
-              const { rows: orderCheck } = await client.query(
-                `SELECT 1 FROM order_items oi WHERE oi.ticket_type_id = $1 LIMIT 1`,
+              const { rows: blockingCheck } = await client.query(
+                `
+                SELECT 1 FROM order_items oi WHERE oi.ticket_type_id = $1
+                UNION ALL
+                SELECT 1 FROM tickets t WHERE t.ticket_type_id = $1
+                UNION ALL
+                SELECT 1 FROM ticket_holds th WHERE th.ticket_type_id = $1 AND th.status = 'ACTIVE' AND th.expires_at > NOW()
+                LIMIT 1
+                `,
                 [existingId],
               );
-              if (orderCheck.length === 0) {
+              if (blockingCheck.length === 0) {
+                await client.query(
+                  `DELETE FROM ticket_holds WHERE ticket_type_id = $1 AND (status != 'ACTIVE' OR expires_at <= NOW())`,
+                  [existingId],
+                );
                 await client.query(`DELETE FROM ticket_types WHERE id = $1`, [existingId]);
               }
             }
