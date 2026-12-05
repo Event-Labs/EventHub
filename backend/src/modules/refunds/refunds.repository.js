@@ -30,6 +30,8 @@ const REFUND_SELECT = `
   rr.dispute_reason,
   rr.disputed_at,
   rr.refund_code,
+  rr.reschedule_request_id,
+  rr.refund_origin,
   rr.gateway_refund_ref,
   rr.failure_code,
   rr.retry_count,

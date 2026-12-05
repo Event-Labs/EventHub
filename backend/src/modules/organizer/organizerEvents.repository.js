@@ -246,6 +246,22 @@ class OrganizerEventsRepository {
         e.sales_blocks,
         e.pending_revision,
         e.cancel_request,
+        (
+          SELECT json_build_object(
+            'id', rr.id,
+            'scope', rr.scope,
+            'status', rr.status,
+            'affected_sessions_count', rr.affected_sessions_count,
+            'affected_tickets_count', rr.affected_tickets_count,
+            'response_deadline', rr.response_deadline,
+            'created_at', rr.created_at
+          )
+          FROM event_reschedule_requests rr
+          WHERE rr.event_id = e.id
+            AND rr.status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
+          ORDER BY rr.created_at DESC
+          LIMIT 1
+        ) AS active_reschedule_request,
         e.refund_obligation_status,
         e.version,
         e.start_time,

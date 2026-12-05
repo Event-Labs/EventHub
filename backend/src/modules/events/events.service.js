@@ -3,6 +3,7 @@ function cleanHtmlSpaces(str) {
   return str.replace(/&nbsp;/gi, ' ').replace(/\u00A0/g, ' ');
 }
 
+const eventLifecycleHelper = require('./eventLifecycleHelper');
 const eventsRepository = require('./events.repository');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
@@ -29,11 +30,11 @@ function mapCard(row) {
 
   const salesBlocks = Array.isArray(row.sales_blocks) ? row.sales_blocks : [];
   const activeEventBlock = salesBlocks.find(
-    (b) => !b.released_at && !(b.metadata?.scope === 'SPECIFIC' && (b.metadata?.ticket_type_id || b.metadata?.ticket_type_ids)) && !(b.metadata?.scope === 'SEATS')
+    (b) => !b.released_at && !eventLifecycleHelper.isScopedSalesBlock(b)
   );
   const isPaused = Boolean(activeEventBlock);
 
-  const SYSTEM_CODES = ['ORGANIZER_PAUSE', 'HIDE', 'SUSPENDED', 'ADMIN_PAUSE', 'REFUND_OVERDUE', 'CANCELLATION_REQUESTED', 'CANCELLING'];
+  const SYSTEM_CODES = ['ORGANIZER_PAUSE', 'HIDE', 'SUSPENDED', 'ADMIN_PAUSE', 'REFUND_OVERDUE', 'CANCELLATION_REQUESTED', 'CANCELLING', 'RESCHEDULE_REQUESTED'];
   const rawNote = activeEventBlock
     ? (activeEventBlock.metadata?.note || activeEventBlock.note || activeEventBlock.metadata?.reason || null)
     : null;
@@ -266,7 +267,11 @@ class EventsService {
         row.event_status !== 'PUBLISHED' ||
         row.visibility !== 'PUBLIC' ||
         row.approval_status !== 'APPROVED' ||
-        !['UPCOMING', 'ONGOING'].includes(row.session_status)
+        row.display_state === 'SUSPENDED_BY_ADMIN' ||
+        row.display_state === 'HIDDEN' ||
+        !['UPCOMING', 'ONGOING'].includes(row.session_status) ||
+        eventLifecycleHelper.isSalesPaused(row.sales_blocks, row.sales_status) ||
+        eventLifecycleHelper.isSessionSalesBlocked(row.sales_blocks, row.event_session_id)
       ) {
         issues.push('S\u1ef1 ki\u1ec7n ho\u1eb7c su\u1ea5t di\u1ec5n hi\u1ec7n kh\u00f4ng kh\u1ea3 d\u1ee5ng.')
       }
@@ -295,7 +300,7 @@ class EventsService {
             String(seat.held_by) !== String(userId);
           const unavailable =
             seat.is_disabled ||
-            seat.status === 'SOLD' ||
+            ['SOLD', 'BLOCKED', 'BOOKED', 'LOCKED'].includes(seat.status) ||
             heldStillValid ||
             (seat.requires_mapping && !seat.has_mapping);
 

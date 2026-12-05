@@ -82,10 +82,14 @@ class SeatMapsService {
     // Nếu chưa mở bán vé (bản mẫu hoặc sự kiện Draft): Cho phép cập nhật toàn bộ
     await seatMapsRepository.replaceSeatMapData(seatMapId, data);
 
-    // Đồng bộ session_seats cho các phiên Draft nếu có
+    // Đồng bộ session_seats cho các phiên Draft nếu có (chỉ sự kiện ở trạng thái DRAFT)
     if (existing.session_count > 0) {
       const { rows: draftSessions } = await db.query(
-        `SELECT id FROM event_sessions WHERE seat_map_id = $1`,
+        `SELECT es.id
+         FROM event_sessions es
+         JOIN events e ON e.id = es.event_id
+         WHERE es.seat_map_id = $1
+           AND e.status = 'DRAFT'`,
         [seatMapId],
       );
       for (const ds of draftSessions) {

@@ -14,6 +14,7 @@ const {
   classifyEventChanges,
   calculateMinQuota,
   appendAuditTrail,
+  isSessionSalesBlocked,
 } = require('../events/eventLifecycleHelper');
 const aiImageReviewService = require('../ai/aiImageReview.service');
 const logger = require('../../core/logger');
@@ -461,7 +462,36 @@ class OrganizerEventsService {
   }
 
   assertNotTimeLocked(permissions) {
-    // Edit restrictions removed: allow editing anytime
+    // Edit restrictions removed for normal draft/published metadata: session reschedule locks are checked via assertSessionMutableForDirectEdit
+  }
+
+  async assertSessionMutableForDirectEdit(eventId, sessionId) {
+    const { rows: [sessionRow] } = await db.query(
+      `SELECT es.id, es.status,
+              e.sales_blocks,
+              EXISTS (
+                SELECT 1
+                FROM event_reschedule_session_items rsi
+                WHERE rsi.event_session_id = es.id
+                  AND rsi.is_active_lock = TRUE
+              ) AS has_active_reschedule_lock
+       FROM event_sessions es
+       JOIN events e ON e.id = es.event_id
+       WHERE es.id = $1 AND es.event_id = $2`,
+      [sessionId, eventId],
+    );
+    if (!sessionRow) return;
+    if (
+      sessionRow.status === 'POSTPONED' ||
+      sessionRow.has_active_reschedule_lock ||
+      isSessionSalesBlocked(sessionRow.sales_blocks, sessionId)
+    ) {
+      throw new AppError(
+        'Phiên sự kiện đang trong quá trình dời lịch hoặc khóa bán do dời lịch. Vui lòng quản lý thông qua quy trình Dời lịch sự kiện.',
+        409,
+        ErrorCodes.CONFLICT,
+      );
+    }
   }
 
   async getActiveOrganizerProfile(userId) {
@@ -1243,6 +1273,7 @@ class OrganizerEventsService {
 
     const { permissions } = await this.getEditContext(eventId);
     this.assertNotTimeLocked(permissions);
+    await this.assertSessionMutableForDirectEdit(eventId, sessionId);
 
     if (payload.seat_map_id) {
       const sm = await this.resolveAccessibleSeatMap(organizerId, eventId, payload.seat_map_id);
@@ -1298,6 +1329,7 @@ class OrganizerEventsService {
     await this.assertOwnsEvent(organizerId, eventId);
     const { permissions } = await this.getEditContext(eventId);
     this.assertNotTimeLocked(permissions);
+    await this.assertSessionMutableForDirectEdit(eventId, sessionId);
 
     const deleted = await organizerEventsRepository.deleteSession(sessionId, eventId);
     if (!deleted) {
@@ -1312,6 +1344,7 @@ class OrganizerEventsService {
     await this.assertOwnsEvent(organizerId, eventId);
     const { permissions } = await this.getEditContext(eventId);
     this.assertNotTimeLocked(permissions);
+    await this.assertSessionMutableForDirectEdit(eventId, sessionId);
 
     const session = await organizerEventsRepository.findSession(eventId, sessionId);
     if (!session) {
@@ -1340,6 +1373,7 @@ class OrganizerEventsService {
     }
     const { permissions } = await this.getEditContext(eventId);
     this.assertNotTimeLocked(permissions);
+    await this.assertSessionMutableForDirectEdit(eventId, sessionId);
 
     const updated = await organizerEventsRepository.updateTicketType(ticketTypeId, sessionId, payload);
     return updated;
@@ -1350,6 +1384,7 @@ class OrganizerEventsService {
     await this.assertOwnsEvent(organizerId, eventId);
     const { permissions } = await this.getEditContext(eventId);
     this.assertNotTimeLocked(permissions);
+    await this.assertSessionMutableForDirectEdit(eventId, sessionId);
 
     const deleted = await organizerEventsRepository.deleteTicketType(ticketTypeId, sessionId);
     if (!deleted) {
@@ -1363,6 +1398,7 @@ class OrganizerEventsService {
     await this.assertOwnsEvent(organizerId, eventId);
     const { permissions } = await this.getEditContext(eventId);
     this.assertNotTimeLocked(permissions);
+    await this.assertSessionMutableForDirectEdit(eventId, sessionId);
 
     const session = await organizerEventsRepository.findSession(eventId, sessionId);
     if (!session) {

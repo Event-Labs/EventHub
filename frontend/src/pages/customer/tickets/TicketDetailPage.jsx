@@ -18,6 +18,7 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useLocation } from 'react-router-dom'
 import { fetchTicketDetail, cancelFreeTicket } from '@/services/tickets.js'
+import { RescheduleActionModals } from './RescheduleResponsesSection.jsx'
 import {
   submitRefundRequest,
   fetchRefundPreview,
@@ -191,6 +192,8 @@ export function TicketDetailPage() {
   const [downloadError, setDownloadError] = useState('')
   const [downloading, setDownloading] = useState(false)
   const [refundDetailOpen, setRefundDetailOpen] = useState(false)
+  const [rescheduleAcceptTarget, setRescheduleAcceptTarget] = useState(null)
+  const [rescheduleRefundTarget, setRescheduleRefundTarget] = useState(null)
   const currentUserKey = getStoredUserKey()
 
   useEffect(() => {
@@ -269,6 +272,10 @@ export function TicketDetailPage() {
   const isZeroAmountOrFree = ticket.order?.status === 'CONFIRMED' || Number(ticket.order?.total_amount) === 0 || ['FREE', 'FULLY_DISCOUNTED', 'COMPLIMENTARY'].includes(ticket.ticket_source)
   const isOrderPaid = ['PAID', 'CONFIRMED', 'REFUND_REQUESTED'].includes(ticket.order?.status) || Boolean(ticket.payment?.paid_at) || ticket.payment?.status === 'PAID'
   const isEntryEligible = ticket.status === 'VALID'
+  const isReschedulePending = ticket.reschedule_response?.response_status === 'PENDING'
+  const canDownloadTicket =
+    isEntryEligible ||
+    ['REFUND_PENDING', 'REFUND_REQUESTED', 'REFUND_PROCESSING'].includes(ticket.status)
   const sessionStartTime = ticket.session?.start_time ? new Date(ticket.session.start_time).getTime() : 0
   const isMoreThan2HoursBeforeSession = sessionStartTime > 0 && sessionStartTime - Date.now() > 2 * 60 * 60 * 1000
   const isFreeOrDiscounted = ticket.order?.status === 'CONFIRMED' && ['FREE', 'FULLY_DISCOUNTED'].includes(ticket.ticket_source)
@@ -337,6 +344,12 @@ export function TicketDetailPage() {
               <CheckInCountdown target={ticket.session?.checkin_start_time} isEnglish={isEnglish} />
             )}
             {ticket.status !== 'EXPIRED' && <Info label={isEnglish ? 'Check-in Opens' : 'Mở check-in'} value={formatDateTime(ticket.session?.checkin_start_time, isEnglish)} />}
+            {ticket.session?.status === 'POSTPONED' && (
+              <Info
+                label={isEnglish ? 'Session Status' : 'Trạng thái phiên'}
+                value={isEnglish ? 'Rescheduled (Postponed)' : 'Đã dời lịch'}
+              />
+            )}
           </Panel>
         </aside>
 
@@ -443,11 +456,90 @@ export function TicketDetailPage() {
           </section>
 
           <div className="mx-auto mt-8 max-w-[740px] space-y-4 lg:mx-0">
+            {ticket.reschedule_response && !['ACCEPTED', 'REFUND_REQUESTED'].includes(ticket.reschedule_response.response_status) && (
+              <div className="rounded-2xl border border-[#C99A47]/45 bg-[#0f1c38]/90 p-5 space-y-3 shadow-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-[#E6C17A]">
+                    {isEnglish ? 'Event Session Rescheduled' : 'Thông báo dời lịch phiên sự kiện'}
+                  </h3>
+                  <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                    {ticket.reschedule_response.response_status === 'PENDING'
+                      ? (isEnglish ? 'Awaiting Your Choice' : 'Chờ bạn lựa chọn')
+                      : ticket.reschedule_response.response_status === 'ACCEPTED'
+                        ? (isEnglish ? 'Accepted New Schedule' : 'Đã đồng ý lịch mới')
+                        : ticket.reschedule_response.response_status === 'REFUND_REQUESTED'
+                          ? (isEnglish ? 'Refund Requested' : 'Đã yêu cầu hoàn tiền')
+                          : (isEnglish ? 'Expired · Ticket Preserved' : 'Quá hạn phản hồi · Đã bảo lưu vé')}
+                  </span>
+                </div>
+                {ticket.reschedule_response.response_status === 'EXPIRED' && (
+                  <p className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-200">
+                    {isEnglish
+                      ? 'The response deadline has passed without a selection. Your ticket and seat (if any) remain valid and preserved for the new schedule.'
+                      : 'Thời hạn lựa chọn phương án đã kết thúc. Theo chính sách EventHub, vé và vị trí ghế (nếu có) vẫn được giữ nguyên hiệu lực cho lịch tổ chức mới.'}
+                  </p>
+                )}
+                <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                  <div className="rounded-xl border border-white/10 bg-black/25 p-3">
+                    <p className="text-slate-400">{isEnglish ? 'Old Schedule' : 'Lịch cũ'}</p>
+                    <p className="mt-1 text-slate-300 line-through">{formatDateTime(ticket.reschedule_response.old_start_time, isEnglish)}</p>
+                    {ticket.reschedule_response.old_venue_name && <p className="mt-1 text-slate-400">{ticket.reschedule_response.old_venue_name}</p>}
+                  </div>
+                  <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 p-3">
+                    <p className="text-emerald-300 font-semibold">{isEnglish ? 'New Schedule' : 'Lịch mới'}</p>
+                    <p className="mt-1 text-white font-bold">{formatDateTime(ticket.reschedule_response.new_start_time, isEnglish)}</p>
+                    {(ticket.reschedule_response.new_venue_name || ticket.reschedule_response.old_venue_name) && (
+                      <p className="mt-1 text-slate-200">{ticket.reschedule_response.new_venue_name || ticket.reschedule_response.old_venue_name}</p>
+                    )}
+                  </div>
+                </div>
+                {isReschedulePending && (
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRescheduleRefundTarget({
+                          ...ticket.reschedule_response,
+                          ticket_id: ticket.id,
+                          ticket_code: ticket.ticket_code,
+                          ticket_type_name: ticketTypeName,
+                          session_name: ticket.session?.name,
+                          event_title: eventTitle,
+                          event_session_id: ticket.session?.id,
+                        })
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#C99A47]/40 bg-transparent px-4 py-2 text-xs font-bold text-[#E6C17A] whitespace-nowrap transition-all hover:bg-[#C99A47]/10 hover:border-[#E6C17A]/60 hover:shadow-[0_0_15px_rgba(201,154,71,0.2)] cursor-pointer"
+                    >
+                      <RotateCcw className="size-3.5 shrink-0" />
+                      <span>{isEnglish ? 'Request Refund' : 'Yêu cầu hoàn tiền'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRescheduleAcceptTarget({
+                          ...ticket.reschedule_response,
+                          ticket_id: ticket.id,
+                          ticket_code: ticket.ticket_code,
+                          ticket_type_name: ticketTypeName,
+                          session_name: ticket.session?.name,
+                          event_title: eventTitle,
+                          event_session_id: ticket.session?.id,
+                        })
+                      }
+                      className="btn-gold-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs whitespace-nowrap cursor-pointer"
+                    >
+                      <CheckCircle2 className="size-3.5 shrink-0" />
+                      <span>{isEnglish ? 'Accept New Schedule' : 'Đồng ý giữ vé theo lịch mới'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             {canReviewEvent && (
               <button
                 type="button"
                 onClick={() => navigate(`/feedback?eventId=${ticket.event?.id}`)}
-                className="w-full py-4 text-[15px] font-bold rounded-2xl bg-gradient-to-r from-[#C99A47] via-[#E6C17A] to-[#C99A47] hover:brightness-110 text-[#0D1B2A] flex items-center justify-center gap-2.5 shadow-[0_0_25px_rgba(201,154,71,0.35)] transition-all cursor-pointer active:scale-[0.99]"
+                className="w-full py-4 text-[15px] font-bold rounded-full bg-gradient-to-r from-[#C99A47] via-[#E6C17A] to-[#C99A47] hover:brightness-110 text-[#0D1B2A] flex items-center justify-center gap-2.5 shadow-[0_0_25px_rgba(201,154,71,0.35)] transition-all cursor-pointer active:scale-[0.99]"
               >
                 <Star className="size-5 fill-[#0D1B2A]" />
                 {isEnglish ? 'Review Event' : 'Đánh giá sự kiện'}
@@ -465,52 +557,51 @@ export function TicketDetailPage() {
               </button>
             )}
 
-            <div className={hasSecondaryTicketAction ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 items-stretch' : 'grid grid-cols-1 gap-4'}>
-              {canCancelFreeTicket ? (
-                <div className="min-w-0">
-                  <CancelFreeTicketButton
-                    ticket={ticket}
-                    isEnglish={isEnglish}
-                    onCancelled={() => {
-                      ticketQuery.refetch()
-                    }}
-                  />
-                </div>
-              ) : canRequestRefund ? (
-                <div className="min-w-0">
-                  <RefundButton
-                    ticket={ticket}
-                    isEnglish={isEnglish}
-                    onRefundSubmitted={() => {
-                      ticketQuery.refetch()
-                      refundsQuery.refetch()
-                    }}
-                  />
-                </div>
-              ) : null}
+            {!isReschedulePending && (hasSecondaryTicketAction || canDownloadTicket) && (
+              <div className={hasSecondaryTicketAction && canDownloadTicket ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 items-stretch' : 'grid grid-cols-1 gap-4'}>
+                {canCancelFreeTicket ? (
+                  <div className="min-w-0">
+                    <CancelFreeTicketButton
+                      ticket={ticket}
+                      isEnglish={isEnglish}
+                      onCancelled={() => {
+                        ticketQuery.refetch()
+                      }}
+                    />
+                  </div>
+                ) : canRequestRefund ? (
+                  <div className="min-w-0">
+                    <RefundButton
+                      ticket={ticket}
+                      isEnglish={isEnglish}
+                      onRefundSubmitted={() => {
+                        ticketQuery.refetch()
+                        refundsQuery.refetch()
+                      }}
+                    />
+                  </div>
+                ) : null}
 
-              <button
-                type="button"
-                onClick={handleDownload}
-                disabled={downloading}
-                className="btn-gold-primary w-full min-h-[52px] px-5 py-3.5 text-sm sm:text-[15px] flex items-center justify-center gap-2.5 cursor-pointer"
-              >
-                <Download className="size-5 shrink-0" />
-                <span>{downloading ? (isEnglish ? 'Generating file...' : 'Đang tạo file...') : (isEnglish ? 'Download Ticket' : 'Tải vé xuống thiết bị')}</span>
-              </button>
-            </div>
-            {downloadError && <p className="text-sm text-error">{downloadError}</p>}
-            {!isEntryEligible && (
-              <p className="text-sm font-medium text-warning text-center">
-                {isEnglish ? 'Ticket is no longer valid for entry. Downloaded file will contain a status watermark.' : 'Vé không còn hợp lệ để vào cổng. File tải xuống sẽ có watermark trạng thái.'}
-              </p>
+                {canDownloadTicket && (
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    disabled={downloading}
+                    className="btn-gold-primary w-full min-h-[52px] px-5 py-3.5 text-sm sm:text-[15px] flex items-center justify-center gap-2.5 cursor-pointer"
+                  >
+                    <Download className="size-5 shrink-0" />
+                    <span>{downloading ? (isEnglish ? 'Generating file...' : 'Đang tạo file...') : (isEnglish ? 'Download Ticket' : 'Tải vé xuống thiết bị')}</span>
+                  </button>
+                )}
+              </div>
             )}
+            {downloadError && <p className="text-sm text-error">{downloadError}</p>}
 
-            {!hasSecondaryTicketAction && isFreeOrDiscounted && isEntryEligible && !ticket.checked_in_at && !isMoreThan2HoursBeforeSession ? (
+            {!isReschedulePending && !hasSecondaryTicketAction && isFreeOrDiscounted && isEntryEligible && !ticket.checked_in_at && !isMoreThan2HoursBeforeSession ? (
               <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-center text-xs text-slate-400">
                 {isEnglish ? 'Free tickets can only be cancelled at least 2 hours prior to start time.' : 'Vé miễn phí chỉ có thể hủy trước giờ bắt đầu sự kiện ít nhất 2 giờ.'}
               </div>
-            ) : !hasSecondaryTicketAction && isOrderPaid && isEntryEligible && !ticket.checked_in_at && !isRefundAllowedByPolicy && !isZeroAmountOrFree ? (
+            ) : !isReschedulePending && !hasSecondaryTicketAction && isOrderPaid && isEntryEligible && !ticket.checked_in_at && !isRefundAllowedByPolicy && !isZeroAmountOrFree ? (
               <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-center text-xs text-slate-400">
                 {isEnglish ? 'Tickets are non-refundable according to event policy.' : 'Vé không hỗ trợ hoàn hủy theo chính sách của sự kiện.'}
               </div>
@@ -530,6 +621,18 @@ export function TicketDetailPage() {
           refundsQuery.refetch()
           queryClient.invalidateQueries({ queryKey: ['my-refunds'] })
           queryClient.invalidateQueries({ queryKey: ['ticket-detail'] })
+        }}
+      />
+
+      <RescheduleActionModals
+        acceptTarget={rescheduleAcceptTarget}
+        refundTarget={rescheduleRefundTarget}
+        onCloseAccept={() => setRescheduleAcceptTarget(null)}
+        onCloseRefund={() => setRescheduleRefundTarget(null)}
+        isEnglish={isEnglish}
+        onSuccess={() => {
+          ticketQuery.refetch()
+          refundsQuery.refetch()
         }}
       />
     </div>
@@ -749,10 +852,10 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
       customer_note: customerNote,
       bank_info: hasFullBankInfo
         ? {
-            bank_name: bankName.trim(),
-            account_number: accountNumber.trim(),
-            account_holder: accountHolder.trim().toUpperCase(),
-          }
+          bank_name: bankName.trim(),
+          account_number: accountNumber.trim(),
+          account_holder: accountHolder.trim().toUpperCase(),
+        }
         : null,
     })
   }
@@ -1184,7 +1287,7 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
     } catch (err) {
       toast.error(
         err.response?.data?.message ||
-          (isEnglish ? 'Failed to confirm bank account.' : 'Không thể xác nhận tài khoản ngân hàng.')
+        (isEnglish ? 'Failed to confirm bank account.' : 'Không thể xác nhận tài khoản ngân hàng.')
       )
     } finally {
       setConfirmingBank(false)
@@ -1333,11 +1436,10 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
       case 'PROCESSING':
       case 'REFUND_PROCESSING':
         return (
-          <span className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-bold ${
-            currentRefundRequest?.disputed
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-bold ${currentRefundRequest?.disputed
               ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
               : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-          }`}>
+            }`}>
             <Clock3 className="size-3.5" />
             {currentRefundRequest?.disputed
               ? (isEnglish ? 'Disputed (Under Review)' : 'Đang khiếu nại (Chờ kiểm tra)')
@@ -1843,11 +1945,10 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
                     type="button"
                     onClick={() => setShowDisputeForm((prev) => !prev)}
                     disabled={submittingDispute}
-                    className={`flex-1 rounded-full py-2.5 text-xs font-bold transition shadow-sm cursor-pointer ${
-                      showDisputeForm
+                    className={`flex-1 rounded-full py-2.5 text-xs font-bold transition shadow-sm cursor-pointer ${showDisputeForm
                         ? 'bg-rose-900/80 border border-rose-500 text-white'
                         : 'bg-rose-950/60 border border-rose-700/50 hover:bg-rose-900/60 text-rose-300'
-                    }`}
+                      }`}
                   >
                     {isEnglish ? 'Not received yet' : 'Chưa nhận được'}
                   </button>

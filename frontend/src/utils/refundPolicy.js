@@ -151,6 +151,12 @@ export function formatRefundReason(
   const REASON_MAP = {
     EVENT_CANCELLED: isEn ? 'Event cancelled' : 'Sự kiện bị hủy',
     EVENT_POSTPONED: isEn ? 'Event postponed / rescheduled' : 'Sự kiện bị hoãn / đổi lịch',
+    EVENT_RESCHEDULED: isEn ? 'Event session rescheduled' : 'Phiên sự kiện được dời lịch',
+    RESCHEDULE_FORCE_REFUND: isEn ? 'Rescheduled session expired refund' : 'Hoàn tiền do dời lịch (quá hạn xác nhận)',
+    VENUE_INCIDENT: isEn ? 'Venue incident' : 'Sự cố địa điểm',
+    WEATHER_FORCE_MAJEURE: isEn ? 'Weather / Force majeure' : 'Thời tiết / Bất khả kháng',
+    REGULATOR_REQUEST: isEn ? 'Regulator request' : 'Yêu cầu từ cơ quan quản lý',
+    REGULATORY_REQUEST: isEn ? 'Regulatory request' : 'Yêu cầu từ cơ quan quản lý',
     FORCE_MAJEURE: isEn ? 'Force majeure' : 'Trường hợp bất khả kháng',
     ORGANIZER_REASON: isEn ? 'Organizer reason' : 'Lý do từ Ban tổ chức',
     ORG_VOLUNTARY: isEn ? 'Organizer voluntary cancellation' : 'Ban tổ chức chủ động hủy',

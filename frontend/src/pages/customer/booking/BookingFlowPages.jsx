@@ -576,14 +576,31 @@ export function BookingSeatsPage() {
   })
 
   const activeEventBlocks = (Array.isArray(eventDetail?.sales_blocks) ? eventDetail.sales_blocks : []).filter(
-    (b) => !b.released_at && !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) && !(b.metadata?.scope === 'SEATS')
+    (b) =>
+      !b.released_at &&
+      !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) &&
+      !(b.metadata?.scope === 'SEATS') &&
+      !(b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids))
+  )
+  const isSessionReschedulePaused = Boolean(
+    (cart?.selectedSession || cart?.items?.[0]?.session)?.status === 'POSTPONED' ||
+    (Array.isArray(eventDetail?.sales_blocks) &&
+      eventDetail.sales_blocks.some(
+        (b) =>
+          !b.released_at &&
+          b.metadata?.scope === 'SESSIONS' &&
+          Array.isArray(b.metadata?.session_ids) &&
+          (cart?.selectedSession?.id || cart?.items?.[0]?.session?.id) &&
+          b.metadata.session_ids.map(String).includes(String(cart?.selectedSession?.id || cart?.items?.[0]?.session?.id))
+      ))
   )
   const isPaused = Boolean(
     (eventDetail?.is_paused && activeEventBlocks.length > 0) ||
     (eventDetail?.sales_status === 'PAUSED' && activeEventBlocks.length > 0) ||
     cart?.is_paused ||
     cart?.sales_status === 'PAUSED' ||
-    activeEventBlocks.length > 0
+    activeEventBlocks.length > 0 ||
+    isSessionReschedulePaused
   )
 
   const pausedTicketTypeIds = useMemo(() => {
@@ -1339,14 +1356,31 @@ export function BookingAttendeesPage() {
   })
 
   const activeEventBlocks = (Array.isArray(eventDetail?.sales_blocks) ? eventDetail.sales_blocks : []).filter(
-    (b) => !b.released_at && !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) && !(b.metadata?.scope === 'SEATS')
+    (b) =>
+      !b.released_at &&
+      !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) &&
+      !(b.metadata?.scope === 'SEATS') &&
+      !(b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids))
+  )
+  const isSessionReschedulePaused = Boolean(
+    (cart?.selectedSession || cart?.items?.[0]?.session)?.status === 'POSTPONED' ||
+    (Array.isArray(eventDetail?.sales_blocks) &&
+      eventDetail.sales_blocks.some(
+        (b) =>
+          !b.released_at &&
+          b.metadata?.scope === 'SESSIONS' &&
+          Array.isArray(b.metadata?.session_ids) &&
+          (cart?.selectedSession?.id || cart?.items?.[0]?.session?.id) &&
+          b.metadata.session_ids.map(String).includes(String(cart?.selectedSession?.id || cart?.items?.[0]?.session?.id))
+      ))
   )
   const isPaused = Boolean(
     (eventDetail?.is_paused && activeEventBlocks.length > 0) ||
     (eventDetail?.sales_status === 'PAUSED' && activeEventBlocks.length > 0) ||
     cart?.is_paused ||
     cart?.sales_status === 'PAUSED' ||
-    activeEventBlocks.length > 0
+    activeEventBlocks.length > 0 ||
+    isSessionReschedulePaused
   )
 
   const pausedTicketTypeIds = useMemo(() => {
@@ -1738,14 +1772,31 @@ export function BookingReviewPage() {
   })
 
   const activeEventBlocks = (Array.isArray(eventDetail?.sales_blocks) ? eventDetail.sales_blocks : []).filter(
-    (b) => !b.released_at && !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) && !(b.metadata?.scope === 'SEATS')
+    (b) =>
+      !b.released_at &&
+      !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) &&
+      !(b.metadata?.scope === 'SEATS') &&
+      !(b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids))
+  )
+  const isSessionReschedulePaused = Boolean(
+    (cart?.selectedSession || cart?.items?.[0]?.session)?.status === 'POSTPONED' ||
+    (Array.isArray(eventDetail?.sales_blocks) &&
+      eventDetail.sales_blocks.some(
+        (b) =>
+          !b.released_at &&
+          b.metadata?.scope === 'SESSIONS' &&
+          Array.isArray(b.metadata?.session_ids) &&
+          (cart?.selectedSession?.id || cart?.items?.[0]?.session?.id) &&
+          b.metadata.session_ids.map(String).includes(String(cart?.selectedSession?.id || cart?.items?.[0]?.session?.id))
+      ))
   )
   const isPaused = Boolean(
     (eventDetail?.is_paused && activeEventBlocks.length > 0) ||
     (eventDetail?.sales_status === 'PAUSED' && activeEventBlocks.length > 0) ||
     cart?.is_paused ||
     cart?.sales_status === 'PAUSED' ||
-    activeEventBlocks.length > 0
+    activeEventBlocks.length > 0 ||
+    isSessionReschedulePaused
   )
 
   const pausedTicketTypeIds = useMemo(() => {
@@ -2419,6 +2470,8 @@ export function BookingPaymentPage() {
   // Handle order status expired or order countdown expired
   useEffect(() => {
     if (!order) return
+    const isRescheduleCancelled =
+      order.status === 'CANCELLED' && order.status_reason === 'SESSION_RESCHEDULED_DURING_CHECKOUT'
     const isOrderExpired =
       ['EXPIRED', 'CANCELLED', 'FAILED'].includes(order.status) ||
       (order.expired_at && secondsLeft(order.expired_at) <= 0)
@@ -2426,10 +2479,14 @@ export function BookingPaymentPage() {
     if (isOrderExpired && !expiredHandledRef.current && !paymentSuccessHandledRef.current) {
       expiredHandledRef.current = true
       clearBookingDraft(order.event_id || cart?.eventId)
-      toast.error('Thời gian giữ vé (15 phút) đã hết hạn. Đơn đặt vé đã bị hủy.')
+      toast.error(
+        isRescheduleCancelled
+          ? (isEnglish ? 'This session was rescheduled and paused during checkout.' : 'Phiên sự kiện vừa chuyển sang dời lịch và tạm khóa bán. Đơn đặt vé đã được hủy.')
+          : 'Thời gian giữ vé (15 phút) đã hết hạn. Đơn đặt vé đã bị hủy.'
+      )
       navigate('/', { replace: true })
     }
-  }, [order?.status, order?.expired_at, order?.event_id, cart?.eventId, navigate, toast, tick])
+  }, [order?.status, order?.status_reason, order?.expired_at, order?.event_id, cart?.eventId, isEnglish, navigate, toast, tick])
 
   // Handle reload when hold expired and no active order
   useEffect(() => {

@@ -1,8 +1,9 @@
 import { isAuthenticated as hasAuthSession } from '@/lib/auth.js'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { SectionHeader } from '@/components/SectionHeader.jsx'
+import { fetchEventDetail } from '@/services/events.js'
 import { checkoutOrder } from '@/services/orders.js'
 import { getProfile, syncSavedPhoneAfterPurchase } from '@/services/user.service.js'
 import { getApiMessage } from '@/lib/messages.js'
@@ -53,6 +54,29 @@ export function BookingCheckoutPage() {
   }, [buyerEmail, isAuthenticated])
 
   const lineItems = useMemo(() => cart?.items || [], [cart])
+  const { data: liveEvent } = useQuery({
+    queryKey: ['legacy-checkout-event', cart?.eventId],
+    queryFn: () => fetchEventDetail(cart.eventId),
+    enabled: Boolean(cart?.eventId),
+    refetchInterval: 10_000,
+  })
+  const selectedSessionIds = useMemo(
+    () => new Set(lineItems.map((i) => String(i.ticketType?.event_session_id || i.session?.id || cart?.selectedSession?.id || '')).filter(Boolean)),
+    [lineItems, cart?.selectedSession?.id],
+  )
+  const isSessionRescheduleLocked = Boolean(
+    liveEvent &&
+      ((liveEvent.sessions || []).some((s) => selectedSessionIds.has(String(s.id)) && s.status === 'POSTPONED') ||
+        (Array.isArray(liveEvent.sales_blocks) &&
+          liveEvent.sales_blocks.some(
+            (b) =>
+              !b.released_at &&
+              b.metadata?.scope === 'SESSIONS' &&
+              Array.isArray(b.metadata?.session_ids) &&
+              b.metadata.session_ids.some((sid) => selectedSessionIds.has(String(sid))),
+          ))),
+  )
+  const isSalesBlocked = Boolean(liveEvent?.is_paused || liveEvent?.sales_status === 'PAUSED' || isSessionRescheduleLocked)
   const total = lineItems.reduce(
     (sum, item) => sum + Number(item.ticketType.price || 0) * item.quantity,
     0,
@@ -192,12 +216,14 @@ export function BookingCheckoutPage() {
           </p>
           <button
             type="submit"
-            disabled={checkoutMutation.isPending}
+            disabled={checkoutMutation.isPending || isSalesBlocked}
             className="mt-5 w-full rounded-md bg-tertiary py-3 text-sm font-bold text-white transition hover:bg-orange-600 disabled:opacity-60"
           >
-            {checkoutMutation.isPending
-              ? (isEnglish ? 'Holding tickets...' : 'Đang giữ vé...')
-              : (isEnglish ? 'Pay with PayOS' : 'Thanh toán qua PayOS')}
+            {isSalesBlocked
+              ? (isEnglish ? 'Sales Paused / Rescheduling' : 'Phiên đang tạm dừng bán do dời lịch')
+              : checkoutMutation.isPending
+                ? (isEnglish ? 'Holding tickets...' : 'Đang giữ vé...')
+                : (isEnglish ? 'Pay with PayOS' : 'Thanh toán qua PayOS')}
           </button>
           <Link
             to={`/events/${cart.eventSlug || cart.eventId}`}

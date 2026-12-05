@@ -257,8 +257,25 @@ export function EventDetailPage() {
   }, [selectedSessionId, ticketsBySession])
 
   const activeEventBlocks = (Array.isArray(event?.sales_blocks) ? event.sales_blocks : []).filter(
-    (b) => !b.released_at && !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) && !(b.metadata?.scope === 'SEATS')
+    (b) =>
+      !b.released_at &&
+      !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) &&
+      !(b.metadata?.scope === 'SEATS') &&
+      !(b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids))
   )
+  const pausedSessionIds = useMemo(() => {
+    const blocks = Array.isArray(event?.sales_blocks) ? event.sales_blocks : []
+    const set = new Set()
+    blocks.forEach((b) => {
+      if (!b.released_at && b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids)) {
+        b.metadata.session_ids.forEach((sid) => set.add(String(sid)))
+      }
+    })
+    ;(event?.sessions || []).forEach((s) => {
+      if (s?.status === 'POSTPONED') set.add(String(s.id))
+    })
+    return set
+  }, [event?.sales_blocks, event?.sessions])
   const isPaused = Boolean(
     (event?.is_paused && activeEventBlocks.length > 0) ||
     (event?.sales_status === 'PAUSED' && activeEventBlocks.length > 0) ||
@@ -285,8 +302,8 @@ export function EventDetailPage() {
       setBookingError(isEnglish ? 'This event or showtime has expired and cannot be booked.' : 'Sự kiện hoặc suất diễn đã hết hạn, không thể mua vé.')
       return
     }
-    if (isPaused) {
-      setBookingError(isEnglish ? 'Ticket sales are currently paused. Please check back later!' : 'Sự kiện đang tạm dừng bán vé. Quý khách vui lòng quay lại sau!')
+    if (isPaused || pausedSessionIds.has(String(sessionId))) {
+      setBookingError(isEnglish ? 'Ticket sales for this session are currently paused. Please check back later!' : 'Phiên này đang tạm dừng bán vé (hoặc đang dời lịch). Quý khách vui lòng chọn phiên khác hoặc quay lại sau!')
       return
     }
     if (isCancelled || isSuspended || isEnded) {
@@ -794,22 +811,35 @@ export function EventDetailPage() {
                         </div>
 
                         {/* Nút Chọn — chỉ chọn suất diễn cho booking */}
-                        <button
-                          type="button"
-                          onClick={() => selectSession(session.id)}
-                          disabled={sessionExpired || isPaused || isCancelled || isSuspended || isEnded}
-                          className={cn(
-                            'shrink-0 rounded-full px-5 py-2.5 text-sm font-bold transition-all',
-                            sessionExpired && 'cursor-not-allowed bg-slate-800 text-slate-500 border border-slate-700',
-                            isPaused && 'cursor-not-allowed bg-amber-950/40 text-amber-300/80 border border-amber-500/30',
-                            (isCancelled || isSuspended || isEnded) && 'cursor-not-allowed bg-slate-800 text-slate-500 border border-slate-700',
-                            !sessionExpired && !isPaused && !isCancelled && !isSuspended && !isEnded && selected && 'shadow-[0_0_16px_rgba(201,154,71,0.5)] scale-[1.03]',
-                            !sessionExpired && !isPaused && !isCancelled && !isSuspended && !isEnded && !selected && 'bg-white/10 text-white hover:bg-white/20 border border-white/10 hover:border-white/30',
-                          )}
-                          style={!sessionExpired && !isPaused && !isCancelled && !isSuspended && !isEnded && selected ? { background: 'linear-gradient(135deg, #C99A47, #E6C17A)', color: '#0D1B2A' } : {}}
-                        >
-                          {sessionExpired ? (isEnglish ? 'Expired' : 'Đã hết hạn') : isPaused ? (isEnglish ? 'Paused' : 'Tạm dừng bán') : selected ? (isEnglish ? 'Selected' : 'Đã chọn') : (isEnglish ? 'Select' : 'Chọn')}
-                        </button>
+                        {(() => {
+                          const sessionPaused = isPaused || pausedSessionIds.has(String(session.id))
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => selectSession(session.id)}
+                              disabled={sessionExpired || sessionPaused || isCancelled || isSuspended || isEnded}
+                              className={cn(
+                                'shrink-0 rounded-full px-5 py-2.5 text-sm font-bold transition-all',
+                                sessionExpired && 'cursor-not-allowed bg-slate-800 text-slate-500 border border-slate-700',
+                                sessionPaused && 'cursor-not-allowed bg-amber-950/40 text-amber-300/80 border border-amber-500/30',
+                                (isCancelled || isSuspended || isEnded) && 'cursor-not-allowed bg-slate-800 text-slate-500 border border-slate-700',
+                                !sessionExpired && !sessionPaused && !isCancelled && !isSuspended && !isEnded && selected && 'shadow-[0_0_16px_rgba(201,154,71,0.5)] scale-[1.03]',
+                                !sessionExpired && !sessionPaused && !isCancelled && !isSuspended && !isEnded && !selected && 'bg-white/10 text-white hover:bg-white/20 border border-white/10 hover:border-white/30',
+                              )}
+                              style={!sessionExpired && !sessionPaused && !isCancelled && !isSuspended && !isEnded && selected ? { background: 'linear-gradient(135deg, #C99A47, #E6C17A)', color: '#0D1B2A' } : {}}
+                            >
+                              {sessionExpired
+                                ? (isEnglish ? 'Expired' : 'Đã hết hạn')
+                                : session.status === 'POSTPONED' || pausedSessionIds.has(String(session.id))
+                                  ? (isEnglish ? 'Rescheduling' : 'Đang dời lịch')
+                                  : sessionPaused
+                                    ? (isEnglish ? 'Paused' : 'Tạm dừng bán')
+                                    : selected
+                                      ? (isEnglish ? 'Selected' : 'Đã chọn')
+                                      : (isEnglish ? 'Select' : 'Chọn')}
+                            </button>
+                          )
+                        })()}
                       </div>
 
                       {/* Danh sách vé (chỉ hiện khi expanded) */}
@@ -822,7 +852,7 @@ export function EventDetailPage() {
                                 const isSpecificPaused = Array.isArray(event?.sales_blocks) && event.sales_blocks.some(
                                   (b) => !b.released_at && b.metadata?.scope === 'SPECIFIC' && String(b.metadata?.ticket_type_id) === String(ticketType.id)
                                 )
-                                const isTicketPaused = isPaused || isSpecificPaused
+                                const isTicketPaused = isPaused || isSpecificPaused || pausedSessionIds.has(String(session.id))
                                 const soldOut = isSoldOut(ticketType)
                                 const saleOpen = !sessionExpired && !isTicketPaused && isSaleOpen(ticketType, currentTime) && !soldOut
                                 const totalQuantity = ticketTotal(ticketType)
