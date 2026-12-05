@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
   Calendar,
+  CalendarClock,
   CalendarX,
   CheckCircle2,
   AlertTriangle,
@@ -38,9 +39,12 @@ import {
   Ticket,
   Plus,
   Armchair,
+  Clock,
+  Users,
+  Coins,
 } from 'lucide-react'
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 
 import {
@@ -57,6 +61,14 @@ import {
   approveCancellationRequest,
   reviewAdminEventRevision,
 } from '@/services/adminEvents.js'
+import {
+  fetchAdminRescheduleDetail,
+  approveAdminRescheduleRequest,
+  rejectAdminRescheduleRequest,
+  completeAdminRescheduleRequest,
+  resolveAdminExpiredRescheduleResponse,
+  resendAdminRescheduleNotifications,
+} from '@/services/rescheduling.js'
 import { getApiMessage } from '@/lib/messages.js'
 import { fetchSessionSeats } from '@/services/events.js'
 import { SeatMapCanvas } from '@/pages/staff/StaffDirectBookingPage.jsx'
@@ -140,6 +152,98 @@ function formatDate(value) {
     hour: '2-digit',
     minute: '2-digit',
   })
+}
+
+const RESCHEDULE_SCOPE_LABELS = {
+  ALL_SESSIONS: { vi: 'Toàn bộ sự kiện', en: 'All sessions' },
+  SINGLE_SESSION: { vi: 'Một phiên cụ thể', en: 'Single session' },
+  MULTIPLE_SESSIONS: { vi: 'Nhiều phiên được chọn', en: 'Multiple sessions' },
+}
+
+const RESCHEDULE_REASON_LABELS = {
+  ORGANIZER_REASON: { vi: 'Lý do từ Ban tổ chức', en: 'Organizer reason' },
+  VENUE_INCIDENT: { vi: 'Sự cố địa điểm', en: 'Venue incident' },
+  WEATHER_FORCE_MAJEURE: { vi: 'Thời tiết / Bất khả kháng', en: 'Weather / Force majeure' },
+  REGULATOR_REQUEST: { vi: 'Yêu cầu từ cơ quan quản lý', en: 'Regulator request' },
+  REGULATORY_REQUEST: { vi: 'Yêu cầu từ cơ quan quản lý', en: 'Regulatory request' },
+  OTHER: { vi: 'Lý do khác', en: 'Other' },
+}
+
+const RESCHEDULE_STATUS_BADGE = {
+  PENDING_REVIEW: {
+    vi: 'Chờ duyệt dời lịch',
+    en: 'Pending review',
+    className: 'bg-amber-500/15 text-amber-300 border-amber-500/25 [html.light_&]:bg-amber-100 [html.light_&]:text-amber-800 [html.light_&]:border-amber-300',
+  },
+  AWAITING_CUSTOMER_RESPONSE: {
+    vi: 'Chờ khách hàng phản hồi',
+    en: 'Awaiting customer response',
+    className: 'bg-sky-500/15 text-sky-300 border-sky-500/25 [html.light_&]:bg-sky-100 [html.light_&]:text-sky-800 [html.light_&]:border-sky-300',
+  },
+  PROCESSING_REFUNDS: {
+    vi: 'Đang xử lý hoàn tiền',
+    en: 'Processing refunds',
+    className: 'bg-violet-500/15 text-violet-300 border-violet-500/25 [html.light_&]:bg-violet-100 [html.light_&]:text-violet-800 [html.light_&]:border-violet-300',
+  },
+  COMPLETED: {
+    vi: 'Đã hoàn tất',
+    en: 'Completed',
+    className: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25 [html.light_&]:bg-emerald-100 [html.light_&]:text-emerald-800 [html.light_&]:border-emerald-300',
+  },
+  REJECTED: {
+    vi: 'Đã từ chối',
+    en: 'Rejected',
+    className: 'bg-rose-500/15 text-rose-300 border-rose-500/25 [html.light_&]:bg-rose-100 [html.light_&]:text-rose-800 [html.light_&]:border-rose-300',
+  },
+}
+
+const RESCHEDULE_RESPONSE_BADGE = {
+  PENDING: {
+    vi: 'Chưa phản hồi',
+    en: 'Pending',
+    className: 'border-amber-400/35 bg-amber-400/12 text-amber-300 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-800 [html.light_&]:border-amber-300',
+  },
+  ACCEPTED: {
+    vi: 'Đồng ý lịch mới',
+    en: 'Accepted',
+    className: 'border-emerald-400/35 bg-emerald-400/12 text-emerald-300 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-800 [html.light_&]:border-emerald-300',
+  },
+  REFUND_REQUESTED: {
+    vi: 'Yêu cầu hoàn tiền',
+    en: 'Refund requested',
+    className: 'border-violet-400/35 bg-violet-400/12 text-violet-300 [html.light_&]:bg-violet-50 [html.light_&]:text-violet-800 [html.light_&]:border-violet-300',
+  },
+  EXPIRED: {
+    vi: 'Quá hạn phản hồi',
+    en: 'Expired',
+    className: 'border-rose-400/35 bg-rose-400/12 text-rose-300 [html.light_&]:bg-rose-50 [html.light_&]:text-rose-800 [html.light_&]:border-rose-300',
+  },
+}
+
+function formatRescheduleMoney(amount, isEnglish = false) {
+  const num = Number(amount || 0)
+  if (isEnglish) return `${new Intl.NumberFormat('en-US').format(num)} VND`
+  return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(num)
+}
+
+function formatResponseDuration(hours, isEnglish = false) {
+  const h = Number(hours || 0)
+  if (!Number.isFinite(h) || h <= 0) return isEnglish ? '0 hours' : '0 giờ'
+  const roundedHours = Math.round(h * 10) / 10
+  if (roundedHours >= 24 && Math.abs(roundedHours % 24) < 0.05) {
+    const days = Math.round(roundedHours / 24)
+    return isEnglish
+      ? `${days} day${days > 1 ? 's' : ''} (${roundedHours}h)`
+      : `${days} ngày (${roundedHours} giờ)`
+  }
+  if (roundedHours >= 24) {
+    const wholeDays = Math.floor(roundedHours / 24)
+    const remHours = Math.round((roundedHours - wholeDays * 24) * 10) / 10
+    return isEnglish
+      ? `${wholeDays}d ${remHours}h (${roundedHours}h)`
+      : `${wholeDays} ngày ${remHours} giờ (${roundedHours} giờ)`
+  }
+  return isEnglish ? `${roundedHours} hours` : `${roundedHours} giờ`
 }
 
 // ---------------------------------------------------------------------------
@@ -1520,6 +1624,7 @@ function formatSeatingRulesSummaryText(normRules) {
 export function AdminEventReviewDetailPage() {
   const { isEnglish } = useLanguage()
   const { eventId } = useParams()
+  const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const toast = useToast()
   const queryClient = useQueryClient()
@@ -1531,6 +1636,7 @@ export function AdminEventReviewDetailPage() {
   const [suspendLoading, setSuspendLoading] = useState(false)
   const [selectedTicketSessionId, setSelectedTicketSessionId] = useState('ALL')
   const [ticketViewMode, setTicketViewMode] = useState('grid') // 'grid' | 'table'
+  const [rescheduleResponseFilter, setRescheduleResponseFilter] = useState('ALL')
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -1549,6 +1655,14 @@ export function AdminEventReviewDetailPage() {
     queryKey: ['admin-event-detail', eventId],
     queryFn: () => fetchAdminEventDetail(eventId),
     enabled: !!eventId,
+  })
+
+  const activeRescheduleId = searchParams.get('rescheduleRequestId') || event?.active_reschedule_request?.id || null
+
+  const rescheduleDetailQuery = useQuery({
+    queryKey: ['admin-reschedule-detail', activeRescheduleId],
+    queryFn: () => fetchAdminRescheduleDetail(activeRescheduleId),
+    enabled: Boolean(activeRescheduleId),
   })
 
   const sanitizedEventDescription = useMemo(() => {
@@ -2374,6 +2488,90 @@ export function AdminEventReviewDetailPage() {
     },
   })
 
+  const approveRescheduleMutation = useMutation({
+    mutationFn: ({ requestId, note }) =>
+      approveAdminRescheduleRequest(requestId, { note }),
+    onSuccess: () => {
+      toast.success(
+        isEnglish
+          ? 'Reschedule request approved. Customers are notified to respond.'
+          : 'Đã phê duyệt yêu cầu dời lịch. Khách hàng đã được thông báo lựa chọn phương án.'
+      )
+      setConfirmState(null)
+      queryClient.invalidateQueries({ queryKey: ['admin-events'] })
+      queryClient.invalidateQueries({ queryKey: ['admin-event-detail', eventId] })
+      queryClient.invalidateQueries({ queryKey: ['admin-reschedule-requests'] })
+      queryClient.invalidateQueries({ queryKey: ['admin-reschedule-detail', activeRescheduleId] })
+      navigate('/admin/events/review')
+    },
+    onError: (err) => {
+      setConfirmState(null)
+      toast.error(getApiMessage(err, isEnglish ? 'Could not approve reschedule request.' : 'Không thể phê duyệt yêu cầu dời lịch.'))
+    },
+  })
+
+  const resendNotificationsMutation = useMutation({
+    mutationFn: (requestId) => resendAdminRescheduleNotifications(requestId, {}),
+    onSuccess: (data) => {
+      const sent = data?.dispatch_result?.sentCount ?? 0
+      const failed = data?.dispatch_result?.failedCount ?? 0
+      if (failed > 0 && sent === 0) {
+        toast.error(isEnglish ? 'Failed to resend notifications.' : 'Gửi lại thông báo thất bại.')
+      } else if (failed > 0) {
+        toast.info(isEnglish ? `Resent ${sent}, failed ${failed}.` : `Đã gửi lại ${sent} vé, còn ${failed} vé thất bại.`)
+      } else {
+        toast.success(isEnglish ? `Resent notifications for ${sent} ticket(s).` : `Đã gửi lại thông báo thành công cho ${sent} vé.`)
+      }
+      queryClient.invalidateQueries({ queryKey: ['admin-reschedule-detail', activeRescheduleId] })
+      queryClient.invalidateQueries({ queryKey: ['admin-event-detail', eventId] })
+    },
+    onError: (err) => {
+      toast.error(getApiMessage(err, isEnglish ? 'Could not resend notifications.' : 'Không thể gửi lại thông báo.'))
+    },
+  })
+
+  const rejectRescheduleMutation = useMutation({
+    mutationFn: ({ requestId, note }) => rejectAdminRescheduleRequest(requestId, { note }),
+    onSuccess: () => {
+      toast.info(isEnglish ? 'Reschedule request rejected.' : 'Đã từ chối yêu cầu dời lịch.')
+      queryClient.invalidateQueries({ queryKey: ['admin-events'] })
+      queryClient.invalidateQueries({ queryKey: ['admin-event-detail', eventId] })
+      queryClient.invalidateQueries({ queryKey: ['admin-reschedule-requests'] })
+      queryClient.invalidateQueries({ queryKey: ['admin-reschedule-detail', activeRescheduleId] })
+      navigate('/admin/events/review')
+    },
+    onError: (err) => {
+      toast.error(getApiMessage(err, isEnglish ? 'Could not reject reschedule request.' : 'Không thể từ chối yêu cầu dời lịch.'))
+    },
+  })
+
+  const resolveExpiredMutation = useMutation({
+    mutationFn: ({ responseId, action, note }) =>
+      resolveAdminExpiredRescheduleResponse(responseId, { action, note }),
+    onSuccess: () => {
+      toast.success(isEnglish ? 'Expired ticket response resolved.' : 'Đã xử lý vé quá hạn phản hồi.')
+      queryClient.invalidateQueries({ queryKey: ['admin-reschedule-detail', activeRescheduleId] })
+      queryClient.invalidateQueries({ queryKey: ['admin-event-detail', eventId] })
+    },
+    onError: (err) => {
+      toast.error(getApiMessage(err, isEnglish ? 'Could not resolve expired response.' : 'Không thể xử lý vé quá hạn.'))
+    },
+  })
+
+  const completeRescheduleMutation = useMutation({
+    mutationFn: (requestId) => completeAdminRescheduleRequest(requestId, {}),
+    onSuccess: () => {
+      toast.success(isEnglish ? 'Reschedule request marked completed.' : 'Đã hoàn tất yêu cầu dời lịch.')
+      queryClient.invalidateQueries({ queryKey: ['admin-events'] })
+      queryClient.invalidateQueries({ queryKey: ['admin-event-detail', eventId] })
+      queryClient.invalidateQueries({ queryKey: ['admin-reschedule-requests'] })
+      queryClient.invalidateQueries({ queryKey: ['admin-reschedule-detail', activeRescheduleId] })
+    },
+    onError: (err) => {
+      toast.error(getApiMessage(err, isEnglish ? 'Could not complete reschedule request.' : 'Chưa thể hoàn tất yêu cầu dời lịch.'))
+    },
+  })
+
   // -------------------------------------------------------------------------
   // Change Navigator Sections for Pending Revision (Must be before early returns)
   // -------------------------------------------------------------------------
@@ -2680,6 +2878,14 @@ export function AdminEventReviewDetailPage() {
           return
         }
 
+        if (event?.active_reschedule_request?.status === 'PENDING_REVIEW') {
+          rejectRescheduleMutation.mutate({
+            requestId: event.active_reschedule_request.id,
+            note,
+          })
+          return
+        }
+
         reviewMutation.mutate({
           status: 'REJECTED',
           review_note: note,
@@ -2733,6 +2939,54 @@ export function AdminEventReviewDetailPage() {
             reviewRevisionMutation.mutate({ decision: 'APPROVE', note })
             setConfirmState(null)
           }
+        })
+        return
+      }
+
+      if (event?.active_reschedule_request?.status === 'PENDING_REVIEW') {
+        const activeReq = event.active_reschedule_request
+        const deadlineSummary = rescheduleDetailQuery.data?.deadline_summary
+        if (!deadlineSummary || !deadlineSummary.can_approve) {
+          toast.error(
+            deadlineSummary?.warning_message ||
+              (isEnglish
+                ? 'Cannot approve reschedule: actual customer response window is below the minimum 48 hours.'
+                : 'Không thể phê duyệt dời lịch: thời gian phản hồi thực tế không đạt tối thiểu 48 giờ.'),
+          )
+          return
+        }
+        const windowLabel = deadlineSummary.has_varied_session_deadlines
+          ? `${formatResponseDuration(deadlineSummary.min_window_hours, isEnglish)} – ${formatResponseDuration(deadlineSummary.max_window_hours, isEnglish)}`
+          : formatResponseDuration(deadlineSummary.min_window_hours, isEnglish)
+        const expiryLabel = deadlineSummary.has_varied_session_deadlines
+          ? `${formatDate(deadlineSummary.earliest_deadline)} → ${formatDate(deadlineSummary.latest_deadline)}`
+          : formatDate(deadlineSummary.earliest_deadline)
+        setConfirmState({
+          title: isEnglish ? 'Approve event reschedule' : 'Phê duyệt dời lịch sự kiện',
+          subtitle: isEnglish
+            ? 'Apply new schedule and notify affected customers.'
+            : 'Áp dụng lịch mới và gửi thông báo tới khách hàng.',
+          eventTitle: event?.title,
+          description: isEnglish
+            ? [
+                `Update schedule/venue for ${activeReq.affected_sessions_count || 0} selected session(s); other sessions remain unchanged.`,
+                `Notify ${activeReq.affected_tickets_count || 0} sold ticket(s) to accept the new schedule or request a refund.`,
+                `Response window: ${windowLabel} (expires ${expiryLabel}).`,
+              ]
+            : [
+                `Cập nhật lịch/địa điểm mới cho ${activeReq.affected_sessions_count || 0} phiên đã chọn (các phiên khác giữ nguyên).`,
+                `Thông báo ${activeReq.affected_tickets_count || 0} vé đã bán chọn giữ vé hoặc yêu cầu hoàn tiền.`,
+                `Thời gian phản hồi: ${windowLabel} (hết hạn: ${expiryLabel}).`,
+              ],
+          tone: 'gold',
+          confirmText: isEnglish ? 'Confirm approve reschedule' : 'Xác nhận duyệt dời lịch',
+          cancelText: isEnglish ? 'Cancel' : 'Hủy bỏ',
+          onConfirm: () => {
+            approveRescheduleMutation.mutate({
+              requestId: activeReq.id,
+              note,
+            })
+          },
         })
         return
       }
@@ -2824,8 +3078,20 @@ export function AdminEventReviewDetailPage() {
 
   const hasSeatMap = seatedSessions.length > 0 && (Boolean(sessionSeatsQuery.data?.seats?.length) || sessionSeatsQuery.isLoading)
 
-  const isPending = reviewMutation.isPending || reviewRevisionMutation.isPending
-  const isPendingReview = event?.status === 'PENDING_REVIEW' || Boolean(event?.pending_revision)
+  const isReschedulePendingReview = event?.active_reschedule_request?.status === 'PENDING_REVIEW'
+  const rescheduleDeadlineSummary = rescheduleDetailQuery.data?.deadline_summary || null
+  const canApproveReschedule = isReschedulePendingReview
+    ? Boolean(rescheduleDeadlineSummary && rescheduleDeadlineSummary.can_approve)
+    : true
+  const isPending =
+    reviewMutation.isPending ||
+    reviewRevisionMutation.isPending ||
+    approveRescheduleMutation.isPending ||
+    rejectRescheduleMutation.isPending ||
+    resolveExpiredMutation.isPending ||
+    completeRescheduleMutation.isPending ||
+    resendNotificationsMutation.isPending
+  const isPendingReview = event?.status === 'PENDING_REVIEW' || Boolean(event?.pending_revision) || isReschedulePendingReview
   const customScrollbar = "[&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar:horizontal]:h-0 [&::-webkit-scrollbar:horizontal]:hidden [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-white/10 hover:[&::-webkit-scrollbar-thumb]:bg-white/20"
 
   // If this event has a cancellation request or is cancelled, render the dedicated cancellation review page
@@ -2843,7 +3109,7 @@ export function AdminEventReviewDetailPage() {
     <div className={`space-y-4 pb-8 ${!isPendingReview ? 'max-w-5xl mx-auto' : ''}`}>
       {/* Top Header - Tách hoàn toàn ra ngoài khung lớn, không viền khung bọc */}
       <div className="flex shrink-0 items-center justify-between gap-4 px-1 py-1">
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3.5 min-w-0">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => navigate('/admin/events/review')}
@@ -2852,22 +3118,29 @@ export function AdminEventReviewDetailPage() {
           >
             <ArrowLeft className="size-4 sm:size-5" />
           </button>
-          <h1 className="font-display text-base sm:text-xl font-black text-white drop-shadow-sm line-clamp-2 max-w-2xl [html.light_&]:text-[#0D1B2A]">
+          <h1
+            className="font-display text-base sm:text-xl font-black text-white drop-shadow-sm truncate min-w-0 [html.light_&]:text-[#0D1B2A]"
+            title={isEnglish ? (translatePhrase(event.title, 'en') || event.title) : event.title}
+          >
             {isEnglish ? (translatePhrase(event.title, 'en') || event.title) : event.title}
           </h1>
-          {event.status === 'CANCELLED' ? (
-            <Badge tone="red">Đã hủy</Badge>
-          ) : event.cancel_request?.status === 'PENDING' ? (
-            <Badge tone="red">Chờ duyệt hủy</Badge>
-          ) : event.display_state === 'SUSPENDED_BY_ADMIN' ? (
-            <Badge tone="red">Bị đình chỉ</Badge>
-          ) : event.pending_revision && event.pending_revision.status === 'SUBMITTED' ? (
-            <Badge tone="purple">Sửa đổi chờ duyệt</Badge>
-          ) : event.sales_status === 'PAUSED' ? (
-            <Badge tone="amber">Tạm dừng bán vé</Badge>
-          ) : (
-            <StatusBadge status={event.status} />
-          )}
+          <span className="shrink-0 inline-flex items-center">
+            {event.status === 'CANCELLED' ? (
+              <Badge tone="red">Đã hủy</Badge>
+            ) : event.cancel_request?.status === 'PENDING' ? (
+              <Badge tone="red">Chờ duyệt hủy</Badge>
+            ) : event.active_reschedule_request?.status === 'PENDING_REVIEW' ? (
+              <Badge tone="amber">Chờ duyệt dời lịch</Badge>
+            ) : event.display_state === 'SUSPENDED_BY_ADMIN' ? (
+              <Badge tone="red">Bị đình chỉ</Badge>
+            ) : event.pending_revision && event.pending_revision.status === 'SUBMITTED' ? (
+              <Badge tone="purple">Sửa đổi chờ duyệt</Badge>
+            ) : event.sales_status === 'PAUSED' ? (
+              <Badge tone="amber">Tạm dừng bán vé</Badge>
+            ) : (
+              <StatusBadge status={event.status} />
+            )}
+          </span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -2887,6 +3160,487 @@ export function AdminEventReviewDetailPage() {
       <div className="flex flex-col lg:flex-row gap-6 items-start">
         {/* Left Column: Event Details */}
         <div className="flex-1 min-w-0 w-full space-y-6">
+          {/* Pending Reschedule Summary Card (styled consistently with Pending Event Revision — displays ONLY modified sessions) */}
+          {event.active_reschedule_request?.id && (() => {
+            const activeReq = rescheduleDetailQuery.data?.request || event.active_reschedule_request
+            const editedSessionItems = rescheduleDetailQuery.data?.session_items || []
+            const ticketResponses = rescheduleDetailQuery.data?.ticket_responses || []
+            const responseStats = rescheduleDetailQuery.data?.response_stats || {
+              total: 0,
+              pending: 0,
+              accepted: 0,
+              refund_requested: 0,
+              expired: 0,
+            }
+            const statusMeta = RESCHEDULE_STATUS_BADGE[activeReq.status] || RESCHEDULE_STATUS_BADGE.PENDING_REVIEW
+            const scopeMeta = RESCHEDULE_SCOPE_LABELS[activeReq.scope] || { vi: activeReq.scope, en: activeReq.scope }
+            const reasonMeta = RESCHEDULE_REASON_LABELS[activeReq.reason_code] || RESCHEDULE_REASON_LABELS.ORGANIZER_REASON
+            const filteredTicketResponses =
+              rescheduleResponseFilter === 'ALL'
+                ? ticketResponses
+                : ticketResponses.filter((r) => r.response_status === rescheduleResponseFilter)
+            const canCompleteManually =
+              ['AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS'].includes(activeReq.status) &&
+              responseStats.pending === 0
+
+            return (
+              <div className="mb-6 rounded-2xl border border-amber-500/25 bg-gradient-to-b from-[#141f3d]/95 to-[#0f172e]/95 p-4 sm:p-5 shadow-[0_12px_36px_rgba(0,0,0,0.35)] [html.light_&]:from-white [html.light_&]:to-slate-50/90 [html.light_&]:border-[#C99A47]/40 [html.light_&]:shadow-md">
+                {/* Header */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/10 [html.light_&]:border-slate-200">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <CalendarClock className="size-5 text-[#C99A47] shrink-0" />
+                      <h3 className="text-lg sm:text-xl font-black text-white [html.light_&]:text-[#0D1B2A]">
+                        {activeReq.status === 'PENDING_REVIEW'
+                          ? (isEnglish ? 'Pending Event Reschedule' : 'Yêu cầu dời lịch sự kiện chờ duyệt')
+                          : (isEnglish ? 'Event Reschedule Tracking' : 'Theo dõi yêu cầu dời lịch sự kiện')}
+                      </h3>
+                      {activeReq.status !== 'PENDING_REVIEW' && (
+                        <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${statusMeta.className}`}>
+                          {isEnglish ? statusMeta.en : statusMeta.vi}
+                        </span>
+                      )}
+                      {['AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS', 'COMPLETED'].includes(activeReq.status) && (
+                        <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
+                          activeReq.sales_reopened
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700 [html.light_&]:border-emerald-300'
+                            : 'bg-amber-500/15 text-amber-300 border-amber-500/25 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-700 [html.light_&]:border-amber-300'
+                        }`}>
+                          {activeReq.sales_reopened
+                            ? (isEnglish ? 'Sales Reopened by Organizer' : 'BTC đã mở bán lại')
+                            : (isEnglish ? 'Sales Locked (Organizer Reopen Required)' : 'Đang khóa bán · Chờ BTC mở bán lại')}
+                        </span>
+                      )}
+                      <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300 border border-amber-500/25 [html.light_&]:bg-amber-100 [html.light_&]:text-amber-800 [html.light_&]:border-amber-300">
+                        {activeReq.affected_sessions_count || editedSessionItems.length} {isEnglish ? 'modified sessions' : 'phiên được chỉnh sửa'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {activeReq.created_at && (
+                      <span className="rounded-lg bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300 border border-white/10 [html.light_&]:bg-slate-100 [html.light_&]:text-slate-700 [html.light_&]:border-slate-200">
+                        {isEnglish ? 'Submitted:' : 'Gửi lúc:'}{' '}
+                        <strong className="text-white [html.light_&]:text-[#0D1B2A]">{formatDate(activeReq.created_at)}</strong>
+                      </span>
+                    )}
+                    {canCompleteManually && (
+                      <button
+                        type="button"
+                        disabled={completeRescheduleMutation.isPending}
+                        onClick={() => completeRescheduleMutation.mutate(activeReq.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700 [html.light_&]:border-emerald-300"
+                      >
+                        <Check className="size-3.5" />
+                        <span>{isEnglish ? 'Mark Completed' : 'Hoàn tất dời lịch'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Reschedule Impact Overview (without navigator pills) */}
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-300 [html.light_&]:text-slate-600">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-white/5 px-2 py-1 border border-white/10 [html.light_&]:bg-slate-100 [html.light_&]:border-slate-200">
+                    <Calendar className="size-3 text-[#E6C17A] [html.light_&]:text-amber-700" />
+                    <strong className="text-white [html.light_&]:text-[#0D1B2A]">{isEnglish ? scopeMeta.en : scopeMeta.vi}</strong>
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-md bg-white/5 px-2 py-1 border border-white/10 [html.light_&]:bg-slate-100 [html.light_&]:border-slate-200">
+                    <Ticket className="size-3 text-sky-400" />
+                    {isEnglish ? 'Tickets:' : 'Vé ảnh hưởng:'} <strong className="text-white [html.light_&]:text-[#0D1B2A]">{activeReq.affected_tickets_count ?? 0}</strong>
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-md bg-white/5 px-2 py-1 border border-white/10 [html.light_&]:bg-slate-100 [html.light_&]:border-slate-200">
+                    <Users className="size-3 text-emerald-400" />
+                    {isEnglish ? 'Customers:' : 'Khách hàng:'} <strong className="text-white [html.light_&]:text-[#0D1B2A]">{activeReq.affected_customers_count ?? 0}</strong>
+                  </span>
+                </div>
+
+                {/* Detailed Sections */}
+                <div className="mt-4 space-y-6">
+                  {/* 1. MODIFIED SESSIONS ONLY (never render unmodified sessions) */}
+                  <div id="reschedule-section-sessions" className="space-y-2.5 scroll-mt-24">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">
+                        {isEnglish
+                          ? `Modified Sessions (${editedSessionItems.length})`
+                          : `Các phiên được chỉnh sửa lịch (${editedSessionItems.length})`}
+                      </h4>
+                      <span className="text-[11px] text-slate-400 [html.light_&]:text-slate-500">
+                        {isEnglish
+                          ? 'Only edited sessions are displayed; unaffected sessions remain unchanged.'
+                          : 'Chỉ hiển thị các phiên được chỉnh sửa; các phiên khác giữ nguyên lịch hiện tại.'}
+                      </span>
+                    </div>
+
+                    {rescheduleDetailQuery.isLoading ? (
+                      <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-400">
+                        <RefreshCw className="size-4 animate-spin text-[#E6C17A]" />
+                        <span>{isEnglish ? 'Loading modified sessions...' : 'Đang tải danh sách phiên được dời lịch...'}</span>
+                      </div>
+                    ) : editedSessionItems.length === 0 ? (
+                      <div className="py-4 text-center text-xs text-slate-400">
+                        {isEnglish ? 'No modified session items found.' : 'Không có dữ liệu phiên được chỉnh sửa.'}
+                      </div>
+                    ) : (
+                      <div className="grid gap-2.5">
+                          {editedSessionItems.map((item, idx) => {
+                            const compat = item.seat_compatibility_summary || {}
+                            const oldVenueText = item.old_venue_name || [item.old_venue_address, item.old_venue_district, item.old_venue_city].filter(Boolean).join(', ') || '—'
+                            const newVenueText = item.new_venue_name || [item.new_venue_address, item.new_venue_district, item.new_venue_city].filter(Boolean).join(', ') || oldVenueText
+                            return (
+                              <div key={item.id || idx} className="rounded-lg border border-white/10 bg-white/[0.02] p-3 text-xs space-y-2 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-200">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-bold text-white [html.light_&]:text-[#0D1B2A] text-sm">
+                                      {item.session_name || (isEnglish ? `Session #${idx + 1}` : `Phiên #${idx + 1}`)}
+                                    </span>
+                                    <span className="rounded-full px-2.5 py-0.5 text-[10px] font-bold border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 [html.light_&]:bg-indigo-50 [html.light_&]:text-indigo-700 [html.light_&]:border-indigo-200">
+                                      {isEnglish ? 'Rescheduled' : 'Dời lịch'}
+                                    </span>
+                                    {item.venue_changed && (
+                                      <span className="rounded-full px-2.5 py-0.5 text-[10px] font-bold border bg-amber-500/15 text-amber-300 border-amber-500/30 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-700 [html.light_&]:border-amber-200">
+                                        {isEnglish ? 'Venue changed' : 'Đổi địa điểm'}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300 [html.light_&]:text-slate-600">
+                                    <span>
+                                      {isEnglish ? 'Sold tickets:' : 'Vé đã bán:'}{' '}
+                                      <strong className="text-white [html.light_&]:text-[#0D1B2A]">{item.affected_tickets_count ?? 0}</strong>
+                                    </span>
+                                    <span>•</span>
+                                    <span>
+                                      {isEnglish ? 'Orders:' : 'Đơn hàng:'}{' '}
+                                      <strong className="text-white [html.light_&]:text-[#0D1B2A]">{item.affected_orders_count ?? 0}</strong>
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                  <div className="rounded bg-rose-500/[0.06] border border-rose-500/20 p-2.5 text-slate-300 space-y-1 [html.light_&]:bg-rose-50 [html.light_&]:text-slate-700 [html.light_&]:border-rose-200">
+                                    <span className="text-[10px] font-bold uppercase text-rose-300 [html.light_&]:text-rose-700 block">
+                                      {isEnglish ? 'Before reschedule' : 'Trước khi dời'}
+                                    </span>
+                                    <p className="font-medium text-slate-200 [html.light_&]:text-[#0D1B2A]">
+                                      {formatDate(item.old_start_time)} — {formatDate(item.old_end_time)}
+                                    </p>
+                                    <p className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 [html.light_&]:text-slate-600">
+                                      <MapPin className="size-3 shrink-0 text-rose-400" />
+                                      <span>
+                                        {oldVenueText}
+                                        {item.old_seat_map_name ? ` • ${item.old_seat_map_name}` : ''}
+                                      </span>
+                                    </p>
+                                  </div>
+
+                                  <div className="rounded bg-emerald-500/[0.06] border border-emerald-500/25 p-2.5 text-white space-y-1 [html.light_&]:bg-emerald-50 [html.light_&]:text-[#0D1B2A] [html.light_&]:border-emerald-200">
+                                    <span className="text-[10px] font-bold uppercase text-emerald-300 [html.light_&]:text-emerald-700 block">
+                                      {isEnglish ? 'After reschedule' : 'Sau khi dời'}
+                                    </span>
+                                    <p>
+                                      <strong className="text-emerald-300 [html.light_&]:text-emerald-800">
+                                        {formatDate(item.new_start_time)} — {formatDate(item.new_end_time)}
+                                      </strong>
+                                    </p>
+                                    <p className="inline-flex items-center gap-1.5 text-[11px] text-slate-200 [html.light_&]:text-slate-700">
+                                      <MapPin className="size-3 shrink-0 text-emerald-400 [html.light_&]:text-emerald-700" />
+                                      <span>
+                                        {newVenueText}
+                                        {item.new_seat_map_name ? ` • ${item.new_seat_map_name}` : ''}
+                                      </span>
+                                    </p>
+                                  </div>
+                                </div>
+
+                                {item.deadline_info && (
+                                  <div
+                                    className={`rounded-lg border px-2.5 py-2 text-[11px] space-y-1 ${
+                                      !item.deadline_info.is_eligible
+                                        ? 'border-rose-500/35 bg-rose-500/10 text-rose-200 [html.light_&]:bg-rose-50 [html.light_&]:text-rose-800 [html.light_&]:border-rose-300'
+                                        : 'border-white/10 bg-white/[0.03] text-slate-300 [html.light_&]:bg-slate-100/80 [html.light_&]:text-slate-700 [html.light_&]:border-slate-200'
+                                    }`}
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                                        <Clock className="size-3.5 shrink-0" />
+                                        {isEnglish ? 'Actual response window:' : 'Thời gian phản hồi thực tế:'}{' '}
+                                        <strong className={!item.deadline_info.is_eligible ? 'text-rose-300 [html.light_&]:text-rose-700' : 'text-white [html.light_&]:text-[#0D1B2A]'}>
+                                          {formatResponseDuration(item.deadline_info.actual_response_window_hours, isEnglish)}
+                                        </strong>
+                                      </span>
+                                      <span>
+                                        {activeReq.status === 'PENDING_REVIEW'
+                                          ? (isEnglish ? 'Projected expiry:' : 'Hết hạn dự kiến:')
+                                          : (isEnglish ? 'Deadline:' : 'Ngày hết hạn:')}{' '}
+                                        <strong className="text-white [html.light_&]:text-[#0D1B2A]">
+                                          {formatDate(item.deadline_info.response_deadline)}
+                                        </strong>
+                                      </span>
+                                    </div>
+                                    {!item.deadline_info.is_eligible && item.deadline_info.warning_reason && (
+                                      <p className="flex items-start gap-1.5 font-medium text-rose-300 [html.light_&]:text-rose-700">
+                                        <AlertTriangle className="size-3.5 shrink-0 mt-0.5" />
+                                        <span>{item.deadline_info.warning_reason}</span>
+                                      </p>
+                                    )}
+                                    {activeReq.status !== 'PENDING_REVIEW' && item.deadline_info.unnotified_count > 0 && (
+                                      <p className="text-amber-300 font-medium [html.light_&]:text-amber-700">
+                                        {isEnglish
+                                          ? `${item.deadline_info.unnotified_count} ticket(s) failed notification dispatch — deadline countdown has not started for those tickets.`
+                                          : `Có ${item.deadline_info.unnotified_count} vé chưa gửi thông báo thành công — chưa bắt đầu tính hạn phản hồi cho các vé này.`}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+
+                                {item.seat_map_changed && (
+                                  <div className="flex items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-800 [html.light_&]:border-amber-200">
+                                    <AlertTriangle className="size-3.5 shrink-0" />
+                                    <span>
+                                      {compat.message ||
+                                        (isEnglish
+                                          ? `Seat map changed (${item.seat_compatibility_status}). Customers can pick an equivalent seat or request refund.`
+                                          : `Sơ đồ ghế thay đổi (${item.seat_compatibility_status}). Khách hàng có thể chọn ghế tương đương hoặc yêu cầu hoàn tiền.`)}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                    )}
+                  </div>
+
+                  {/* 2. ORGANIZER REASON & FINANCIAL COMMITMENT */}
+                  <div id="reschedule-section-info" className="space-y-2.5 scroll-mt-24 pt-5 border-t border-[#263751] [html.light_&]:border-slate-200">
+                    <h4 className="text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">
+                      {isEnglish ? 'Organizer Explanation & Commitment' : 'Lý do giải trình & Cam kết Ban tổ chức'}
+                    </h4>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div className="rounded-xl border border-white/10 bg-black/25 p-3.5 space-y-1.5 [html.light_&]:bg-white [html.light_&]:border-slate-200">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
+                          {isEnglish ? 'Reason Category' : 'Nhóm lý do dời lịch'}
+                        </p>
+                        <p className="font-bold text-[#E6C17A] [html.light_&]:text-amber-700">
+                          {isEnglish ? reasonMeta.en : reasonMeta.vi}
+                        </p>
+                        <p className="whitespace-pre-wrap text-slate-200 leading-relaxed pt-1 [html.light_&]:text-[#0D1B2A]">
+                          {activeReq.reason_note || (isEnglish ? 'No detailed note provided.' : 'Không có giải trình chi tiết.')}
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl border border-white/10 bg-black/25 p-3.5 space-y-2.5 [html.light_&]:bg-white [html.light_&]:border-slate-200">
+                        <div className="flex items-start gap-2">
+                          <ShieldCheck className="size-4 shrink-0 text-emerald-400 mt-0.5" />
+                          <div>
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 [html.light_&]:text-emerald-700">
+                              {isEnglish ? 'Financial Responsibility Confirmed' : 'Cam kết trách nhiệm tài chính'}
+                            </p>
+                            <p className="mt-0.5 text-xs text-slate-300 leading-relaxed [html.light_&]:text-slate-600">
+                              {isEnglish
+                                ? 'Organizer committed to cooperating with customer refund requests for modified sessions.'
+                                : 'Ban tổ chức đã xác nhận cam kết phối hợp xử lý yêu cầu hoàn tiền cho khách hàng không thể tham dự lịch mới.'}
+                            </p>
+                          </div>
+                        </div>
+
+                        {(activeReq.response_deadline || activeReq.response_deadline_at) && (
+                          <div className="flex items-center gap-2 rounded-lg border border-sky-400/25 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-200 [html.light_&]:bg-sky-50 [html.light_&]:text-sky-800 [html.light_&]:border-sky-200">
+                            <Clock className="size-3.5 shrink-0" />
+                            <span>
+                              {isEnglish ? 'Customer deadline:' : 'Hạn khách phản hồi:'}{' '}
+                              <strong>{formatDate(activeReq.response_deadline || activeReq.response_deadline_at)}</strong>
+                            </span>
+                          </div>
+                        )}
+
+                        {activeReq.admin_note && (
+                          <div className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-slate-200 [html.light_&]:bg-slate-50 [html.light_&]:text-slate-700 [html.light_&]:border-slate-200">
+                            <span className="font-semibold text-slate-400 [html.light_&]:text-slate-500">
+                              {isEnglish ? 'Admin note:' : 'Ghi chú Admin:'}{' '}
+                            </span>
+                            {activeReq.admin_note}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3. CUSTOMER TICKET RESPONSES (shown once approved & tracking responses/refunds) */}
+                  {activeReq.status !== 'PENDING_REVIEW' && activeReq.status !== 'REJECTED' && (
+                    <div id="reschedule-section-responses" className="space-y-3 scroll-mt-24 pt-5 border-t border-[#263751] [html.light_&]:border-slate-200">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="grid size-7 place-items-center rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700 [html.light_&]:border-emerald-200">
+                            <Users className="size-3.5" />
+                          </span>
+                          <h4 className="text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">
+                            {isEnglish ? `Customer Ticket Responses (${responseStats.total})` : `Theo dõi phản hồi từng vé (${responseStats.total})`}
+                          </h4>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {responseStats.unnotified_pending > 0 && (
+                            <button
+                              type="button"
+                              disabled={resendNotificationsMutation.isPending}
+                              onClick={() => resendNotificationsMutation.mutate(activeReq.id)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer [html.light_&]:bg-amber-50 [html.light_&]:text-amber-800 [html.light_&]:border-amber-300"
+                            >
+                              <RefreshCw className={`size-3 ${resendNotificationsMutation.isPending ? 'animate-spin' : ''}`} />
+                              <span>
+                                {isEnglish
+                                  ? `Resend failed (${responseStats.unnotified_pending})`
+                                  : `Gửi lại thông báo (${responseStats.unnotified_pending})`}
+                              </span>
+                            </button>
+                          )}
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              { key: 'ALL', label: `${isEnglish ? 'All' : 'Tất cả'} (${responseStats.total})` },
+                              { key: 'PENDING', label: `${isEnglish ? 'Pending' : 'Chờ'} (${responseStats.pending})` },
+                              { key: 'ACCEPTED', label: `${isEnglish ? 'Accepted' : 'Đồng ý'} (${responseStats.accepted})` },
+                              { key: 'REFUND_REQUESTED', label: `${isEnglish ? 'Refund' : 'Hoàn tiền'} (${responseStats.refund_requested})` },
+                              { key: 'EXPIRED', label: `${isEnglish ? 'Expired' : 'Quá hạn'} (${responseStats.expired})` },
+                            ].map((tab) => (
+                              <button
+                                key={tab.key}
+                                type="button"
+                                onClick={() => setRescheduleResponseFilter(tab.key)}
+                                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                                  rescheduleResponseFilter === tab.key
+                                    ? 'border-[#C99A47] bg-[#C99A47]/20 text-[#E6C17A] [html.light_&]:bg-amber-100 [html.light_&]:text-amber-800'
+                                    : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 [html.light_&]:bg-slate-100 [html.light_&]:text-slate-600 [html.light_&]:border-slate-200'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-white/10 bg-black/25 p-3 [html.light_&]:bg-white [html.light_&]:border-slate-200">
+                        {filteredTicketResponses.length === 0 ? (
+                          <p className="py-4 text-center text-xs text-slate-400">
+                            {isEnglish ? 'No ticket responses in this filter.' : 'Không có vé nào trong bộ lọc này.'}
+                          </p>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full min-w-[680px] text-left text-xs">
+                              <thead>
+                                <tr className="border-b border-white/10 text-slate-400 [html.light_&]:border-slate-200 [html.light_&]:text-slate-500">
+                                  <th className="py-2 pr-3 font-semibold">{isEnglish ? 'Ticket' : 'Mã vé'}</th>
+                                  <th className="py-2 pr-3 font-semibold">{isEnglish ? 'Customer' : 'Khách hàng'}</th>
+                                  <th className="py-2 pr-3 font-semibold">{isEnglish ? 'Order' : 'Đơn hàng'}</th>
+                                  <th className="py-2 pr-3 font-semibold">{isEnglish ? 'Choice' : 'Phản hồi'}</th>
+                                  <th className="py-2 pr-3 font-semibold">{isEnglish ? 'Resolution' : 'Hoàn tiền / Xử lý'}</th>
+                                  <th className="py-2 text-right font-semibold">{isEnglish ? 'Action' : 'Thao tác'}</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-white/5 [html.light_&]:divide-slate-100">
+                                {filteredTicketResponses.map((resp) => {
+                                  const rBadge = RESCHEDULE_RESPONSE_BADGE[resp.response_status] || RESCHEDULE_RESPONSE_BADGE.PENDING
+                                  return (
+                                    <tr key={resp.id} className="hover:bg-white/[0.02] [html.light_&]:hover:bg-slate-50">
+                                      <td className="py-2.5 pr-3">
+                                        <p className="font-mono font-semibold text-white [html.light_&]:text-[#0D1B2A]">{resp.ticket_code}</p>
+                                        <p className="text-[11px] text-slate-400">
+                                          {resp.session_name ? `${resp.session_name} • ` : ''}{resp.ticket_type_name} • {resp.ticket_status}
+                                        </p>
+                                      </td>
+                                      <td className="py-2.5 pr-3">
+                                        <p className="font-medium text-slate-200 [html.light_&]:text-[#0D1B2A]">{resp.customer_name || '—'}</p>
+                                        <p className="text-[11px] text-slate-400">{resp.resolved_customer_email || '—'}</p>
+                                      </td>
+                                      <td className="py-2.5 pr-3">
+                                        <p className="font-mono text-slate-200 [html.light_&]:text-[#0D1B2A]">{resp.order_code}</p>
+                                        <p className="text-[11px] text-slate-400">{resp.order_status}</p>
+                                      </td>
+                                      <td className="py-2.5 pr-3">
+                                        <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${rBadge.className}`}>
+                                          {isEnglish ? rBadge.en : rBadge.vi}
+                                        </span>
+                                        {resp.notified_at ? (
+                                          <p className="mt-0.5 text-[10px] text-slate-400">
+                                            {isEnglish ? 'Deadline:' : 'Hạn:'} {formatDate(resp.response_deadline)}
+                                          </p>
+                                        ) : (
+                                          <p className="mt-0.5 text-[10px] font-semibold text-amber-400 [html.light_&]:text-amber-700">
+                                            {isEnglish ? 'Notification failed / unsent' : 'Chưa gửi thông báo'}
+                                          </p>
+                                        )}
+                                        {resp.responded_at && (
+                                          <p className="mt-0.5 text-[10px] text-emerald-400/80">{formatDate(resp.responded_at)}</p>
+                                        )}
+                                      </td>
+                                      <td className="py-2.5 pr-3">
+                                        {resp.refund_code ? (
+                                          <div>
+                                            <p className="inline-flex items-center gap-1 font-medium text-violet-300 [html.light_&]:text-violet-700">
+                                              <Coins className="size-3.5" />
+                                              {resp.refund_code} ({resp.refund_status})
+                                            </p>
+                                            <p className="text-[11px] text-slate-400">
+                                              {formatRescheduleMoney(resp.refund_amount, isEnglish)}
+                                            </p>
+                                          </div>
+                                        ) : resp.admin_resolution_action ? (
+                                          <span className="text-[11px] text-slate-300 [html.light_&]:text-slate-700">{resp.admin_resolution_action}</span>
+                                        ) : (
+                                          <span className="text-slate-500">—</span>
+                                        )}
+                                      </td>
+                                      <td className="py-2.5 text-right">
+                                        {resp.response_status === 'EXPIRED' && (
+                                          <div className="inline-flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              disabled={resolveExpiredMutation.isPending}
+                                              onClick={() =>
+                                                resolveExpiredMutation.mutate({
+                                                  responseId: resp.id,
+                                                  action: 'KEEP_TICKET',
+                                                  note: 'Admin quyết định giữ vé quá hạn',
+                                                })
+                                              }
+                                              className="rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2 py-1 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700 [html.light_&]:border-emerald-300"
+                                            >
+                                              {isEnglish ? 'Keep' : 'Giữ vé'}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={resolveExpiredMutation.isPending}
+                                              onClick={() =>
+                                                resolveExpiredMutation.mutate({
+                                                  responseId: resp.id,
+                                                  action: 'FORCE_REFUND',
+                                                  note: 'Admin quyết định hoàn tiền vé quá hạn',
+                                                })
+                                              }
+                                              className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer [html.light_&]:bg-rose-50 [html.light_&]:text-rose-700 [html.light_&]:border-rose-300"
+                                            >
+                                              {isEnglish ? 'Refund' : 'Hoàn tiền'}
+                                            </button>
+                                          </div>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          })()}
+
           {/* Cancellation Request Banner */}
           {event.cancel_request?.status === 'PENDING' && (
             <div className="mb-6 rounded-xl border border-rose-500/30 bg-[#141b2d] p-5 shadow-sm [html.light_&]:bg-rose-50/70 [html.light_&]:border-rose-200">
@@ -2970,37 +3724,8 @@ export function AdminEventReviewDetailPage() {
                 </div>
               </div>
 
-              {/* 2. CHANGE NAVIGATOR PILLS (Khung bọc nội dung, tiến độ, nút trước/sau đã bỏ) */}
-              {changeSections.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-white [html.light_&]:text-[#0D1B2A] mr-1 shrink-0">
-                    {isEnglish ? 'Changes:' : 'Hạng mục thay đổi:'}
-                  </span>
-                  {changeSections.map((sec) => {
-                    const isActive = (activeChangeSectionId || changeSections[0]?.id) === sec.id
-                    return (
-                      <button
-                        key={sec.id}
-                        type="button"
-                        onClick={() => handleScrollToSection(sec.id)}
-                        className={`inline-flex items-center rounded-full px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                          isActive
-                            ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-bold shadow-md border border-[#E6C17A]/50'
-                            : 'bg-[#C99A47]/10 text-[#E6C17A] border border-[#C99A47]/30 hover:bg-[#C99A47]/20 hover:text-white [html.light_&]:bg-amber-50 [html.light_&]:border-amber-300 [html.light_&]:text-amber-900'
-                        }`}
-                      >
-                        <span>{sec.title}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-
-              {/* Divider between navigator and revision change sections */}
-              <div className="border-t border-white/10 [html.light_&]:border-slate-200 my-4" />
-
               {/* Detailed Revision Changes Sections (Nằm trong khung tổng) */}
-              <div className="space-y-6">
+              <div className="mt-4 space-y-6">
                 {/* 1. TAGS DIFF */}
                 {revisionDetails?.tagChanges && (
                 <div id="rev-section-tags" className="space-y-3 scroll-mt-24">
@@ -3502,14 +4227,9 @@ export function AdminEventReviewDetailPage() {
                 {revisionDetails?.ticketChanges && revisionDetails.ticketChanges.length > 0 && (
                   <div id="rev-section-tickets" className="space-y-2.5 scroll-mt-24 pt-5 border-t border-[#263751] [html.light_&]:border-slate-200">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="grid size-7 place-items-center rounded-lg bg-amber-500/15 text-amber-400 border border-amber-500/25 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-700 [html.light_&]:border-amber-200">
-                          <Ticket className="size-3.5" />
-                        </span>
-                        <h4 className="text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">
-                          {isEnglish ? `Ticket Changes (${revisionDetails.ticketChanges.length})` : `Thay đổi cơ cấu hạng vé (${revisionDetails.ticketChanges.length})`}
-                        </h4>
-                      </div>
+                      <h4 className="text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">
+                        {isEnglish ? `Ticket Changes (${revisionDetails.ticketChanges.length})` : `Thay đổi cơ cấu hạng vé (${revisionDetails.ticketChanges.length})`}
+                      </h4>
                     </div>
                     <div className="rounded-xl border border-white/10 bg-black/25 p-4 space-y-3 [html.light_&]:bg-white [html.light_&]:border-slate-200">
                       <div className="grid gap-2.5">
@@ -3531,7 +4251,13 @@ export function AdminEventReviewDetailPage() {
                                 </span>
                               )}
                             </div>
-                            <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-300 border border-amber-500/25 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-800 [html.light_&]:border-amber-200">
+                            <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                              tc.isRemoved
+                                ? 'bg-rose-500/15 text-rose-300 border-rose-500/30 [html.light_&]:bg-rose-50 [html.light_&]:text-rose-700 [html.light_&]:border-rose-200'
+                                : tc.isAdded
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700 [html.light_&]:border-emerald-200'
+                                  : 'bg-amber-500/15 text-amber-300 border-amber-500/25 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-800 [html.light_&]:border-amber-200'
+                            }`}>
                               {tc.typeLabel}
                             </span>
                           </div>
@@ -4834,6 +5560,58 @@ export function AdminEventReviewDetailPage() {
                   )}
                 </div>
 
+                {/* Backend-computed reschedule deadline & 48h eligibility verification */}
+                {isReschedulePendingReview && (
+                  <div className="mb-2.5 space-y-2">
+                    {rescheduleDetailQuery.isLoading ? (
+                      <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-300">
+                        <RefreshCw className="size-3.5 animate-spin text-[#E6C17A]" />
+                        <span>{isEnglish ? 'Calculating response deadline...' : 'Đang tính toán thời hạn phản hồi...'}</span>
+                      </div>
+                    ) : rescheduleDeadlineSummary ? (
+                      <div
+                        className={`rounded-xl border px-3 py-2.5 text-xs space-y-1.5 ${
+                          canApproveReschedule
+                            ? 'border-white/10 bg-white/[0.03] text-slate-300 [html.light_&]:bg-slate-100/80 [html.light_&]:border-slate-200 [html.light_&]:text-slate-700'
+                            : 'border-rose-500/40 bg-rose-500/12 text-rose-200 [html.light_&]:bg-rose-50 [html.light_&]:border-rose-300 [html.light_&]:text-rose-900'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-300 [html.light_&]:text-slate-600">
+                            {isEnglish ? 'Actual response time:' : 'Thời gian phản hồi thực tế:'}
+                          </span>
+                          <strong className={canApproveReschedule ? 'text-white [html.light_&]:text-[#0D1B2A]' : 'text-rose-300 [html.light_&]:text-rose-700'}>
+                            {rescheduleDeadlineSummary.has_varied_session_deadlines
+                              ? `${formatResponseDuration(rescheduleDeadlineSummary.min_window_hours, isEnglish)} – ${formatResponseDuration(rescheduleDeadlineSummary.max_window_hours, isEnglish)}`
+                              : formatResponseDuration(rescheduleDeadlineSummary.min_window_hours, isEnglish)}
+                          </strong>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-300 [html.light_&]:text-slate-600">
+                            {isEnglish ? 'Expires on:' : 'Ngày hết hạn dự kiến:'}
+                          </span>
+                          <strong className="text-white [html.light_&]:text-[#0D1B2A]">
+                            {rescheduleDeadlineSummary.has_varied_session_deadlines
+                              ? `${formatDate(rescheduleDeadlineSummary.earliest_deadline)} → ${formatDate(rescheduleDeadlineSummary.latest_deadline)}`
+                              : formatDate(rescheduleDeadlineSummary.earliest_deadline)}
+                          </strong>
+                        </div>
+                        {!canApproveReschedule && (
+                          <p className="pt-1 border-t border-rose-500/25 flex items-start gap-1.5 text-[11px] font-semibold text-rose-300 leading-relaxed [html.light_&]:text-rose-700">
+                            <AlertTriangle className="size-3.5 shrink-0 mt-0.5" />
+                            <span>
+                              {rescheduleDeadlineSummary.warning_message ||
+                                (isEnglish
+                                  ? 'Minimum 48h response window not met. Approval blocked; reject and ask Organizer for a later date.'
+                                  : 'Không đạt tối thiểu 48 giờ phản hồi. Không thể phê duyệt; vui lòng từ chối và yêu cầu Ban tổ chức chọn ngày mới xa hơn.')}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+
                 {/* Decision Action Buttons */}
                 <div className="grid gap-2.5 grid-cols-2">
                   <button
@@ -4846,19 +5624,30 @@ export function AdminEventReviewDetailPage() {
                       ? (isEnglish ? 'Reject cancellation' : 'Từ chối hủy')
                       : event?.pending_revision
                         ? (isEnglish ? 'Reject revision' : 'Từ chối sửa đổi')
-                        : (isEnglish ? 'Reject' : 'Từ chối')}
+                        : isReschedulePendingReview
+                          ? (isEnglish ? 'Reject reschedule' : 'Từ chối dời lịch')
+                          : (isEnglish ? 'Reject' : 'Từ chối')}
                   </button>
                   <button
                     type="button"
                     onClick={() => onSubmitReview('APPROVED')}
-                    disabled={isPending}
-                    className="admin-primary w-full disabled:cursor-not-allowed disabled:opacity-50 !px-0 !py-2.5 rounded-full font-black text-xs shadow-lg cursor-pointer"
+                    disabled={isPending || (isReschedulePendingReview && !canApproveReschedule)}
+                    title={
+                      isReschedulePendingReview && !canApproveReschedule
+                        ? (isEnglish
+                            ? 'Approval disabled: minimum 48 hours response time not met'
+                            : 'Không thể phê duyệt vì thời gian phản hồi thực tế không đạt tối thiểu 48 giờ')
+                        : undefined
+                    }
+                    className="admin-primary w-full disabled:cursor-not-allowed disabled:opacity-45 !px-0 !py-2.5 rounded-full font-black text-xs shadow-lg cursor-pointer"
                   >
                     {event?.cancel_request?.status === 'PENDING'
                       ? (isEnglish ? 'Approve cancellation' : 'Phê duyệt hủy')
                       : event?.pending_revision
                         ? (isEnglish ? 'Approve revision' : 'Phê duyệt sửa đổi')
-                        : (isEnglish ? 'Approve' : 'Phê duyệt')}
+                        : isReschedulePendingReview
+                          ? (isEnglish ? 'Approve reschedule' : 'Phê duyệt dời lịch')
+                          : (isEnglish ? 'Approve' : 'Phê duyệt')}
                   </button>
                 </div>
               </div>
@@ -5466,19 +6255,19 @@ function ConfirmModal({
 
   return (
     <div className="fixed inset-0 z-[120] grid place-items-center bg-black/80 p-4 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#0b1329] p-7 shadow-2xl shadow-black/95 text-white [html.light_&]:bg-white [html.light_&]:border-slate-200 [html.light_&]:text-[#0D1B2A] [html.light_&]:shadow-xl">
+      <div className="w-full max-w-xl rounded-2xl border border-white/15 bg-[#0b1329] p-6 sm:p-7 shadow-2xl shadow-black/95 text-white [html.light_&]:bg-white [html.light_&]:border-slate-200 [html.light_&]:text-[#0D1B2A] [html.light_&]:shadow-xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
-          <div className="flex items-start gap-4">
-            <span className={`grid size-13 shrink-0 place-items-center rounded-2xl ${iconWrap}`}>
-              <ToneIcon className="size-7" />
+          <div className="flex items-start gap-3.5">
+            <span className={`grid size-11 shrink-0 place-items-center rounded-xl ${iconWrap}`}>
+              <ToneIcon className="size-6" />
             </span>
             <div>
-              <h3 className="text-2xl font-black text-white [html.light_&]:text-[#0D1B2A] tracking-tight">{title}</h3>
+              <h3 className="text-xl font-black text-white [html.light_&]:text-[#0D1B2A] tracking-tight">{title}</h3>
               {subtitle ? (
-                <p className="mt-1.5 text-sm font-medium text-slate-300 [html.light_&]:text-slate-600">{subtitle}</p>
+                <p className="mt-1 text-xs sm:text-sm font-medium text-slate-400 [html.light_&]:text-slate-600">{subtitle}</p>
               ) : (
-                <p className="mt-1.5 text-sm font-medium text-slate-400 [html.light_&]:text-slate-500">
+                <p className="mt-1 text-xs sm:text-sm font-medium text-slate-400 [html.light_&]:text-slate-500">
                   {isEnglish ? 'Please check information carefully before confirming.' : 'Vui lòng kiểm tra kỹ thông tin trước khi xác nhận.'}
                 </p>
               )}
@@ -5487,36 +6276,49 @@ function ConfirmModal({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-xl p-1.5 text-slate-400 hover:bg-white/10 hover:text-white transition [html.light_&]:text-slate-500 [html.light_&]:hover:bg-slate-100 [html.light_&]:hover:text-slate-900"
+            className="rounded-xl p-1.5 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer [html.light_&]:text-slate-500 [html.light_&]:hover:bg-slate-100 [html.light_&]:hover:text-slate-900"
           >
-            <X className="size-5 sm:size-6" />
+            <X className="size-5" />
           </button>
         </div>
 
-        {/* Event highlight box */}
+        {/* Event title (borderless, wraps cleanly for long titles) */}
         {eventTitle && (
-          <div className="mt-5 rounded-xl border border-white/15 bg-[#121c38]/90 p-4 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-200">
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-600">
-              {isEnglish ? 'Target Event:' : 'Sự kiện xử lý:'}
+          <div className="mt-4 pt-4 border-t border-white/10 [html.light_&]:border-slate-200 space-y-1">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-500">
+              {isEnglish ? 'Target Event' : 'Sự kiện xử lý'}
             </p>
-            <p className="font-extrabold text-white [html.light_&]:text-[#0D1B2A] text-base mt-1 truncate">{eventTitle}</p>
+            <p className="text-sm sm:text-base font-bold text-white leading-snug break-words [html.light_&]:text-[#0D1B2A]">
+              {eventTitle}
+            </p>
           </div>
         )}
 
-        {/* Description */}
+        {/* Description (line-by-line when array, balanced prose when string) */}
         {description && (
-          <p className="mt-4 text-base sm:text-lg font-semibold text-slate-200 [html.light_&]:text-slate-700 leading-relaxed">
-            {description}
-          </p>
+          Array.isArray(description) ? (
+            <ul className="mt-4 space-y-2 text-sm text-slate-300 leading-relaxed [html.light_&]:text-slate-700">
+              {description.map((line, idx) => (
+                <li key={idx} className="flex items-start gap-2.5">
+                  <span className="mt-2 size-1.5 rounded-full bg-[#E6C17A] shrink-0" />
+                  <span>{line}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-4 text-sm font-medium text-slate-300 leading-relaxed [html.light_&]:text-slate-700">
+              {description}
+            </p>
+          )
         )}
 
         {/* Footer buttons */}
-        <div className="mt-7 flex gap-3.5 pt-2">
+        <div className="mt-6 flex gap-3 pt-2">
           <button
             type="button"
             onClick={onCancel}
             disabled={isPending}
-            className="flex-1 rounded-xl border border-white/15 bg-slate-800/80 px-5 py-3 text-sm sm:text-base font-bold text-slate-300 transition hover:bg-slate-700/80 hover:text-white disabled:opacity-50 active:scale-95 [html.light_&]:bg-slate-100 [html.light_&]:border-slate-300 [html.light_&]:text-slate-700 [html.light_&]:hover:bg-slate-200"
+            className="flex-1 rounded-full border border-white/15 bg-slate-800/80 px-5 py-2.5 text-xs sm:text-sm font-bold text-slate-300 transition hover:bg-slate-700/80 hover:text-white disabled:opacity-50 active:scale-95 cursor-pointer [html.light_&]:bg-slate-100 [html.light_&]:border-slate-300 [html.light_&]:text-slate-700 [html.light_&]:hover:bg-slate-200"
           >
             {resolvedCancelText}
           </button>
@@ -5524,7 +6326,7 @@ function ConfirmModal({
             type="button"
             onClick={onConfirm}
             disabled={isPending}
-            className={`flex-1 rounded-xl px-5 py-3 text-sm sm:text-base font-black transition disabled:opacity-50 active:scale-95 ${btnClass}`}
+            className={`flex-1 rounded-full px-5 py-2.5 text-xs sm:text-sm font-black transition disabled:opacity-50 active:scale-95 cursor-pointer ${btnClass}`}
           >
             {isPending ? (
               <span className="flex items-center justify-center gap-2">

@@ -30,6 +30,7 @@ import { getCategoryName } from '@/i18n/categoryNames.js'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
 import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 import { ToggleSalesConfirmModal } from './OrganizerEventModals.jsx'
+import { RescheduleEventModal } from './RescheduleEventModal.jsx'
 import {
   cancelOrganizerEvent,
   deleteOrganizerDraftEvent,
@@ -276,13 +277,6 @@ function CancelOrRequestCancelModal({ event, onConfirm, onClose, loading, error 
               <X className="size-4" />
             </button>
           </div>
-          {!hasPaidOrders && (
-            <p className="mt-1 text-xs text-slate-300">
-              {isEnglish
-                ? 'No tickets sold yet. You can cancel immediately.'
-                : 'Sự kiện chưa bán được vé nào. Bạn có thể hủy trực tiếp ngay lập tức.'}
-            </p>
-          )}
         </div>
 
         {/* Event info */}
@@ -378,9 +372,10 @@ function CancelOrRequestCancelModal({ event, onConfirm, onClose, loading, error 
                 placeholder={isEnglish ? 'Enter event cancellation reason...' : 'Nhập lý do hủy sự kiện...'}
                 className="w-full rounded-xl border border-white/15 bg-[#121c38] p-3 text-sm text-white placeholder:text-slate-500 outline-none focus:border-primary resize-none"
               />
-              <div className="mt-3 rounded-xl border border-warning/30 bg-warning/[0.07] p-3 text-xs text-warning">
-                <p className="font-semibold">⚠️ {isEnglish ? 'Note:' : 'Lưu ý:'}</p>
-                <p className="mt-0.5">
+              <div className="mt-3 flex items-start gap-2 text-xs text-warning">
+                <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+                <p>
+                  <span className="font-semibold">{isEnglish ? 'Note:' : 'Lưu ý:'}</span>{' '}
                   {isEnglish
                     ? 'The event will be cancelled immediately and moved to cancelled status. This action cannot be undone.'
                     : 'Sự kiện sẽ bị hủy ngay lập tức và chuyển sang trạng thái đã hủy. Hành động này không thể hoàn tác.'}
@@ -661,6 +656,9 @@ export function OrganizerEventsPage() {
   // Pause / Resume Sales modal state
   const [salesTarget, setSalesTarget] = useState(null)
   const [salesLoading, setSalesLoading] = useState(false)
+
+  // Reschedule modal state
+  const [rescheduleTarget, setRescheduleTarget] = useState(null)
 
   const toastShownRef = useRef('')
 
@@ -1046,6 +1044,15 @@ export function OrganizerEventsPage() {
                 )}
                 <div className="min-w-0">
                   <span className="font-bold text-[13px] text-white block hover:text-primary transition leading-snug">{isEnglish ? (translatePhrase(event.title, 'en') || event.title) : event.title}</span>
+                  {event.active_reschedule_request && (
+                    <span className="mt-1 inline-flex items-center gap-1 rounded-full border border-[#C99A47]/40 bg-[#C99A47]/15 px-2 py-0.5 text-[10px] font-bold text-[#E6C17A]">
+                      {isEnglish ? 'Reschedule:' : 'Dời lịch:'} {event.active_reschedule_request.status === 'PENDING_REVIEW'
+                        ? (isEnglish ? 'Pending Review' : 'Chờ duyệt')
+                        : event.active_reschedule_request.status === 'AWAITING_CUSTOMER_RESPONSE'
+                          ? (isEnglish ? 'Awaiting Customers' : 'Chờ khách phản hồi')
+                          : (isEnglish ? 'Processing Refunds' : 'Đang hoàn tiền')}
+                    </span>
+                  )}
                 </div>
               </div>,
 
@@ -1078,6 +1085,7 @@ export function OrganizerEventsPage() {
                   event={event}
                   onToggleHide={openHideModal}
                   onToggleSales={openSalesModal}
+                  onReschedule={(ev) => setRescheduleTarget(ev)}
                   onWithdrawCancel={openWithdrawModal}
                   onCancel={openCancelModal}
                   onPublish={openPublishModal}
@@ -1195,6 +1203,15 @@ export function OrganizerEventsPage() {
           onConfirm={confirmDelete}
           onClose={closeDeleteModal}
           loading={deleteLoading}
+        />
+      )}
+
+      {/* Reschedule event modal */}
+      {rescheduleTarget && (
+        <RescheduleEventModal
+          event={rescheduleTarget}
+          onClose={() => setRescheduleTarget(null)}
+          onSuccess={loadEvents}
         />
       )}
 

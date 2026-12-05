@@ -49,7 +49,15 @@ const STAFF_TICKET_SELECT = `
     ss.status AS session_seat_status,
     s.id AS seat_id,
     s.row_label,
-    s.seat_number
+    s.seat_number,
+    EXISTS (
+      SELECT 1
+      FROM event_reschedule_ticket_responses rtr
+      JOIN event_reschedule_requests rr ON rr.id = rtr.reschedule_request_id
+      WHERE rtr.ticket_id = t.id
+        AND rtr.response_status = 'PENDING'
+        AND rr.status IN ('AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
+    ) AS has_pending_reschedule_response
   FROM tickets t
   JOIN order_items oi ON oi.id = t.order_item_id
   JOIN orders o ON o.id = oi.order_id
@@ -116,6 +124,7 @@ class TicketsRepository {
         e.refund_policy AS event_refund_policy,
         es.id AS event_session_id,
         es.session_name,
+        es.status AS session_status,
         es.start_time AS session_start_time,
         es.end_time AS session_end_time,
         es.checkin_start_time,
@@ -146,7 +155,9 @@ class TicketsRepository {
         o.discount_amount AS order_discount_amount,
         o.platform_fee AS order_platform_fee,
         o.total_amount,
-        o.created_at AS order_created_at
+        o.created_at AS order_created_at,
+        resched_resp.reschedule_response,
+        resched_hist.reschedule_history
       FROM tickets t
       JOIN order_items oi ON oi.id = t.order_item_id
       JOIN orders o ON o.id = oi.order_id
@@ -156,6 +167,60 @@ class TicketsRepository {
       JOIN ticket_types tt ON tt.id = t.ticket_type_id
       LEFT JOIN session_seats ss ON ss.id = COALESCE(t.session_seat_id, oi.session_seat_id)
       LEFT JOIN seats s ON s.id = ss.seat_id
+      LEFT JOIN LATERAL (
+        SELECT json_build_object(
+          'id', rtr.id,
+          'reschedule_request_id', rtr.reschedule_request_id,
+          'response_status', rtr.response_status,
+          'response_deadline', rtr.response_deadline,
+          'responded_at', rtr.responded_at,
+          'seat_change_required', rtr.seat_change_required,
+          'seat_option', rtr.seat_option,
+          'reason_code', rr.reason_code,
+          'reason_note', rr.reason_note,
+          'old_start_time', rsi.old_start_time,
+          'old_end_time', rsi.old_end_time,
+          'new_start_time', rsi.new_start_time,
+          'new_end_time', rsi.new_end_time,
+          'old_venue_name', ov.name,
+          'new_venue_name', nv.name,
+          'refund_request_id', rtr.refund_request_id
+        ) AS reschedule_response
+        FROM event_reschedule_ticket_responses rtr
+        JOIN event_reschedule_requests rr ON rr.id = rtr.reschedule_request_id
+        JOIN event_reschedule_session_items rsi ON rsi.id = rtr.reschedule_session_item_id
+        LEFT JOIN venues ov ON ov.id = rsi.old_venue_id
+        LEFT JOIN venues nv ON nv.id = rsi.new_venue_id
+        WHERE rtr.ticket_id = t.id
+        ORDER BY rtr.created_at DESC
+        LIMIT 1
+      ) resched_resp ON true
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(json_agg(
+          json_build_object(
+            'id', rsi.id,
+            'reschedule_request_id', rsi.reschedule_request_id,
+            'request_status', rr.status,
+            'reason_code', rr.reason_code,
+            'reason_note', rr.reason_note,
+            'old_start_time', rsi.old_start_time,
+            'old_end_time', rsi.old_end_time,
+            'new_start_time', rsi.new_start_time,
+            'new_end_time', rsi.new_end_time,
+            'old_venue_name', ov.name,
+            'new_venue_name', nv.name,
+            'applied_at', rsi.applied_at,
+            'reviewed_at', rr.reviewed_at
+          )
+          ORDER BY rsi.created_at DESC
+        ), '[]'::json) AS reschedule_history
+        FROM event_reschedule_session_items rsi
+        JOIN event_reschedule_requests rr ON rr.id = rsi.reschedule_request_id
+        LEFT JOIN venues ov ON ov.id = rsi.old_venue_id
+        LEFT JOIN venues nv ON nv.id = rsi.new_venue_id
+        WHERE rsi.event_session_id = t.event_session_id
+          AND rr.status IN ('AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS', 'COMPLETED')
+      ) resched_hist ON true
       WHERE o.user_id = $1
         AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')
         AND e.deleted_at IS NULL
@@ -204,6 +269,7 @@ class TicketsRepository {
         e.end_time AS event_end_time,
         es.id AS event_session_id,
         es.session_name,
+        es.status AS session_status,
         es.start_time AS session_start_time,
         es.end_time AS session_end_time,
         es.checkin_start_time,
@@ -238,7 +304,9 @@ class TicketsRepository {
         p.payment_method,
         p.provider,
         p.status AS payment_status,
-        p.paid_at
+        p.paid_at,
+        resched_resp.reschedule_response,
+        resched_hist.reschedule_history
       FROM tickets t
       JOIN order_items oi ON oi.id = t.order_item_id
       JOIN orders o ON o.id = oi.order_id
@@ -248,6 +316,60 @@ class TicketsRepository {
       JOIN ticket_types tt ON tt.id = t.ticket_type_id
       LEFT JOIN session_seats ss ON ss.id = COALESCE(t.session_seat_id, oi.session_seat_id)
       LEFT JOIN seats s ON s.id = ss.seat_id
+      LEFT JOIN LATERAL (
+        SELECT json_build_object(
+          'id', rtr.id,
+          'reschedule_request_id', rtr.reschedule_request_id,
+          'response_status', rtr.response_status,
+          'response_deadline', rtr.response_deadline,
+          'responded_at', rtr.responded_at,
+          'seat_change_required', rtr.seat_change_required,
+          'seat_option', rtr.seat_option,
+          'reason_code', rr.reason_code,
+          'reason_note', rr.reason_note,
+          'old_start_time', rsi.old_start_time,
+          'old_end_time', rsi.old_end_time,
+          'new_start_time', rsi.new_start_time,
+          'new_end_time', rsi.new_end_time,
+          'old_venue_name', ov.name,
+          'new_venue_name', nv.name,
+          'refund_request_id', rtr.refund_request_id
+        ) AS reschedule_response
+        FROM event_reschedule_ticket_responses rtr
+        JOIN event_reschedule_requests rr ON rr.id = rtr.reschedule_request_id
+        JOIN event_reschedule_session_items rsi ON rsi.id = rtr.reschedule_session_item_id
+        LEFT JOIN venues ov ON ov.id = rsi.old_venue_id
+        LEFT JOIN venues nv ON nv.id = rsi.new_venue_id
+        WHERE rtr.ticket_id = t.id
+        ORDER BY rtr.created_at DESC
+        LIMIT 1
+      ) resched_resp ON true
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(json_agg(
+          json_build_object(
+            'id', rsi.id,
+            'reschedule_request_id', rsi.reschedule_request_id,
+            'request_status', rr.status,
+            'reason_code', rr.reason_code,
+            'reason_note', rr.reason_note,
+            'old_start_time', rsi.old_start_time,
+            'old_end_time', rsi.old_end_time,
+            'new_start_time', rsi.new_start_time,
+            'new_end_time', rsi.new_end_time,
+            'old_venue_name', ov.name,
+            'new_venue_name', nv.name,
+            'applied_at', rsi.applied_at,
+            'reviewed_at', rr.reviewed_at
+          )
+          ORDER BY rsi.created_at DESC
+        ), '[]'::json) AS reschedule_history
+        FROM event_reschedule_session_items rsi
+        JOIN event_reschedule_requests rr ON rr.id = rsi.reschedule_request_id
+        LEFT JOIN venues ov ON ov.id = rsi.old_venue_id
+        LEFT JOIN venues nv ON nv.id = rsi.new_venue_id
+        WHERE rsi.event_session_id = t.event_session_id
+          AND rr.status IN ('AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS', 'COMPLETED')
+      ) resched_hist ON true
       LEFT JOIN LATERAL (
         SELECT
           COALESCE(po.provider_transaction_id, po.provider_order_code::text) AS transaction_code,
@@ -428,6 +550,10 @@ class TicketsRepository {
       return 'INVALID_ORDER';
     }
 
+    if (lockedTicket.session_status === 'POSTPONED' && lockedTicket.has_pending_reschedule_response) {
+      return 'TICKET_RESCHEDULE_PENDING';
+    }
+
     if (
       lockedTicket.checkin_start_time
       && new Date(lockedTicket.checkin_start_time).getTime() > Date.now()
@@ -495,6 +621,14 @@ class TicketsRepository {
             WHERE (rr.ticket_id = t.id OR (rr.ticket_id IS NULL AND rr.order_id = o.id))
               AND rr.status IN ('PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED')
           ) AS has_open_refund,
+          EXISTS (
+            SELECT 1
+            FROM event_reschedule_ticket_responses rtr
+            JOIN event_reschedule_requests rr ON rr.id = rtr.reschedule_request_id
+            WHERE rtr.ticket_id = t.id
+              AND rtr.response_status = 'PENDING'
+              AND rr.status IN ('AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
+          ) AS has_pending_reschedule_response,
           EXISTS (
             SELECT 1
             FROM event_staffs staff_scope
@@ -621,7 +755,15 @@ class TicketsRepository {
             FROM refund_requests rr
             WHERE (rr.ticket_id = t.id OR (rr.ticket_id IS NULL AND rr.order_id = o.id))
               AND rr.status IN ('PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED')
-          ) AS has_open_refund
+          ) AS has_open_refund,
+          EXISTS (
+            SELECT 1
+            FROM event_reschedule_ticket_responses rtr
+            JOIN event_reschedule_requests rr ON rr.id = rtr.reschedule_request_id
+            WHERE rtr.ticket_id = t.id
+              AND rtr.response_status = 'PENDING'
+              AND rr.status IN ('AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
+          ) AS has_pending_reschedule_response
         FROM tickets t
         JOIN event_sessions es ON es.id = t.event_session_id
         JOIN order_items oi ON oi.id = t.order_item_id

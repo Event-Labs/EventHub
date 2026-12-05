@@ -1010,11 +1010,6 @@ export function CancelOrRequestCancelModal({ event, onConfirm, onClose, loading,
               <X className="size-4" />
             </button>
           </div>
-          {!hasPaidOrders && (
-            <p className="mt-1 text-xs text-slate-300">
-              Sự kiện chưa bán được vé nào. Bạn có thể hủy trực tiếp ngay lập tức.
-            </p>
-          )}
         </div>
 
         <div className="mt-4 rounded-xl border border-white/10 bg-[#121c38] p-4">
@@ -1093,9 +1088,11 @@ export function CancelOrRequestCancelModal({ event, onConfirm, onClose, loading,
                 placeholder="Nhập lý do hủy sự kiện..."
                 className="w-full rounded-xl border border-white/15 bg-[#121c38] p-3 text-sm text-white placeholder:text-slate-500 outline-none focus:border-primary resize-none"
               />
-              <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 [html.light_&]:border-amber-500/40 [html.light_&]:bg-amber-500/15 [html.light_&]:text-amber-950 font-medium">
-                <p className="font-semibold">⚠️ Lưu ý:</p>
-                <p className="mt-0.5">Sự kiện sẽ bị hủy ngay lập tức và chuyển sang trạng thái đã hủy. Hành động này không thể hoàn tác.</p>
+              <div className="mt-3 flex items-start gap-2 text-xs text-amber-300 [html.light_&]:text-amber-800 font-medium">
+                <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+                <p>
+                  <span className="font-semibold">Lưu ý:</span> Sự kiện sẽ bị hủy ngay lập tức và chuyển sang trạng thái đã hủy. Hành động này không thể hoàn tác.
+                </p>
               </div>
             </div>
           )}

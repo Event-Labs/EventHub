@@ -71,10 +71,13 @@ function buildTicketPayload(row) {
     session: {
       id: row.event_session_id,
       name: row.session_name,
+      status: row.session_status || 'UPCOMING',
       start_time: row.session_start_time,
       end_time: row.session_end_time,
       checkin_start_time: row.checkin_start_time,
     },
+    reschedule_response: row.reschedule_response || null,
+    reschedule_history: Array.isArray(row.reschedule_history) ? row.reschedule_history : [],
     venue: buildVenue(row),
     ticket_type: {
       id: row.ticket_type_id,
@@ -184,10 +187,12 @@ function buildStaffTicketPayload(row) {
     session: {
       id: row.event_session_id,
       name: row.session_name,
+      status: row.session_status || 'UPCOMING',
       start_time: row.session_start_time,
       end_time: row.session_end_time,
       checkin_start_time: row.checkin_start_time || row.session_start_time,
     },
+    has_pending_reschedule_response: Boolean(row.has_pending_reschedule_response),
     ticket_type: {
       id: row.ticket_type_id,
       name: row.ticket_type_name,
@@ -412,6 +417,15 @@ function mapDeviceCheckInState(state, ticket = null, device = null) {
         ...details,
         message: 'Ve dang xu ly hoan tien',
       };
+    case 'TICKET_RESCHEDULE_PENDING':
+      return {
+        httpStatus: 400,
+        success: false,
+        result: 'RESCHEDULE_PENDING',
+        ticket_code: ticketCode,
+        ...details,
+        message: 'Phien da doi lich, khach chua xac nhan tham gia lich moi',
+      };
     case 'INVALID_ORDER':
       return {
         httpStatus: 400,
@@ -455,19 +469,30 @@ function mapDeviceCheckInState(state, ticket = null, device = null) {
 
 class TicketsService {
   async getMyTickets(userId, filters = {}) {
-    const allowedStatuses = ['VALID', 'USED', 'CANCELLED', 'EXPIRED', 'REFUNDED', 'REFUND_PENDING', 'REFUND_REQUESTED'];
+    const allowedStatuses = ['VALID', 'USED', 'CANCELLED', 'EXPIRED', 'REFUNDED', 'REFUND_PENDING', 'REFUND_REQUESTED', 'RESCHEDULED'];
     const status = filters.status?.toUpperCase();
 
     if (status && status !== 'ALL' && !allowedStatuses.includes(status)) {
       throw new AppError('Invalid ticket status', 400, ErrorCodes.INVALID_INPUT);
     }
 
-    const repositoryStatus = (!status || status === 'ALL' || ['EXPIRED', 'REFUND_PENDING', 'REFUND_REQUESTED'].includes(status)) ? undefined : status;
+    const repositoryStatus =
+      !status || status === 'ALL' || ['EXPIRED', 'REFUND_PENDING', 'REFUND_REQUESTED', 'RESCHEDULED'].includes(status)
+        ? undefined
+        : status;
     const tickets = (await ticketsRepository.findTicketsByUserId(userId, { status: repositoryStatus }))
       .map(buildTicketPayload);
 
     if (status === 'VALID' || status === 'EXPIRED') {
       return tickets.filter((ticket) => ticket.status === status);
+    }
+    if (status === 'RESCHEDULED') {
+      return tickets.filter(
+        (ticket) =>
+          Boolean(ticket.reschedule_response) ||
+          (Array.isArray(ticket.reschedule_history) && ticket.reschedule_history.length > 0) ||
+          ticket.session?.status === 'POSTPONED',
+      );
     }
     if (status === 'REFUND_PENDING' || status === 'REFUND_REQUESTED') {
       return tickets.filter((ticket) => ticket.status === 'REFUND_PENDING' || ticket.status === 'REFUND_REQUESTED');
@@ -614,6 +639,20 @@ class TicketsService {
         forceAssignedEvent: true,
       });
       throw new AppError('Vé thuộc sự kiện khác hoặc nhân sự không có quyền check-in vé này.', 403, ErrorCodes.AUTH_FORBIDDEN);
+    }
+
+    if (ticket.session_status === 'POSTPONED' && ticket.has_pending_reschedule_response) {
+      if (!skipLog) {
+        await this.recordStaffScanLog(staffId, {
+          ticket,
+          qrCodeRaw,
+          action: 'verify',
+          result: 'RESCHEDULE_PENDING',
+          success: false,
+          message: 'Phiên sự kiện đã dời lịch và vé này chưa xác nhận tham gia lịch mới.',
+        });
+      }
+      throw new AppError('Phiên sự kiện đã dời lịch và vé này chưa xác nhận tham gia lịch mới.', 400, ErrorCodes.TICKET_NOT_VALID);
     }
 
     try {
@@ -791,6 +830,18 @@ class TicketsService {
         message: 'Vé đang trong tiến trình hoàn tiền, không được phép check-in.',
       });
       throw new AppError('Vé đang trong tiến trình hoàn tiền, không được phép check-in.', 400, ErrorCodes.TICKET_REFUND_IN_PROGRESS);
+    }
+
+    if (result.state === 'TICKET_RESCHEDULE_PENDING') {
+      await this.recordStaffScanLog(staffId, {
+        ticket: result.ticket || null,
+        qrCodeRaw,
+        action,
+        result: 'RESCHEDULE_PENDING',
+        success: false,
+        message: 'Phiên sự kiện đã dời lịch và vé này chưa xác nhận tham gia lịch mới.',
+      });
+      throw new AppError('Phiên sự kiện đã dời lịch và vé này chưa xác nhận tham gia lịch mới.', 400, ErrorCodes.TICKET_NOT_VALID);
     }
 
     if (result.state === 'ALREADY_CHECKED_IN') {

@@ -58,7 +58,7 @@ class PaymentsRepository {
       `
       SELECT po.*, opc.checksum_key_encrypted, COALESCE(po.organizer_id, opc.organizer_id) AS organizer_id
       FROM payment_orders po
-      JOIN organizer_payment_channels opc ON opc.id = po.payment_channel_id
+      LEFT JOIN organizer_payment_channels opc ON opc.id = po.payment_channel_id
       WHERE po.provider_order_code = $1
       LIMIT 1
       `,

@@ -4,6 +4,7 @@ const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
 const promotionsRepository = require('../promotions/promotions.repository');
 const { validateSelectedSeats } = require('../events/seatingRules');
+const eventLifecycleHelper = require('../events/eventLifecycleHelper');
 const fieldCrypto = require('../../core/security/fieldCrypto');
 const { resolveBankBin, resolveBankName } = require('../../common/utils/bankHelper');
 const { COMPLETED_ORDER_STATUSES, TICKET_SOURCES } = require('./orders.constants');
@@ -345,6 +346,7 @@ class OrdersRepository {
         throw new AppError('Sự kiện đang bị đình chỉ bởi Quản trị viên.', 403, ErrorCodes.SUSPENDED_BY_ADMIN);
       }
 
+      const selectedSessionIds = [...new Set(ticketTypesResult.rows.map((r) => String(r.session_id || r.event_session_id)))];
       const activeBlocks = Array.isArray(firstTicket.sales_blocks)
         ? firstTicket.sales_blocks.filter((b) => b && !b.released_at)
         : [];
@@ -354,16 +356,24 @@ class OrdersRepository {
           if (b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) {
             return ticketTypeIds.map(String).includes(String(b.metadata.ticket_type_id));
           }
+          if (b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids)) {
+            const blockedSessions = b.metadata.session_ids.map(String);
+            return selectedSessionIds.some((sid) => blockedSessions.includes(sid));
+          }
           if (b.metadata?.scope === 'SEATS') {
             return false;
           }
           return true;
         });
       if (isPausedForItems) {
-        const SYSTEM_CODES = ['ORGANIZER_PAUSE', 'HIDE', 'SUSPENDED', 'ADMIN_PAUSE', 'REFUND_OVERDUE', 'CANCELLATION_REQUESTED', 'CANCELLING'];
+        const SYSTEM_CODES = ['ORGANIZER_PAUSE', 'HIDE', 'SUSPENDED', 'ADMIN_PAUSE', 'REFUND_OVERDUE', 'CANCELLATION_REQUESTED', 'CANCELLING', 'RESCHEDULE_REQUESTED'];
         const relevantBlocks = activeBlocks.filter((b) => {
           if (b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) {
             return ticketTypeIds.map(String).includes(String(b.metadata.ticket_type_id));
+          }
+          if (b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids)) {
+            const blockedSessions = b.metadata.session_ids.map(String);
+            return selectedSessionIds.some((sid) => blockedSessions.includes(sid));
           }
           if (b.metadata?.scope === 'SEATS') {
             return false;
@@ -689,7 +699,7 @@ class OrdersRepository {
             if (
               seat.is_disabled ||
               seat.has_paid_ticket ||
-              seat.status === 'SOLD' ||
+              ['SOLD', 'BLOCKED', 'BOOKED', 'LOCKED'].includes(seat.status) ||
               heldStillValid ||
               (requiresMapping && !seat.mapped_ticket_type_id)
             ) {
@@ -705,6 +715,30 @@ class OrdersRepository {
               : null;
             if (requireAttendeeInfo && !attendeeInfo) {
               throw new AppError('Th\u00f4ng tin ng\u01b0\u1eddi tham d\u1ef1 kh\u00f4ng kh\u1edbp v\u1edbi v\u00e9/gh\u1ebf \u0111\u00e3 ch\u1ecdn.', 400, ErrorCodes.INVALID_INPUT);
+            }
+
+            const seatLockRes = await client.query(
+              `
+              UPDATE session_seats
+              SET status = 'HELD',
+                  held_by = $2,
+                  held_until = $3,
+                  order_id = $4
+              WHERE id = $1
+                AND (
+                  status = 'AVAILABLE'
+                  OR (status = 'HELD' AND (held_until <= now() OR (held_by = $2 AND order_id IS NULL)))
+                )
+              RETURNING id
+              `,
+              [seat.id, userId, expiredAt, order.id],
+            );
+            if (seatLockRes.rowCount !== 1) {
+              throw new AppError(
+                'Rất tiếc, vé/ghế bạn chọn vừa có người đặt. Vui lòng chọn vé/ghế khác.',
+                409,
+                ErrorCodes.ORDER_TICKET_UNAVAILABLE,
+              );
             }
 
             const itemResult = await client.query(
@@ -723,23 +757,6 @@ class OrdersRepository {
             );
             orderItems.push({ ...itemResult.rows[0], ticket_type_name: ticketType.name });
 
-            await client.query(
-              `
-              UPDATE session_seats
-              SET status = 'HELD',
-                  held_by = $2,
-                  held_until = $3,
-                  order_id = $4
-              WHERE id = $1
-                AND (
-                  status = 'AVAILABLE'
-                  OR (status = 'HELD' AND held_until <= now())
-                  OR (status = 'HELD' AND order_id IS NULL)
-                )
-              `,
-              [seat.id, userId, expiredAt, order.id],
-            );
-
             const claimedHold = await client.query(
               `
               UPDATE ticket_holds
@@ -749,6 +766,7 @@ class OrdersRepository {
                 AND session_seat_id = $3
                 AND order_id IS NULL
                 AND status = 'ACTIVE'
+                AND expires_at > now()
               RETURNING id
               `,
               [userId, item.ticket_type_id, seat.id, order.id, expiredAt],
@@ -1006,6 +1024,15 @@ class OrdersRepository {
         AND e.end_time >= now()
         AND es.status IN ('UPCOMING', 'ONGOING')
         AND es.end_time > now()
+        AND NOT EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(COALESCE(e.sales_blocks, '[]'::jsonb)) sb
+          WHERE sb->>'released_at' IS NULL
+            AND (
+              (sb->'metadata'->>'scope' = 'SESSIONS' AND (sb->'metadata'->'session_ids') @> to_jsonb(es.id::text))
+              OR (sb->'metadata'->>'scope' IS DISTINCT FROM 'SPECIFIC' AND sb->'metadata'->>'scope' IS DISTINCT FROM 'SEATS' AND sb->'metadata'->>'scope' IS DISTINCT FROM 'SESSIONS')
+            )
+        )
         AND (ti.sale_start IS NULL OR ti.sale_start <= now())
         AND (ti.sale_end IS NULL OR ti.sale_end >= now())
         AND GREATEST(ti.quantity - ti.sold_quantity - ti.active_hold_quantity, 0) > 0
@@ -1179,6 +1206,9 @@ class OrdersRepository {
           e.title AS event_title,
           e.slug AS event_slug,
           e.status AS event_status,
+          e.display_state,
+          e.sales_status,
+          e.sales_blocks,
           e.deleted_at,
           e.seating_rules,
           e.refund_policy AS event_refund_policy,
@@ -1201,9 +1231,28 @@ class OrdersRepository {
         !firstTicket ||
         firstTicket.event_id !== eventId ||
         firstTicket.deleted_at ||
-        firstTicket.event_status !== 'PUBLISHED'
+        firstTicket.event_status !== 'PUBLISHED' ||
+        firstTicket.display_state === 'SUSPENDED_BY_ADMIN' ||
+        firstTicket.display_state === 'HIDDEN'
       ) {
         throw new AppError('Sự kiện hiện không khả dụng để cấp vé mời.', 400, ErrorCodes.ORDER_INVALID_ITEMS);
+      }
+
+      if (eventLifecycleHelper.isSalesPaused(firstTicket.sales_blocks, firstTicket.sales_status)) {
+        throw new AppError('Sự kiện hiện đang tạm dừng bán vé.', 409, ErrorCodes.SALES_PAUSED);
+      }
+
+      const nowMsComp = Date.now();
+      for (const ttRow of ticketTypesResult.rows) {
+        if (!['UPCOMING', 'ONGOING'].includes(ttRow.session_status)) {
+          throw new AppError('Suất diễn đang tạm hoãn hoặc không còn khả dụng để cấp vé mời.', 409, ErrorCodes.SALES_PAUSED);
+        }
+        if (ttRow.session_end_time && new Date(ttRow.session_end_time).getTime() <= nowMsComp) {
+          throw new AppError('Suất diễn đã kết thúc, không thể cấp vé mời.', 400, ErrorCodes.ORDER_INVALID_ITEMS);
+        }
+        if (eventLifecycleHelper.isSessionSalesBlocked(firstTicket.sales_blocks, ttRow.session_id)) {
+          throw new AppError('Suất diễn đang bị khóa bán do quy trình dời lịch.', 409, ErrorCodes.SALES_PAUSED);
+        }
       }
 
       // 5. Check complimentary_quota if configured
@@ -1268,10 +1317,11 @@ class OrdersRepository {
       if (allSeatIds.length > 0) {
         const { rows: lockedSeats } = await client.query(
           `
-          SELECT id, status, held_by, held_until, order_id
-          FROM session_seats
-          WHERE id = ANY($1::uuid[])
-          FOR UPDATE
+          SELECT ss.id, ss.status, ss.held_by, ss.held_until, ss.order_id, ss.event_session_id, s.is_disabled
+          FROM session_seats ss
+          JOIN seats s ON s.id = ss.seat_id
+          WHERE ss.id = ANY($1::uuid[])
+          FOR UPDATE OF ss
           `,
           [allSeatIds],
         );
@@ -1279,7 +1329,17 @@ class OrdersRepository {
           throw new AppError('Một số ghế đã chọn không tồn tại.', 400, ErrorCodes.ORDER_INVALID_ITEMS);
         }
         for (const seat of lockedSeats) {
-          const isAvailable = seat.status === 'AVAILABLE' || (seat.held_by === staffId && seat.status === 'HELD');
+          const isHeldByStaff =
+            seat.status === 'HELD' &&
+            !seat.order_id &&
+            String(seat.held_by) === String(staffId) &&
+            (!seat.held_until || new Date(seat.held_until).getTime() > Date.now());
+          const isHeldExpired =
+            seat.status === 'HELD' &&
+            !seat.order_id &&
+            seat.held_until &&
+            new Date(seat.held_until).getTime() <= Date.now();
+          const isAvailable = !seat.is_disabled && (seat.status === 'AVAILABLE' || isHeldByStaff || isHeldExpired);
           if (!isAvailable) {
             throw new AppError('Một số ghế đã chọn đã được đặt hoặc không khả dụng.', 400, ErrorCodes.ORDER_INVALID_ITEMS);
           }
@@ -1465,6 +1525,8 @@ class OrdersRepository {
           e.end_time AS event_end_time,
           e.organizer_id,
           e.status AS event_status,
+          e.sales_status,
+          e.sales_blocks,
           e.visibility,
           e.approval_status,
           e.refund_policy AS event_refund_policy,
@@ -1588,6 +1650,24 @@ class OrdersRepository {
         }
         if (!['UPCOMING', 'ONGOING'].includes(ticketType.session_status)) {
           throw new AppError('Suất diễn hiện không khả dụng để đặt vé.', 400, ErrorCodes.ORDER_INVALID_ITEMS);
+        }
+        const directActiveBlocks = Array.isArray(ticketType.sales_blocks)
+          ? ticketType.sales_blocks.filter((b) => b && !b.released_at)
+          : [];
+        const directPaused =
+          ticketType.sales_status === 'PAUSED' ||
+          directActiveBlocks.some((b) => {
+            if (b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) {
+              return String(b.metadata.ticket_type_id) === String(item.ticket_type_id);
+            }
+            if (b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids)) {
+              return b.metadata.session_ids.map(String).includes(String(ticketType.session_id || ticketType.event_session_id));
+            }
+            if (b.metadata?.scope === 'SEATS') return false;
+            return true;
+          });
+        if (directPaused) {
+          throw new AppError('Suất diễn hoặc loại vé đã chọn đang tạm dừng bán.', 400, ErrorCodes.SALES_PAUSED);
         }
 
         const now = Date.now();
@@ -2079,6 +2159,28 @@ class OrdersRepository {
         throw new AppError('Không tìm thấy booking trực tiếp đang chờ thanh toán.', 404, ErrorCodes.ORDER_NOT_FOUND);
       }
 
+      const { rows: directSessions } = await client.query(
+        `
+        SELECT DISTINCT es.id AS session_id, es.status AS session_status, e.status AS event_status, e.sales_blocks, e.sales_status
+        FROM order_items oi
+        JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+        JOIN event_sessions es ON es.id = tt.event_session_id
+        JOIN events e ON e.id = es.event_id
+        WHERE oi.order_id = $1
+        `,
+        [orderId],
+      );
+      for (const ds of directSessions) {
+        if (
+          ds.event_status !== 'PUBLISHED' ||
+          !['UPCOMING', 'ONGOING'].includes(ds.session_status) ||
+          eventLifecycleHelper.isSalesPaused(ds.sales_blocks, ds.sales_status) ||
+          eventLifecycleHelper.isSessionSalesBlocked(ds.sales_blocks, ds.session_id)
+        ) {
+          throw new AppError('Phiên sự kiện đã tạm hoãn hoặc khóa bán. Không thể xác nhận thanh toán trực tiếp.', 409, ErrorCodes.SALES_PAUSED);
+        }
+      }
+
       const paymentResult = await client.query(
         `
         SELECT *
@@ -2404,23 +2506,40 @@ class OrdersRepository {
         return { alreadyPaid: true, orderId: order.id, order };
       }
 
-      // Check event and order cancellation status (Section 6.10, BR-HE-07, BR-CE-13)
-      const eventQuery = await client.query(
+      // Check event, session lock/postpone, and order cancellation status (Section 6.10 & Reschedule Race Guard)
+      const orderSessionQuery = await client.query(
         `
-        SELECT e.id, e.title, e.status, e.organizer_id, org.user_id AS organizer_user_id
-        FROM orders ord
-        JOIN order_items oi ON oi.order_id = ord.id
+        SELECT DISTINCT
+          e.id AS event_id,
+          e.title,
+          e.status AS event_status,
+          e.sales_blocks,
+          e.sales_status,
+          e.organizer_id,
+          org.user_id AS organizer_user_id,
+          es.id AS session_id,
+          es.status AS session_status
+        FROM order_items oi
         JOIN ticket_types tt ON tt.id = oi.ticket_type_id
         JOIN event_sessions es ON es.id = tt.event_session_id
         JOIN events e ON e.id = es.event_id
         LEFT JOIN organizers org ON org.id = e.organizer_id
-        WHERE ord.id = $1
-        LIMIT 1
+        WHERE oi.order_id = $1
         `,
         [order.id],
       );
-      const eventInfo = eventQuery.rows[0];
-      const isEventCancelled = (eventInfo && eventInfo.status === 'CANCELLED') || order.status_reason === 'EVENT_CANCELLED';
+      const orderSessionRows = orderSessionQuery.rows;
+      const eventInfo = orderSessionRows[0] ? { ...orderSessionRows[0], id: orderSessionRows[0].event_id, status: orderSessionRows[0].event_status } : null;
+      const isEventCancelled = (eventInfo && eventInfo.event_status === 'CANCELLED') || order.status_reason === 'EVENT_CANCELLED';
+      const isOrderRescheduleCancelled =
+        order.status === 'CANCELLED' && order.status_reason === 'SESSION_RESCHEDULED_DURING_CHECKOUT';
+      const hasPostponedOrLockedSession = orderSessionRows.some(
+        (r) =>
+          r.session_status === 'POSTPONED' ||
+          r.session_status === 'CANCELLED' ||
+          eventLifecycleHelper.isSessionSalesBlocked(r.sales_blocks, r.session_id),
+      );
+      const isLateReschedulePayment = !isEventCancelled && (isOrderRescheduleCancelled || hasPostponedOrLockedSession);
 
       // Parse PayOS counterAccount data if present (Section 7.15, 7.26)
       const dataPayload = rawPayload?.data || rawPayload || {};
@@ -2544,6 +2663,122 @@ class OrdersRepository {
         };
       }
 
+      if (isLateReschedulePayment && ['PENDING', 'EXPIRED', 'CANCELLED'].includes(order.status)) {
+        // Race guard: Session became POSTPONED or reschedule-locked during checkout/payment -> record PAID & auto-create refund without issuing tickets
+        await client.query(
+          `
+          UPDATE payment_orders
+          SET status = 'PAID',
+              provider_transaction_id = $2,
+              raw_payload = $3::jsonb,
+              payer_bank_id = COALESCE($4, payer_bank_id),
+              payer_account_number = COALESCE($5, payer_account_number),
+              payer_account_name = COALESCE($6, payer_account_name),
+              paid_at = now(),
+              updated_at = now()
+          WHERE id = $1
+          `,
+          [
+            paymentOrder.id,
+            transactionId || String(providerOrderCode),
+            JSON.stringify(rawPayload || {}),
+            payerBankId,
+            encryptedAccNum,
+            payerAccountName,
+          ],
+        );
+
+        await client.query(
+          `
+          UPDATE orders
+          SET status = 'PAID',
+              status_reason = 'PAID_AFTER_SESSION_RESCHEDULED',
+              updated_at = now()
+          WHERE id = $1
+          `,
+          [order.id],
+        );
+
+        await client.query(
+          `UPDATE ticket_holds SET status = 'RELEASED', released_at = now(), updated_at = now() WHERE order_id = $1 AND status = 'ACTIVE'`,
+          [order.id],
+        );
+        await client.query(
+          `UPDATE ticket_hold_sessions SET status = 'RELEASED', updated_at = now() WHERE order_id = $1 AND status = 'ACTIVE'`,
+          [order.id],
+        );
+        await client.query(
+          `UPDATE session_seats SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL WHERE order_id = $1 AND status = 'HELD'`,
+          [order.id],
+        );
+
+        const orderSessIds = orderSessionRows.map((r) => r.session_id).filter(Boolean);
+        let linkedRescheduleReqId = null;
+        if (orderSessIds.length > 0) {
+          const { rows: [rrMatch] } = await client.query(
+            `SELECT rsi.reschedule_request_id
+             FROM event_reschedule_session_items rsi
+             JOIN event_reschedule_requests rr ON rr.id = rsi.reschedule_request_id
+             WHERE rsi.event_session_id = ANY($1::uuid[])
+               AND rr.status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS', 'COMPLETED')
+             ORDER BY rr.created_at DESC
+             LIMIT 1`,
+            [orderSessIds],
+          );
+          linkedRescheduleReqId = rrMatch?.reschedule_request_id || null;
+        }
+
+        const hasCounterAccount = Boolean(payerBankId && rawAccNum && payerAccountName);
+        const destinationSource = hasCounterAccount ? 'PAYER_ACCOUNT' : 'CUSTOMER_INPUT';
+        const readyAt = hasCounterAccount ? new Date() : null;
+        const refundCode = `RF_RS_LATE_${order.order_code || order.id.slice(0, 8)}`;
+
+        await client.query(
+          `
+          INSERT INTO refund_requests (
+            order_id, event_id, customer_id, organizer_id,
+            refund_amount, reason, status, execution_mode,
+            refund_destination_source, ready_at, due_at,
+            refund_code, bank_name, bank_account_number, bank_account_name,
+            reschedule_request_id, refund_origin,
+            requested_at, created_at, updated_at
+          )
+          SELECT
+            $1, $2, $3, $4,
+            $5, 'Phiên sự kiện đã tạm hoãn hoặc khóa bán để dời lịch trong lúc thanh toán', 'APPROVED', 'ORGANIZER_MANUAL',
+            $6, $7, now() + interval '7 days',
+            $8, $9, $10, $11,
+            $12, 'EVENT_RESCHEDULED',
+            now(), now(), now()
+          WHERE NOT EXISTS (
+            SELECT 1 FROM refund_requests WHERE order_id = $1
+          )
+          `,
+          [
+            order.id,
+            eventInfo?.id || order.event_id,
+            order.user_id,
+            eventInfo?.organizer_user_id || null,
+            paymentOrder.amount,
+            destinationSource,
+            readyAt,
+            refundCode,
+            payerBankId,
+            encryptedAccNum,
+            payerAccountName,
+            linkedRescheduleReqId,
+          ],
+        );
+
+        await client.query('COMMIT');
+        return {
+          alreadyPaid: false,
+          lateRescheduledSession: true,
+          order: { ...order, status: 'PAID', status_reason: 'PAID_AFTER_SESSION_RESCHEDULED' },
+          tickets: [],
+        };
+      }
+
       const paidAtString = tx0.transactionDateTime || dataPayload.transactionDateTime || dataPayload.paidAt;
       const paymentTimestamp = paidAtString ? new Date(paidAtString).getTime() : Date.now();
       const orderExpiredTimestamp = order.expired_at ? new Date(order.expired_at).getTime() : Infinity;
@@ -2581,12 +2816,21 @@ class OrdersRepository {
         );
         await client.query(
           `
+          UPDATE ticket_hold_sessions
+          SET status = 'EXPIRED', updated_at = now()
+          WHERE order_id = $1 AND status = 'ACTIVE'
+          `,
+          [order.id],
+        );
+        await client.query(
+          `
           UPDATE session_seats
           SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL
           WHERE order_id = $1 AND status = 'HELD'
           `,
           [order.id],
         );
+        await client.query('COMMIT');
         throw new AppError('Thời gian giữ đơn hàng đã hết.', 400, ErrorCodes.ORDER_TICKET_UNAVAILABLE);
       }
 
@@ -2606,8 +2850,7 @@ class OrdersRepository {
 
         for (const seatRow of seatsCheck.rows) {
           const isTakenByOther =
-            seatRow.status === 'SOLD' ||
-            seatRow.status === 'BOOKED' ||
+            ['SOLD', 'BLOCKED', 'BOOKED', 'LOCKED'].includes(seatRow.status) ||
             (seatRow.order_id && seatRow.order_id !== order.id) ||
             (seatRow.held_by && seatRow.held_by !== order.user_id && seatRow.status === 'HELD');
 
@@ -2660,7 +2903,7 @@ class OrdersRepository {
             `
             SELECT COALESCE(SUM(quantity), 0) AS hold_qty
             FROM ticket_holds
-            WHERE ticket_type_id = $1 AND status = 'ACTIVE' AND (order_id IS NULL OR order_id != $2)
+            WHERE ticket_type_id = $1 AND status = 'ACTIVE' AND expires_at > now() AND (order_id IS NULL OR order_id != $2)
             `,
             [ga.ticket_type_id, order.id],
           );
@@ -3072,6 +3315,7 @@ class OrdersRepository {
         throw new AppError('Sự kiện đang bị đình chỉ bởi Quản trị viên.', 403, ErrorCodes.SUSPENDED_BY_ADMIN);
       }
 
+      const selectedSessionIds = [...new Set(ticketTypesResult.rows.map((r) => String(r.session_id || r.event_session_id)))];
       const activeBlocks = Array.isArray(firstTicket.sales_blocks)
         ? firstTicket.sales_blocks.filter((b) => b && !b.released_at)
         : [];
@@ -3080,6 +3324,10 @@ class OrdersRepository {
         activeBlocks.some((b) => {
           if (b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) {
             return ticketTypeIds.map(String).includes(String(b.metadata.ticket_type_id));
+          }
+          if (b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids)) {
+            const blockedSessions = b.metadata.session_ids.map(String);
+            return selectedSessionIds.some((sid) => blockedSessions.includes(sid));
           }
           if (b.metadata?.scope === 'SEATS') {
             return false;
@@ -3214,6 +3462,9 @@ class OrdersRepository {
         if (['UPCOMING', 'ONGOING'].includes(ticketType.session_status) === false) {
           throw new AppError('Suất diễn hiện không khả dụng để đặt vé.', 400, ErrorCodes.ORDER_INVALID_ITEMS);
         }
+        if (ticketType.session_end_time && new Date(ticketType.session_end_time).getTime() <= Date.now()) {
+          throw new AppError('Suất diễn đã kết thúc, không thể lấy vé.', 400, ErrorCodes.ORDER_TICKET_SALE_CLOSED);
+        }
 
         if (ticketType.is_seated || selectedSeatIds.length > 0) {
           if (selectedSeatIds.length !== item.quantity) {
@@ -3227,6 +3478,8 @@ class OrdersRepository {
               ss.status,
               ss.held_until,
               ss.held_by,
+              ss.order_id,
+              s.is_disabled,
               s.row_label,
               s.seat_number,
               EXISTS (
@@ -3252,18 +3505,18 @@ class OrdersRepository {
           }
 
           for (const seat of seatsResult.rows) {
-            if (seat.has_confirmed_ticket || seat.status === 'SOLD') {
+            if (seat.is_disabled || seat.has_confirmed_ticket || ['SOLD', 'BLOCKED', 'BOOKED', 'LOCKED'].includes(seat.status)) {
               throw new AppError(
-                `Ghế ${seat.row_label || ''}${seat.seat_number || ''} đã được mua. Vui lòng chọn ghế khác.`,
-                400,
+                `Ghế ${seat.row_label || ''}${seat.seat_number || ''} đã được mua hoặc không khả dụng. Vui lòng chọn ghế khác.`,
+                409,
                 ErrorCodes.ORDER_SEAT_HELD,
               );
             }
             if (seat.status === 'HELD' && seat.held_until && new Date(seat.held_until).getTime() > Date.now()) {
-              if (userId && seat.held_by !== userId) {
+              if (seat.order_id || (userId && String(seat.held_by) !== String(userId)) || !userId) {
                 throw new AppError(
                   `Ghế ${seat.row_label || ''}${seat.seat_number || ''} đang được giữ bởi người khác.`,
-                  400,
+                  409,
                   ErrorCodes.ORDER_SEAT_HELD,
                 );
               }
@@ -3471,17 +3724,24 @@ class OrdersRepository {
 
       const issuedTickets = ticketsResult.rows;
 
-      // 8. Update seats to 'SOLD'
+      // 8. Update seats to 'SOLD' with status guard
       const allSelectedSeatIds = items.flatMap((item) => item.session_seat_ids || []).filter(Boolean);
       if (allSelectedSeatIds.length > 0) {
-        await client.query(
+        const soldUpdateRes = await client.query(
           `
           UPDATE session_seats
           SET status = 'SOLD', order_id = $1, held_by = NULL, held_until = NULL
           WHERE id = ANY($2::uuid[])
+            AND (
+              status = 'AVAILABLE'
+              OR (status = 'HELD' AND (held_until <= now() OR ($3::uuid IS NOT NULL AND held_by = $3 AND order_id IS NULL)))
+            )
           `,
-          [order.id, allSelectedSeatIds],
+          [order.id, allSelectedSeatIds, userId || null],
         );
+        if (soldUpdateRes.rowCount !== allSelectedSeatIds.length) {
+          throw new AppError('Một hoặc nhiều ghế đã chọn vừa được đặt trước.', 409, ErrorCodes.ORDER_SEAT_HELD);
+        }
       }
 
       // 9. Increment promo code used_count
@@ -3503,10 +3763,11 @@ class OrdersRepository {
           UPDATE ticket_holds
           SET status = 'CONFIRMED', order_id = $1, updated_at = now()
           WHERE user_id = $2
+            AND ticket_type_id = ANY($3::uuid[])
             AND (order_id = $1 OR order_id IS NULL)
             AND status = 'ACTIVE'
           `,
-          [order.id, userId],
+          [order.id, userId, ticketTypeIds],
         );
 
         await client.query(

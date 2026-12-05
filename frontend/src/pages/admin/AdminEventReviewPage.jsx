@@ -46,11 +46,13 @@ import {
   unsuspendAdminEvent,
 } from '@/services/adminEvents.js'
 import { getApiMessage } from '@/lib/messages.js'
+import { fetchAdminRescheduleRequests } from '@/services/rescheduling.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
 import { Badge, ImagePlaceholder, Page, Panel, Table, TableActionButton } from './AdminComponents.jsx'
 import { AdminReviewCriteriaModal } from './AdminReviewCriteriaModal.jsx'
 import { AdminSuspendModal } from './AdminSuspendModal.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
+import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 import { cleanAndFormatVenue } from '@/i18n/eventTranslations.js'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
 
@@ -60,6 +62,7 @@ import { translatePhrase } from '@/i18n/phraseDictionary.js'
 const STATUS_TABS = [
   { label: 'Tất cả', value: 'ALL' },
   { label: 'Chờ duyệt', value: 'PENDING_REVIEW' },
+  { label: 'Yêu cầu dời lịch', value: 'RESCHEDULE_REQUESTS' },
   { label: 'Đang chờ hủy', value: 'CANCEL_REQUESTS' },
   { label: 'Đã hủy', value: 'CANCELLED' },
   { label: 'Từ chối hủy', value: 'CANCEL_REJECTED' },
@@ -102,6 +105,17 @@ function statusBadge(eventOrStatus, approvalStatus, displayState, activeStatus) 
   // 2. Cancellation request pending (Chờ duyệt hủy)
   if (event?.cancel_request?.status === 'PENDING') {
     return <Badge tone="red">Chờ duyệt hủy</Badge>
+  }
+
+  // 2b. Active reschedule request
+  if (event?.active_reschedule_request?.status === 'PENDING_REVIEW') {
+    return <Badge tone="amber">Chờ duyệt dời lịch</Badge>
+  }
+  if (event?.active_reschedule_request?.status === 'AWAITING_CUSTOMER_RESPONSE') {
+    return <Badge tone="blue">Dời lịch · Chờ KH</Badge>
+  }
+  if (event?.active_reschedule_request?.status === 'PROCESSING_REFUNDS') {
+    return <Badge tone="amber">Dời lịch · Hoàn tiền</Badge>
   }
 
   // 3. Suspended by Admin (Bị đình chỉ)
@@ -170,7 +184,7 @@ export function AdminEventReviewPage() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
-  const [activeStatus, setActiveStatus] = useState('PENDING_REVIEW')
+  const [activeStatus, setActiveStatus] = useState('ALL')
   const [page, setPage] = useState(1)
 
   // Per-row note state: { [eventId]: string }
@@ -230,10 +244,23 @@ export function AdminEventReviewPage() {
   // -------------------------------------------------------------------------
   const queryKey = ['admin-events', activeStatus, page]
 
+  const [rescheduleStatusFilter, setRescheduleStatusFilter] = useState('ALL')
+
   const { data, isLoading, isError } = useQuery({
     queryKey,
     queryFn: () => fetchAdminEvents({ status: activeStatus, page, limit: 20 }),
     keepPreviousData: true,
+    enabled: activeStatus !== 'RESCHEDULE_REQUESTS',
+  })
+
+  const {
+    data: rescheduleData,
+    isLoading: isRescheduleLoading,
+    isError: isRescheduleError,
+  } = useQuery({
+    queryKey: ['admin-reschedule-requests', rescheduleStatusFilter, page],
+    queryFn: () => fetchAdminRescheduleRequests({ status: rescheduleStatusFilter, page, limit: 20 }),
+    enabled: activeStatus === 'RESCHEDULE_REQUESTS',
   })
 
   useEffect(() => {
@@ -686,28 +713,150 @@ export function AdminEventReviewPage() {
             key={tab.value}
             type="button"
             onClick={() => { setActiveStatus(tab.value); setPage(1) }}
-            className={`inline-flex min-w-20 sm:min-w-28 items-center justify-center rounded-full px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-extrabold shadow-sm transition duration-200 hover:-translate-y-0.5 cursor-pointer ${activeStatus === tab.value
+            className={`inline-flex min-w-20 sm:min-w-28 items-center justify-center gap-1.5 rounded-full px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-extrabold shadow-sm transition duration-200 hover:-translate-y-0.5 cursor-pointer ${activeStatus === tab.value
               ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-md shadow-[#C99A47]/30 ring-1 ring-[#E6C17A]/60'
               : 'border border-border-soft/40 bg-panel-soft text-subtle hover:border-[#C99A47]/50 hover:bg-surface hover:text-white [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/85 [html.light_&]:text-[#0D1B2A] [html.light_&]:hover:bg-[#C99A47]/15 [html.light_&]:hover:text-[#0D1B2A]'
               }`}
           >
-            {isEnglish ? (translatePhrase(tab.label, 'en') || tab.label) : tab.label}
+            <span>{isEnglish ? (translatePhrase(tab.label, 'en') || tab.label) : tab.label}</span>
           </button>
         ))}
       </div>
 
+      {/* Reschedule Requests Queue */}
+      {activeStatus === 'RESCHEDULE_REQUESTS' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-sm font-semibold text-white [html.light_&]:text-[#0D1B2A]">
+              {isEnglish ? 'Status:' : 'Trạng thái:'}
+            </span>
+            <CosmicSelect
+              value={rescheduleStatusFilter}
+              onChange={(val) => {
+                setRescheduleStatusFilter(val)
+                setPage(1)
+              }}
+              options={[
+                { value: 'ALL', label: isEnglish ? 'All statuses' : 'Tất cả trạng thái' },
+                { value: 'PENDING_REVIEW', label: isEnglish ? 'Pending Review' : 'Chờ duyệt' },
+                { value: 'AWAITING_CUSTOMER_RESPONSE', label: isEnglish ? 'Awaiting Customer' : 'Chờ khách hàng' },
+                { value: 'PROCESSING_REFUNDS', label: isEnglish ? 'Processing Refunds' : 'Đang hoàn tiền' },
+                { value: 'COMPLETED', label: isEnglish ? 'Completed' : 'Hoàn tất' },
+                { value: 'REJECTED', label: isEnglish ? 'Rejected' : 'Đã từ chối' },
+              ]}
+              minWidth="min-w-[200px]"
+            />
+          </div>
+
+          {isRescheduleLoading && (
+            <div className="py-16 text-center text-sm italic text-slate-400">
+              {isEnglish ? 'Loading reschedule requests...' : 'Đang tải danh sách yêu cầu dời lịch...'}
+            </div>
+          )}
+          {isRescheduleError && (
+            <div className="py-16 text-center text-sm italic text-rose-400">
+              {isEnglish ? 'Failed to load reschedule requests.' : 'Không thể tải danh sách yêu cầu dời lịch.'}
+            </div>
+          )}
+          {!isRescheduleLoading && !isRescheduleError && (rescheduleData?.items ?? []).length === 0 && (
+            <div className="py-16 text-center text-sm italic text-slate-400">
+              {isEnglish ? 'No reschedule requests found.' : 'Không có yêu cầu dời lịch nào.'}
+            </div>
+          )}
+          {!isRescheduleLoading && !isRescheduleError && (rescheduleData?.items ?? []).length > 0 && (
+            <Table
+              headers={[
+                isEnglish ? 'Event' : 'Sự kiện',
+                'Organizer',
+                isEnglish ? 'Scope' : 'Phạm vi',
+                isEnglish ? 'Impact' : 'Ảnh hưởng',
+                isEnglish ? 'Submitted' : 'Ngày gửi',
+                isEnglish ? 'Status' : 'Trạng thái',
+                isEnglish ? 'Action' : 'Thao tác',
+              ]}
+              rows={(rescheduleData?.items ?? []).map((reqItem) => {
+                const statusBadgeNode =
+                  reqItem.status === 'PENDING_REVIEW' ? (
+                    <Badge tone="amber">{isEnglish ? 'Pending review' : 'Chờ duyệt'}</Badge>
+                  ) : reqItem.status === 'AWAITING_CUSTOMER_RESPONSE' ? (
+                    <Badge tone="blue">{isEnglish ? 'Awaiting customer' : 'Chờ KH phản hồi'}</Badge>
+                  ) : reqItem.status === 'PROCESSING_REFUNDS' ? (
+                    <Badge tone="amber">{isEnglish ? 'Processing refunds' : 'Đang hoàn tiền'}</Badge>
+                  ) : reqItem.status === 'COMPLETED' ? (
+                    <Badge tone="green">{isEnglish ? 'Completed' : 'Hoàn tất'}</Badge>
+                  ) : (
+                    <Badge tone="red">{isEnglish ? 'Rejected' : 'Đã từ chối'}</Badge>
+                  )
+
+                const scopeLabel =
+                  reqItem.scope === 'ALL_SESSIONS'
+                    ? isEnglish ? 'All sessions' : 'Toàn bộ sự kiện'
+                    : reqItem.scope === 'SINGLE_SESSION'
+                    ? isEnglish ? 'Single session' : 'Một phiên'
+                    : isEnglish ? 'Multiple sessions' : 'Nhiều phiên'
+
+                return [
+                  <div key="ev" className="flex items-center gap-3">
+                    {reqItem.event_thumbnail_url ? (
+                      <img
+                        src={reqItem.event_thumbnail_url}
+                        alt={reqItem.event_title}
+                        className="h-10 w-16 rounded-lg object-cover border border-border-soft/30"
+                      />
+                    ) : (
+                      <ImagePlaceholder label="Event" />
+                    )}
+                    <div>
+                      <p className="max-w-[200px] truncate font-semibold text-content">{reqItem.event_title}</p>
+                      <p className="text-xs text-subtle">{reqItem.affected_sessions_count} {isEnglish ? 'sessions' : 'phiên'}</p>
+                    </div>
+                  </div>,
+                  <div key="org" className="text-xs">
+                    <p className="font-medium text-content">{reqItem.organizer_name}</p>
+                    <p className="text-subtle">{reqItem.organizer_email}</p>
+                  </div>,
+                  <span key="scope" className="text-[13px] font-medium text-white [html.light_&]:text-[#0D1B2A]">
+                    {scopeLabel}
+                  </span>,
+                  <div key="impact" className="text-[13px] text-white [html.light_&]:text-[#0D1B2A]">
+                    <p>{reqItem.affected_tickets_count} {isEnglish ? 'tickets' : 'vé'} · {reqItem.affected_orders_count} {isEnglish ? 'orders' : 'đơn'}</p>
+                    {reqItem.response_stats?.total > 0 && (
+                      <p className="text-[11px] text-emerald-300 [html.light_&]:text-emerald-700">
+                        {reqItem.response_stats.accepted} {isEnglish ? 'accepted' : 'đồng ý'} · {reqItem.response_stats.refund_requested} {isEnglish ? 'refund' : 'hoàn'}
+                      </p>
+                    )}
+                  </div>,
+                  <span key="created" className="text-[13px] text-white [html.light_&]:text-[#0D1B2A]">
+                    {new Date(reqItem.created_at).toLocaleDateString(isEnglish ? 'en-US' : 'vi-VN')}
+                  </span>,
+                  statusBadgeNode,
+                  <div key="act" className="flex items-center justify-center gap-1.5">
+                    <TableActionButton
+                      title={isEnglish ? 'Review Reschedule Request' : 'Xem & Xử lý yêu cầu dời lịch'}
+                      tone="primary"
+                      icon={Eye}
+                      onClick={() => navigate(`/admin/events/review/${reqItem.event_id}?rescheduleRequestId=${reqItem.id}`)}
+                    />
+                  </div>,
+                ]
+              })}
+            />
+          )}
+        </div>
+      )}
+
       {/* States */}
-      {isLoading && (
+      {activeStatus !== 'RESCHEDULE_REQUESTS' && isLoading && (
         <div className="py-16 text-center text-sm italic text-slate-400">
           Đang tải danh sách sự kiện...
         </div>
       )}
-      {isError && (
+      {activeStatus !== 'RESCHEDULE_REQUESTS' && isError && (
         <div className="py-16 text-center text-sm italic text-rose-400">
           Không thể tải danh sách sự kiện.
         </div>
       )}
-      {!isLoading && !isError && items.length === 0 && (
+      {activeStatus !== 'RESCHEDULE_REQUESTS' && !isLoading && !isError && items.length === 0 && (
         <div className="py-16 text-center text-sm italic text-slate-400">
           {activeStatus === 'ALL'
             ? 'Chưa có sự kiện nào trên hệ thống.'
@@ -716,7 +865,7 @@ export function AdminEventReviewPage() {
       )}
 
       {/* Table */}
-      {!isLoading && !isError && items.length > 0 && (
+      {activeStatus !== 'RESCHEDULE_REQUESTS' && !isLoading && !isError && items.length > 0 && (
         <>
           <div className="mt-5">
             <Table
@@ -788,6 +937,27 @@ export function AdminEventReviewPage() {
 
                 /* Actions */
                 <div key="actions" className="flex items-center justify-center gap-2">
+                  {/* View/Review detail button */}
+                  <TableActionButton
+                    title={
+                      event.cancel_request?.status === 'PENDING'
+                        ? 'Xem & Duyệt yêu cầu hủy sự kiện'
+                        : activeStatus === 'CANCEL_REJECTED' || activeStatus === 'CANCELLED' || event.status === 'CANCELLED'
+                          ? 'Xem chi tiết yêu cầu hủy'
+                          : event.status === 'PENDING_REVIEW' || event.pending_revision || event.active_reschedule_request?.status === 'PENDING_REVIEW'
+                            ? 'Xem chi tiết & Thẩm định duyệt'
+                            : 'Xem chi tiết sự kiện'
+                    }
+                    tone="primary"
+                    icon={Eye}
+                    onClick={() => {
+                      if (activeStatus === 'CANCEL_REJECTED' || event.cancel_request?.status === 'REJECTED') {
+                        navigate(`/admin/events/cancellations/${event.id}`)
+                      } else {
+                        navigate(`/admin/events/review/${event.id}`)
+                      }
+                    }}
+                  />
                   {/* Suspend — for PUBLISHED events that are not suspended and not in pending revision */}
                   {event.status === 'PUBLISHED' && event.display_state !== 'SUSPENDED_BY_ADMIN' && !event.pending_revision && (
                     <TableActionButton
@@ -808,27 +978,6 @@ export function AdminEventReviewPage() {
                       disabled={isMutating || suspendLoading}
                     />
                   )}
-                  {/* View/Review detail button */}
-                  <TableActionButton
-                    title={
-                      event.cancel_request?.status === 'PENDING'
-                        ? 'Xem & Duyệt yêu cầu hủy sự kiện'
-                        : activeStatus === 'CANCEL_REJECTED' || activeStatus === 'CANCELLED' || event.status === 'CANCELLED'
-                          ? 'Xem chi tiết yêu cầu hủy'
-                          : event.status === 'PENDING_REVIEW' || event.pending_revision
-                            ? 'Xem chi tiết & Thẩm định duyệt'
-                            : 'Xem chi tiết sự kiện'
-                    }
-                    tone="primary"
-                    icon={Eye}
-                    onClick={() => {
-                      if (activeStatus === 'CANCEL_REJECTED' || event.cancel_request?.status === 'REJECTED') {
-                        navigate(`/admin/events/cancellations/${event.id}`)
-                      } else {
-                        navigate(`/admin/events/review/${event.id}`)
-                      }
-                    }}
-                  />
                 </div>,
               ])}
             />

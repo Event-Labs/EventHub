@@ -1,5 +1,6 @@
 const express = require('express');
 const eventsAdminController = require('./events.controller');
+const reschedulingController = require('../rescheduling/rescheduling.controller');
 const { protect, authorize } = require('../../middlewares/auth.middleware');
 
 const router = express.Router();
@@ -33,6 +34,15 @@ router.delete('/review-criteria/:id', eventsAdminController.deleteReviewCriteria
 // Document inline preview proxy & text extraction
 router.get('/documents/preview', eventsAdminController.previewDocument);
 router.get('/documents/extract-text', eventsAdminController.extractDocumentText);
+
+// Reschedule Requests (must be defined before /:eventId)
+router.get('/reschedule-requests', reschedulingController.listAdminRequests);
+router.get('/reschedule-requests/:requestId', reschedulingController.getAdminRequestDetail);
+router.post('/reschedule-requests/:requestId/approve', reschedulingController.approveRequest);
+router.post('/reschedule-requests/:requestId/reject', reschedulingController.rejectRequest);
+router.post('/reschedule-requests/:requestId/complete', reschedulingController.completeRequest);
+router.post('/reschedule-requests/:requestId/resend-notifications', reschedulingController.resendNotifications);
+router.post('/reschedule-responses/:responseId/resolve', reschedulingController.resolveExpiredResponse);
 
 // Get event details for review
 router.get('/:eventId', eventsAdminController.getEventDetail);

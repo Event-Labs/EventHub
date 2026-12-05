@@ -14,6 +14,10 @@ import {
     deleteOrganizerDraftEvent,
 } from '@/services/organizerEvents.js'
 import {
+    fetchOrganizerRescheduleRequests,
+    reopenOrganizerRescheduledSales,
+} from '@/services/rescheduling.js'
+import {
     fetchCheckinStats,
     fetchRevenueStats,
 } from '@/services/organizerOrders.js'
@@ -65,6 +69,7 @@ import {
     DeleteDraftConfirmModal,
 } from './OrganizerEventModals.jsx'
 import { EventActionsDropdown } from './EventActionsDropdown.jsx'
+import { RescheduleEventModal } from './RescheduleEventModal.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
 import { cleanAndFormatVenue, translateEventHtmlDescription } from '@/i18n/eventTranslations.js'
@@ -438,6 +443,7 @@ export function OrganizerEventDetailPage() {
     const [hideTarget, setHideTarget] = useState(null)
     const [hideLoading, setHideLoading] = useState(false)
     const [salesTarget, setSalesTarget] = useState(null)
+    const [rescheduleTarget, setRescheduleTarget] = useState(null)
     const [salesLoading, setSalesLoading] = useState(false)
     const [cancelTarget, setCancelTarget] = useState(null)
     const [cancelLoading, setCancelLoading] = useState(false)
@@ -446,6 +452,8 @@ export function OrganizerEventDetailPage() {
     const [withdrawLoading, setWithdrawLoading] = useState(false)
     const [deleteTarget, setDeleteTarget] = useState(null)
     const [deleteLoading, setDeleteLoading] = useState(false)
+    const [rescheduleRequests, setRescheduleRequests] = useState([])
+    const [reopeningRequestId, setReopeningRequestId] = useState(null)
 
     const loadData = useCallback(async () => {
         setLoading(true)
@@ -454,15 +462,17 @@ export function OrganizerEventDetailPage() {
             const statsPromise = Promise.all([
                 fetchCheckinStats(eventId).catch(() => null),
                 fetchRevenueStats({ eventId }).catch(() => null),
+                fetchOrganizerRescheduleRequests(eventId).catch(() => []),
             ])
 
             const eventData = await eventPromise
             setEvent(eventData)
             setLoading(false)
 
-            const [checkinData, revenueData] = await statsPromise
+            const [checkinData, revenueData, rescheduleReqsData] = await statsPromise
             setCheckinStats(checkinData)
             setRevenueStats(revenueData)
+            setRescheduleRequests(Array.isArray(rescheduleReqsData) ? rescheduleReqsData : [])
         } catch (err) {
             console.error(err)
             toast.error(getApiMessage(err, 'Không thể tải thông tin sự kiện.'))
@@ -903,6 +913,7 @@ export function OrganizerEventDetailPage() {
                             includeEdit={false}
                             onToggleHide={openHideModal}
                             onToggleSales={openSalesModal}
+                            onReschedule={(ev) => setRescheduleTarget(ev)}
                             onWithdrawCancel={openWithdrawModal}
                             onCancel={openCancelModal}
                             onPublish={openPublishModal}
@@ -1188,10 +1199,28 @@ export function OrganizerEventDetailPage() {
                                                 const sessionTitle = rawTitle
                                                     ? (/^phiên\s*\d+/i.test(rawTitle) ? rawTitle : `${prefix} ${idx + 1}: ${rawTitle}`)
                                                     : `${prefix} ${idx + 1}`
+                                                const isPostponed = session?.status === 'POSTPONED'
+                                                const isSessionLocked = Array.isArray(event?.sales_blocks) && event.sales_blocks.some(
+                                                    (b) => !b.released_at && b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids) && b.metadata.session_ids.map(String).includes(String(session.id))
+                                                )
 
                                                 return (
                                                     <div key={session.id || idx} className="rounded-xl border border-white/5 bg-white/[0.03] p-3.5 text-slate-300 [html.light_&]:bg-white [html.light_&]:border-slate-200">
-                                                        <div className="text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">{sessionTitle}</div>
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <div className="text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">{sessionTitle}</div>
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                {isPostponed && (
+                                                                    <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-300 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-700 [html.light_&]:border-amber-300">
+                                                                        {isEnglish ? 'Rescheduled (Postponed)' : 'Đã dời lịch (Chờ xử lý)'}
+                                                                    </span>
+                                                                )}
+                                                                {isSessionLocked && (
+                                                                    <span className="rounded-full border border-rose-400/35 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-bold text-rose-300 [html.light_&]:bg-rose-50 [html.light_&]:text-rose-700 [html.light_&]:border-rose-300">
+                                                                        {isEnglish ? 'Sales Locked' : 'Đang tạm khóa bán'}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        </div>
                                                         <div className="mt-1 text-xs sm:text-[13px] font-medium text-slate-300 [html.light_&]:text-slate-600">
                                                             {formatDate(session?.start_time)} - {formatDate(session?.end_time)}
                                                         </div>
@@ -1203,6 +1232,123 @@ export function OrganizerEventDetailPage() {
                                         <p className="text-xs italic text-slate-500">{isEnglish ? 'No detailed schedule yet.' : 'Chưa có lịch trình chi tiết.'}</p>
                                     )}
                                 </div>
+
+                                {rescheduleRequests.length > 0 && (
+                                    <div className="rounded-[20px] border border-amber-500/25 bg-[#0f172e]/90 p-4 shadow-inner space-y-3.5 [html.light_&]:bg-amber-50/40 [html.light_&]:border-amber-200">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3 [html.light_&]:border-amber-200">
+                                            <div className="flex items-center gap-2">
+                                                <Calendar className="size-5 text-[#C99A47]" />
+                                                <h3 className="font-display text-base font-black text-white [html.light_&]:text-[#0D1B2A]">
+                                                    {isEnglish ? 'Reschedule Progress & Reopen Sales' : 'Theo dõi dời lịch & Mở bán lại'}
+                                                </h3>
+                                            </div>
+                                        </div>
+                                        <div className="space-y-3">
+                                            {rescheduleRequests.slice(0, 3).map((req) => {
+                                                const stats = req.response_stats || {}
+                                                const invStats = req.inventory_stats || {}
+                                                const refundStats = req.refund_stats || {}
+                                                const isApproved = ['AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS', 'COMPLETED'].includes(req.status)
+                                                return (
+                                                    <div key={req.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2.5 [html.light_&]:bg-white [html.light_&]:border-slate-200">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                                                                <span className="font-bold text-[#E6C17A] [html.light_&]:text-amber-700">
+                                                                    {req.status === 'PENDING_REVIEW' ? (isEnglish ? 'Pending Review' : 'Chờ Admin duyệt')
+                                                                        : req.status === 'AWAITING_CUSTOMER_RESPONSE' ? (isEnglish ? 'Awaiting Customer Response' : 'Chờ khách hàng phản hồi')
+                                                                        : req.status === 'PROCESSING_REFUNDS' ? (isEnglish ? 'Processing Refunds' : 'Đang xử lý hoàn tiền')
+                                                                        : req.status === 'COMPLETED' ? (isEnglish ? 'Completed' : 'Đã hoàn tất lựa chọn')
+                                                                        : (isEnglish ? 'Rejected' : 'Đã từ chối')}
+                                                                </span>
+                                                                {isApproved && (
+                                                                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                                                                        req.sales_reopened
+                                                                            ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700'
+                                                                            : 'border-amber-400/35 bg-amber-500/15 text-amber-300 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-700'
+                                                                    }`}>
+                                                                        {req.sales_reopened
+                                                                            ? (isEnglish ? 'Sales Reopened' : 'Đã mở bán lại')
+                                                                            : (isEnglish ? 'Sales Locked' : 'Đang tạm khóa bán')}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <span className="text-[11px] text-slate-400">{formatDate(req.created_at)}</span>
+                                                        </div>
+
+                                                        {isApproved && (
+                                                            <>
+                                                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                                                                    <div className="rounded-lg bg-black/25 px-2.5 py-1.5 [html.light_&]:bg-slate-50">
+                                                                        <span className="text-[10px] text-slate-400 block">{isEnglish ? 'Pending' : 'Chờ phản hồi'}</span>
+                                                                        <strong className="text-amber-300 [html.light_&]:text-amber-700">{stats.pending ?? 0}</strong>
+                                                                    </div>
+                                                                    <div className="rounded-lg bg-black/25 px-2.5 py-1.5 [html.light_&]:bg-slate-50">
+                                                                        <span className="text-[10px] text-slate-400 block">{isEnglish ? 'Accepted' : 'Đã đồng ý'}</span>
+                                                                        <strong className="text-sky-300 [html.light_&]:text-sky-700">{stats.accepted ?? 0}</strong>
+                                                                    </div>
+                                                                    <div className="rounded-lg bg-black/25 px-2.5 py-1.5 [html.light_&]:bg-slate-50">
+                                                                        <span className="text-[10px] text-slate-400 block">{isEnglish ? 'Refund Req.' : 'Hoàn tiền'}</span>
+                                                                        <strong className="text-purple-300 [html.light_&]:text-purple-700">{stats.refund_requested ?? 0}</strong>
+                                                                    </div>
+                                                                    <div className="rounded-lg bg-black/25 px-2.5 py-1.5 [html.light_&]:bg-slate-50">
+                                                                        <span className="text-[10px] text-slate-400 block">{isEnglish ? 'Expired (Kept)' : 'Quá hạn (Bảo lưu)'}</span>
+                                                                        <strong className="text-emerald-300 [html.light_&]:text-emerald-700">{stats.expired ?? 0}</strong>
+                                                                    </div>
+                                                                </div>
+                                                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 [html.light_&]:text-slate-600">
+                                                                    <span>
+                                                                        {isEnglish ? 'Reserved Inventory:' : 'Tồn kho đang bảo lưu:'}{' '}
+                                                                        <strong className="text-white [html.light_&]:text-[#0D1B2A]">{invStats.reserved_tickets ?? 0}</strong> / {invStats.total_capacity ?? 0}{' '}
+                                                                        ({isEnglish ? 'freed by refund:' : 'đã giải phóng sau hoàn:'} {invStats.refunded_tickets ?? 0})
+                                                                        {(refundStats.open > 0 || refundStats.failed > 0) && (
+                                                                            <span className="ml-2 text-amber-300 [html.light_&]:text-amber-700">
+                                                                                · {refundStats.open || 0} {isEnglish ? 'open refunds' : 'đang hoàn tiền'}, {refundStats.failed || 0} {isEnglish ? 'failed' : 'lỗi'}
+                                                                            </span>
+                                                                        )}
+                                                                    </span>
+                                                                    {req.can_reopen_sales ? (
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={reopeningRequestId === req.id}
+                                                                            onClick={async () => {
+                                                                                setReopeningRequestId(req.id)
+                                                                                try {
+                                                                                    await reopenOrganizerRescheduledSales(event.id, req.id, {})
+                                                                                    toast.success(isEnglish ? 'Sales reopened for rescheduled sessions.' : 'Đã xác nhận tồn kho và mở bán lại cho các phiên đã dời lịch.')
+                                                                                    loadData()
+                                                                                } catch (err) {
+                                                                                    toast.error(getApiMessage(err, isEnglish ? 'Unable to reopen sales.' : 'Không thể mở bán lại lúc này.'))
+                                                                                } finally {
+                                                                                    setReopeningRequestId(null)
+                                                                                }
+                                                                            }}
+                                                                            className="rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] px-4 py-1.5 text-xs font-bold text-[#0b1329] hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                                                                        >
+                                                                            {reopeningRequestId === req.id
+                                                                                ? (isEnglish ? 'Reopening...' : 'Đang mở bán lại...')
+                                                                                : (isEnglish ? 'Reopen Sales' : 'Mở bán lại')}
+                                                                        </button>
+                                                                    ) : !req.sales_reopened && Array.isArray(req.reopen_block_reasons) && req.reopen_block_reasons.length > 0 ? (
+                                                                        <span className="text-[11px] text-amber-300 [html.light_&]:text-amber-700">
+                                                                            {req.reopen_block_reasons[0]}
+                                                                        </span>
+                                                                    ) : null}
+                                                                </div>
+                                                                {!req.sales_reopened && (
+                                                                    <p className="text-[11px] text-slate-400">
+                                                                        {isEnglish
+                                                                            ? 'If you choose not to reopen sales, this session can still run normally for existing valid ticket holders.'
+                                                                            : 'Nếu không muốn mở bán thêm vé mới, phiên sự kiện vẫn có thể tiếp tục tổ chức bình thường cho các vé hợp lệ.'}
+                                                                    </p>
+                                                                )}
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                )
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
 
                                 {/* Seat Map Section - Only for seated events */}
                                 {hasSeatMap && (
@@ -1780,6 +1926,13 @@ export function OrganizerEventDetailPage() {
                 doc={previewDoc}
                 onClose={() => setPreviewDoc(null)}
             />
+            {rescheduleTarget && (
+                <RescheduleEventModal
+                    event={rescheduleTarget}
+                    onClose={() => setRescheduleTarget(null)}
+                    onSuccess={loadData}
+                />
+            )}
         </OrganizerPage>
     )
 }

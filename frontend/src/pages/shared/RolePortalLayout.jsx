@@ -822,6 +822,7 @@ function PortalNotificationBell({ theme, portalRole: passedRole }) {
     queryKey: ['notifications', 'portal-nav', portalRole],
     queryFn: () => fetchNotifications({ limit: 10, target_role: portalRole }),
     enabled: Boolean(token),
+    refetchInterval: 20000,
   })
 
   // Defensive filtering: strictly enforce that only notifications matching portalRole are displayed
@@ -865,13 +866,16 @@ function PortalNotificationBell({ theme, portalRole: passedRole }) {
     }
     setNotificationOpen(false)
 
-    let target = `/notifications#notification-${notification.id}`
-    if (portalRole === 'ADMIN') {
-      target = `/admin/notifications#notification-${notification.id}`
-    } else if (portalRole === 'ORGANIZER') {
-      target = `/organizer/notifications#notification-${notification.id}`
-    } else if (portalRole === 'STAFF') {
-      target = `/staff/notifications#notification-${notification.id}`
+    const actionUrl = notification?.metadata?.action_url
+    let target = actionUrl || `/notifications#notification-${notification.id}`
+    if (!actionUrl) {
+      if (portalRole === 'ADMIN') {
+        target = `/admin/notifications#notification-${notification.id}`
+      } else if (portalRole === 'ORGANIZER') {
+        target = `/organizer/notifications#notification-${notification.id}`
+      } else if (portalRole === 'STAFF') {
+        target = `/staff/notifications#notification-${notification.id}`
+      }
     }
 
     navigate(target)

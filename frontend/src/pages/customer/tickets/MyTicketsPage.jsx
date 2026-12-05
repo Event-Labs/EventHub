@@ -16,12 +16,21 @@ function getTicketFilters(isEnglish) {
   return [
     { value: 'ALL', label: isEnglish ? 'All' : 'Tất cả' },
     { value: 'VALID', label: isEnglish ? 'Valid' : 'Hợp lệ' },
+    { value: 'RESCHEDULED', label: isEnglish ? 'Rescheduled' : 'Dời lịch' },
     { value: 'USED', label: isEnglish ? 'Used' : 'Đã dùng' },
     { value: 'REFUND_PENDING', label: isEnglish ? 'Refund Pending' : 'Chờ hoàn tiền' },
     { value: 'REFUNDED', label: isEnglish ? 'Refunded' : 'Đã hoàn' },
     { value: 'EXPIRED', label: isEnglish ? 'Expired' : 'Hết hạn' },
     { value: 'CANCELLED', label: isEnglish ? 'Cancelled' : 'Đã hủy' },
   ]
+}
+
+function isRescheduledTicket(ticket) {
+  return Boolean(
+    ticket?.reschedule_response ||
+      (Array.isArray(ticket?.reschedule_history) && ticket.reschedule_history.length > 0) ||
+      ticket?.session?.status === 'POSTPONED',
+  )
 }
 
 const getAutoIsEnglish = () => (typeof document !== 'undefined' && document.documentElement.lang === 'en') || (typeof localStorage !== 'undefined' && localStorage.getItem('eventhub_locale') === 'en')
@@ -80,13 +89,15 @@ export function MyTicketsPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search])
-  const [status, setStatus] = useState(() => searchParams.get('status') || 'ALL')
+  const [status, setStatus] = useState(
+    () => searchParams.get('status') || (searchParams.get('tab') === 'reschedules' ? 'RESCHEDULED' : 'ALL'),
+  )
   const [page, setPage] = useState(1)
   const isAuthenticated = hasAuthSession()
   const currentUserKey = getStoredUserKey()
 
   useEffect(() => {
-    const paramStatus = searchParams.get('status')
+    const paramStatus = searchParams.get('status') || (searchParams.get('tab') === 'reschedules' ? 'RESCHEDULED' : null)
     if (paramStatus && paramStatus !== status) {
       setStatus(paramStatus)
     }
@@ -98,14 +109,17 @@ export function MyTicketsPage() {
     }
   }, [isAuthenticated, location.pathname, navigate])
 
+  const queryStatus = status === 'RESCHEDULED' ? 'ALL' : status
+
   const ticketsQuery = useQuery({
-    queryKey: ['my-tickets', status, currentUserKey],
-    queryFn: () => fetchMyTickets(status),
+    queryKey: ['my-tickets', queryStatus, currentUserKey],
+    queryFn: () => fetchMyTickets(queryStatus),
     enabled: isAuthenticated,
   })
 
   const tickets = useMemo(() => {
-    const list = [...(ticketsQuery.data || [])]
+    const rawList = [...(ticketsQuery.data || [])]
+    const list = status === 'RESCHEDULED' ? rawList.filter(isRescheduledTicket) : rawList
     return list.sort((a, b) => {
       // 1. Ưu tiên vé còn hợp lệ lên đầu
       const rankA = STATUS_RANK[a.status] ?? 99
@@ -127,7 +141,7 @@ export function MyTicketsPage() {
       }
       return (b.id ?? 0) - (a.id ?? 0) || String(b.ticket_code || '').localeCompare(String(a.ticket_code || ''))
     })
-  }, [ticketsQuery.data])
+  }, [ticketsQuery.data, status])
 
   const totalPages = Math.max(1, Math.ceil(tickets.length / TICKETS_PER_PAGE))
   const paginatedTickets = tickets.slice((page - 1) * TICKETS_PER_PAGE, page * TICKETS_PER_PAGE)
@@ -142,8 +156,9 @@ export function MyTicketsPage() {
   return (
     <div className="force-dark mx-auto max-w-7xl px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-8 pb-8 sm:pb-12">
       {/* Header & Filter Bar aligned to the right */}
-      <div className="flex flex-col gap-2.5 sm:gap-6 lg:flex-row lg:items-end lg:justify-between w-full min-w-0 max-w-full">
+      <div className="flex flex-col gap-2.5 sm:gap-5 lg:flex-row lg:items-end lg:justify-between w-full min-w-0 max-w-full">
         <SectionHeader
+          className="lg:shrink-0"
           title={isEnglish ? 'My Tickets' : 'Thông tin Vé'}
           description={
             isEnglish
@@ -152,7 +167,7 @@ export function MyTicketsPage() {
           }
         />
 
-        <div className="flex w-full max-w-full sm:w-auto sm:max-w-full overflow-x-auto rounded-2xl sm:rounded-full glass-panel p-1.5 border-white/10 shadow-inner self-start lg:self-end scrollbar-hide no-scrollbar gap-1.5">
+        <div className="flex w-full max-w-full sm:w-auto sm:max-w-full overflow-x-auto rounded-2xl sm:rounded-full glass-panel p-1.5 border-white/10 shadow-inner self-start lg:self-end scrollbar-hide no-scrollbar gap-1">
           {filters.map((item) => (
             <button
               key={item.value}
@@ -161,7 +176,7 @@ export function MyTicketsPage() {
                 setStatus(item.value)
                 setPage(1)
               }}
-              className={`shrink-0 whitespace-nowrap rounded-full px-3.5 sm:px-4 py-2 sm:py-2 min-h-[38px] text-xs font-semibold transition-all ${status === item.value
+              className={`shrink-0 whitespace-nowrap rounded-full px-3 sm:px-3.5 py-2 min-h-[38px] text-xs font-semibold transition-all ${status === item.value
                 ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-bold shadow-md shadow-[#C99A47]/30'
                 : 'text-slate-400 hover:bg-white/5 hover:text-white border border-transparent'
                 }`}
@@ -348,6 +363,26 @@ function TicketCard({ ticket }) {
             <span className={`rounded-full px-2.5 sm:px-3 py-0.5 sm:py-1 text-[10px] font-bold tracking-wider ${meta.className}`}>
               {meta.label}
             </span>
+            {ticket.reschedule_response?.response_status === 'PENDING' && (
+              <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-200">
+                {isEnglish ? 'Schedule Changed · Confirm' : 'Dời lịch · Chờ xác nhận'}
+              </span>
+            )}
+            {ticket.reschedule_response?.response_status === 'ACCEPTED' && (
+              <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-bold text-sky-200">
+                {isEnglish ? 'Rescheduled · Confirmed' : 'Đã dời lịch · Đã xác nhận'}
+              </span>
+            )}
+            {ticket.reschedule_response?.response_status === 'REFUND_REQUESTED' && (
+              <span className="rounded-full border border-violet-400/40 bg-violet-500/15 px-2.5 py-0.5 text-[10px] font-bold text-violet-200">
+                {isEnglish ? 'Rescheduled · Refund Requested' : 'Dời lịch · Yêu cầu hoàn tiền'}
+              </span>
+            )}
+            {ticket.reschedule_response?.response_status === 'EXPIRED' && (
+              <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200">
+                {isEnglish ? 'Rescheduled · Ticket Preserved' : 'Đã dời lịch · Đã bảo lưu vé'}
+              </span>
+            )}
             <span className={`font-mono text-[10px] sm:text-[11px] font-bold ${isVibrant ? 'text-slate-300' : 'text-slate-500'}`}>{ticket.ticket_code}</span>
           </div>
           <h2 className={`mt-3 sm:mt-4 line-clamp-2 font-display text-lg sm:text-xl font-black leading-tight transition-colors ${isVibrant ? 'text-white group-hover:text-[#E6C17A]' : 'text-slate-300 group-hover:text-white'
