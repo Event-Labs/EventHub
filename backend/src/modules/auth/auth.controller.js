@@ -49,6 +49,29 @@ class AuthController {
 
     register = async (req, res, next) => {
         try {
+            if (process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY) {
+                const captchaService = require('../../core/security/captcha.service');
+                const captchaToken =
+                    req.body?.captcha_token ||
+                    req.body?.captchaToken ||
+                    req.body?.['cf-turnstile-response'] ||
+                    req.headers['x-turnstile-token'] ||
+                    null;
+                const verification = await captchaService.verifyTurnstileToken(captchaToken, getClientIp(req), {
+                    expectedAction: 'register',
+                });
+                if (!verification.success) {
+                    const isOutage = verification.reason === 'VERIFICATION_SERVICE_UNAVAILABLE';
+                    throw new AppError(
+                        isOutage
+                            ? 'Dịch vụ xác thực CAPTCHA tạm thời gián đoạn. Vui lòng thử lại sau.'
+                            : 'Vui lòng xác thực CAPTCHA để đăng ký tài khoản.',
+                        isOutage ? 503 : 403,
+                        ErrorCodes.CAPTCHA_REQUIRED,
+                        { requireCaptcha: !isOutage, reason: verification.reason }
+                    );
+                }
+            }
             const validatedData = registerSchema.parse(req.body);
             const clientOrigin = req.headers.origin || req.headers.referer || null;
             const user = await authService.register(validatedData, { clientOrigin });

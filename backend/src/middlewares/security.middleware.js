@@ -93,7 +93,17 @@ const securityMiddlewares = (app) => {
             'Idempotency-Key',
             'idempotency-key',
             'X-Idempotency-Key',
-            'x-idempotency-key'
+            'x-idempotency-key',
+            'X-Turnstile-Token',
+            'x-turnstile-token',
+            'CF-Turnstile-Response',
+            'cf-turnstile-response',
+            'X-Booking-Token',
+            'x-booking-token',
+            'X-Queue-Session-Id',
+            'x-queue-session-id',
+            'X-Queue-Token',
+            'x-queue-token'
         ]
     }));
 

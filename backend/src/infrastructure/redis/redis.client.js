@@ -357,10 +357,10 @@ class InMemoryRedisEngine {
       const durationMs = Number(durationMsRaw);
 
       const isPaused = this._hGetSync(metaKey, 'is_paused');
-      if (isPaused === '1' || isPaused === 'true') return ['PAUSED', 0, 0, 0, 0];
+      if (isPaused === '1' || isPaused === 'true') return ['PAUSED', 0, 0, 0, 0, []];
 
       const isSoldOut = this._hGetSync(metaKey, 'sold_out');
-      if (isSoldOut === '1' || isSoldOut === 'true') return ['SOLD_OUT', 0, 0, 0, 0];
+      if (isSoldOut === '1' || isSoldOut === 'true') return ['SOLD_OUT', 0, 0, 0, 0, []];
 
       const expired = this._zRangeByScoreSync(expiryKey, '-inf', nowMs);
       for (const sid of expired) {
@@ -371,23 +371,28 @@ class InMemoryRedisEngine {
       const currentActive = this._hLenSync(activeKey);
       const queueLength = this._zCardSync(queueKey);
 
+      const existingActive = this._hGetSync(activeKey, sessionId);
+      if (existingActive) {
+        return ['ADMITTED', 0, currentActive, queueLength, Number(existingActive), expired];
+      }
+
       if (queueLength === 0 && currentActive < maxActive) {
         const expiresAt = nowMs + durationMs;
         this._hSetSync(activeKey, sessionId, String(expiresAt));
         this._zAddSync(expiryKey, expiresAt, sessionId);
         this._hIncrBySync(metaKey, 'total_admitted', 1);
-        return ['ADMITTED', 0, currentActive + 1, 0, expiresAt];
+        return ['ADMITTED', 0, currentActive + 1, 0, expiresAt, expired];
       }
 
       const existingRank = this._zRankSync(queueKey, sessionId);
       if (existingRank !== null) {
-        return ['QUEUED', existingRank, currentActive, queueLength, 0];
+        return ['QUEUED', existingRank, currentActive, queueLength, 0, expired];
       }
 
       this._zAddSync(queueKey, nowMs, sessionId);
       const rank = this._zRankSync(queueKey, sessionId);
       const newQueueLength = this._zCardSync(queueKey);
-      return ['QUEUED', rank, currentActive, newQueueLength, 0];
+      return ['QUEUED', rank, currentActive, newQueueLength, 0, expired];
     }
 
     // 2. ADMIT_BATCH
@@ -399,23 +404,23 @@ class InMemoryRedisEngine {
       const batchSize = Number(batchSizeRaw);
       const durationMs = Number(durationMsRaw);
 
-      const isPaused = this._hGetSync(metaKey, 'is_paused');
-      if (isPaused === '1' || isPaused === 'true') return [0, 0, [], 0];
-      const isSoldOut = this._hGetSync(metaKey, 'sold_out');
-      if (isSoldOut === '1' || isSoldOut === 'true') return [0, 0, [], 0];
-
       const expired = this._zRangeByScoreSync(expiryKey, '-inf', nowMs);
       for (const sid of expired) {
         this._hDelSync(activeKey, sid);
         this._zRemSync(expiryKey, sid);
       }
 
+      const isPaused = this._hGetSync(metaKey, 'is_paused');
+      if (isPaused === '1' || isPaused === 'true') return [0, this._hLenSync(activeKey), [], 0, expired];
+      const isSoldOut = this._hGetSync(metaKey, 'sold_out');
+      if (isSoldOut === '1' || isSoldOut === 'true') return [0, this._hLenSync(activeKey), [], 0, expired];
+
       const currentActive = this._hLenSync(activeKey);
       const availableSlots = maxActive - currentActive;
-      if (availableSlots <= 0) return [0, currentActive, [], 0];
+      if (availableSlots <= 0) return [0, currentActive, [], 0, expired];
 
       const toAdmit = Math.min(availableSlots, batchSize);
-      if (toAdmit <= 0) return [0, currentActive, [], 0];
+      if (toAdmit <= 0) return [0, currentActive, [], 0, expired];
 
       const candidates = this._zRangeSync(queueKey, 0, toAdmit - 1);
       const admitted = [];
@@ -423,16 +428,36 @@ class InMemoryRedisEngine {
 
       for (const sid of candidates) {
         this._zRemSync(queueKey, sid);
-        this._hSetSync(activeKey, sid, String(expiresAt));
-        this._zAddSync(expiryKey, expiresAt, sid);
-        admitted.push(sid);
+        if (!this._hGetSync(activeKey, sid)) {
+          this._hSetSync(activeKey, sid, String(expiresAt));
+          this._zAddSync(expiryKey, expiresAt, sid);
+          admitted.push(sid);
+        }
       }
 
       if (admitted.length > 0) {
         this._hIncrBySync(metaKey, 'total_admitted', admitted.length);
       }
 
-      return [admitted.length, currentActive + admitted.length, admitted, expiresAt];
+      return [admitted.length, currentActive + admitted.length, admitted, expiresAt, expired];
+    }
+
+    // 2b. RENEW_LEASE
+    if (script.includes('newLeaseExpiresAt')) {
+      const [activeKey, expiryKey] = keys;
+      const [sessionId, nowMsRaw, newLeaseRaw] = args;
+      const nowMs = Number(nowMsRaw);
+      const newLease = Number(newLeaseRaw);
+      const currentExp = this._hGetSync(activeKey, sessionId);
+      if (!currentExp) return 0;
+      if (Number(currentExp) <= nowMs) {
+        this._hDelSync(activeKey, sessionId);
+        this._zRemSync(expiryKey, sessionId);
+        return 0;
+      }
+      this._hSetSync(activeKey, sessionId, String(newLease));
+      this._zAddSync(expiryKey, newLease, sessionId);
+      return 1;
     }
 
     // 3. RELEASE_ACTIVE
@@ -453,7 +478,7 @@ class InMemoryRedisEngine {
         this._hDelSync(activeKey, sid);
         this._zRemSync(expiryKey, sid);
       }
-      return expired.length;
+      return expired;
     }
 
     // 5. ATOMIC RATE LIMITER (INCR + EXPIRE via Lua)
@@ -659,6 +684,9 @@ const client = new Proxy(memoryEngine, {
     }
 
     const remoteProp = rawClient[prop];
+    if (prop === 'duplicate' && typeof remoteProp === 'function') {
+      return remoteProp.bind(rawClient);
+    }
     if (typeof remoteProp === 'function') {
       return async (...args) => {
         if (useMemoryFallback) {

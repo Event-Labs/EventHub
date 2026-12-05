@@ -8,6 +8,7 @@ import { clearAuthSession, getAuthToken, getPostLoginPath, getStoredUser, setAut
 import { getApiMessage } from '@/lib/messages.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
+import { TurnstileWidget } from '@/components/TurnstileWidget.jsx'
 
 export function RegisterPage() {
     const { isEnglish, language } = useLanguage()
@@ -24,6 +25,9 @@ export function RegisterPage() {
     const [error, setError] = useState('')
     const [success, setSuccess] = useState(false)
     const [loading, setLoading] = useState(false)
+    const [captchaToken, setCaptchaToken] = useState(null)
+    const [showCaptcha, setShowCaptcha] = useState(() => Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY))
+    const [captchaResetKey, setCaptchaResetKey] = useState(0)
 
     useEffect(() => {
         const token = getAuthToken()
@@ -63,11 +67,17 @@ export function RegisterPage() {
                 email: form.email,
                 password: form.password,
                 phone: form.phone || undefined,
+                ...(captchaToken ? { captcha_token: captchaToken } : {}),
             })
             setSuccess(true)
             toast.success('Đăng ký thành công. Vui lòng kiểm tra email để xác thực tài khoản.')
         } catch (err) {
             const apiError = err.response?.data
+            if (apiError?.errorCode === 'CAPTCHA_REQUIRED' || apiError?.data?.requireCaptcha) {
+                setShowCaptcha(true)
+                setCaptchaToken(null)
+                setCaptchaResetKey((k) => k + 1)
+            }
             let message
             // Handle Zod validation errors (array of issues)
             if (apiError?.errors && Array.isArray(apiError.errors)) {
@@ -202,6 +212,16 @@ export function RegisterPage() {
                                 onChange={(e) => setForm({ ...form, password: e.target.value })}
                             />
                             <PasswordStrength password={form.password} isEnglish={isEnglish} />
+                    {showCaptcha && (
+                        <div className="pt-1">
+                            <TurnstileWidget
+                                action="register"
+                                resetKey={captchaResetKey}
+                                onVerify={(token) => setCaptchaToken(token)}
+                                onExpire={() => setCaptchaToken(null)}
+                            />
+                        </div>
+                    )}
                         </div>
                         <Field
                             icon={Lock}
