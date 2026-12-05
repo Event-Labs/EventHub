@@ -203,6 +203,11 @@ class OrdersRepository {
         SET status = 'EXPIRED', updated_at = now()
         WHERE status = 'PENDING'
           AND expired_at <= now()
+          AND NOT EXISTS (
+            SELECT 1 FROM payment_orders po
+            WHERE po.order_id = orders.id
+              AND po.status IN ('PAID', 'RECONCILING')
+          )
         RETURNING id
       )
       UPDATE session_seats ss
@@ -2488,6 +2493,11 @@ class OrdersRepository {
         return { alreadyPaid: true, orderId: paymentOrder.order_id };
       }
 
+      if (paymentOrder.status === 'REFUNDED') {
+        await client.query('COMMIT');
+        return { alreadyPaid: true, alreadyRefunded: true, orderId: paymentOrder.order_id };
+      }
+
       if (Number(paymentOrder.amount) !== Number(amount)) {
         throw new AppError('Số tiền thanh toán không hợp lệ.', 400, ErrorCodes.INVALID_INPUT);
       }
@@ -2504,6 +2514,11 @@ class OrdersRepository {
       if (order.status === 'PAID') {
         await client.query('COMMIT');
         return { alreadyPaid: true, orderId: order.id, order };
+      }
+
+      if (order.status === 'REFUNDED') {
+        await client.query('COMMIT');
+        return { alreadyPaid: true, alreadyRefunded: true, orderId: order.id, order };
       }
 
       // Check event, session lock/postpone, and order cancellation status (Section 6.10 & Reschedule Race Guard)
@@ -2785,53 +2800,116 @@ class OrdersRepository {
       const isPaidBeforeExpiry = paymentTimestamp <= (orderExpiredTimestamp + 180000); // 3-minute grace period for network/clock
       const isPaidAfterExpiry = !isPaidBeforeExpiry && orderExpiredTimestamp <= Date.now();
 
-      if (order.status !== 'PENDING' && !(order.status === 'EXPIRED' && isPaidBeforeExpiry)) {
+      if (order.status !== 'PENDING' && order.status !== 'EXPIRED') {
         throw new AppError('Không thể xác nhận đơn hàng.', 400, ErrorCodes.INVALID_INPUT);
       }
 
-      if (isPaidAfterExpiry) {
-        await client.query(
-          `
-          UPDATE orders
-          SET status = 'EXPIRED', updated_at = now()
-          WHERE id = $1 AND status = 'PENDING'
-          `,
-          [order.id],
-        );
+      const finalizePaidAfterExpiryRefund = async (reasonDetail) => {
         await client.query(
           `
           UPDATE payment_orders
-          SET status = 'EXPIRED', updated_at = now()
-          WHERE id = $1 AND status = 'PENDING'
+          SET status = 'PAID',
+              provider_transaction_id = $2,
+              raw_payload = $3::jsonb,
+              payer_bank_id = COALESCE($4, payer_bank_id),
+              payer_account_number = COALESCE($5, payer_account_number),
+              payer_account_name = COALESCE($6, payer_account_name),
+              paid_at = now(),
+              updated_at = now()
+          WHERE id = $1
           `,
-          [paymentOrder.id],
+          [
+            paymentOrder.id,
+            transactionId || String(providerOrderCode),
+            JSON.stringify(rawPayload || {}),
+            payerBankId,
+            encryptedAccNum,
+            payerAccountName,
+          ],
         );
+
         await client.query(
           `
-          UPDATE ticket_holds
-          SET status = 'EXPIRED', updated_at = now()
-          WHERE order_id = $1 AND status = 'ACTIVE'
+          UPDATE orders
+          SET status = 'PAID',
+              status_reason = 'PAID_AFTER_EXPIRY',
+              updated_at = now()
+          WHERE id = $1
           `,
           [order.id],
         );
+
         await client.query(
-          `
-          UPDATE ticket_hold_sessions
-          SET status = 'EXPIRED', updated_at = now()
-          WHERE order_id = $1 AND status = 'ACTIVE'
-          `,
+          `UPDATE ticket_holds SET status = 'EXPIRED', updated_at = now() WHERE order_id = $1 AND status = 'ACTIVE'`,
           [order.id],
         );
         await client.query(
-          `
-          UPDATE session_seats
-          SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL
-          WHERE order_id = $1 AND status = 'HELD'
-          `,
+          `UPDATE ticket_hold_sessions SET status = 'EXPIRED', updated_at = now() WHERE order_id = $1 AND status = 'ACTIVE'`,
           [order.id],
         );
+        await client.query(
+          `UPDATE session_seats SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL WHERE order_id = $1 AND status = 'HELD'`,
+          [order.id],
+        );
+
+        const hasCounterAccount = Boolean(payerBankId && rawAccNum && payerAccountName);
+        const destinationSource = hasCounterAccount ? 'PAYER_ACCOUNT' : 'CUSTOMER_INPUT';
+        const readyAt = hasCounterAccount ? new Date() : null;
+        const refundCode = `RF_EXP_${order.order_code || order.id.slice(0, 8)}`;
+
+        await client.query(
+          `
+          INSERT INTO refund_requests (
+            order_id, event_id, customer_id, organizer_id,
+            refund_amount, reason, status, execution_mode,
+            refund_destination_source, ready_at, due_at,
+            refund_code, bank_name, bank_account_number, bank_account_name,
+            refund_origin,
+            requested_at, created_at, updated_at
+          )
+          SELECT
+            $1, $2, $3, $4,
+            $5, $6, 'APPROVED', 'ORGANIZER_MANUAL',
+            $7, $8, now() + interval '7 days',
+            $9, $10, $11, $12,
+            'PAID_AFTER_EXPIRY',
+            now(), now(), now()
+          WHERE NOT EXISTS (
+            SELECT 1 FROM refund_requests WHERE order_id = $1
+          )
+          `,
+          [
+            order.id,
+            eventInfo?.id || order.event_id,
+            order.user_id,
+            eventInfo?.organizer_user_id || null,
+            paymentOrder.amount,
+            reasonDetail || 'Thanh toán thành công sau khi hết thời gian giữ vé (PAID_AFTER_EXPIRY)',
+            destinationSource,
+            readyAt,
+            refundCode,
+            payerBankId,
+            encryptedAccNum,
+            payerAccountName,
+          ],
+        );
+
         await client.query('COMMIT');
-        throw new AppError('Thời gian giữ đơn hàng đã hết.', 400, ErrorCodes.ORDER_TICKET_UNAVAILABLE);
+        return {
+          alreadyPaid: false,
+          paidAfterExpiry: true,
+          order: { ...order, status: 'PAID', status_reason: 'PAID_AFTER_EXPIRY' },
+          eventTitle: eventInfo?.title || null,
+          organizerUserId: eventInfo?.organizer_user_id || null,
+          refundAmount: paymentOrder.amount,
+          tickets: [],
+        };
+      };
+
+      if (isPaidAfterExpiry) {
+        return await finalizePaidAfterExpiryRefund(
+          'Thanh toán thành công sau khi hết thời gian giữ chỗ và quá thời gian ân hạn (PAID_AFTER_EXPIRY)',
+        );
       }
 
       if (order.status === 'EXPIRED') {
@@ -2855,10 +2933,8 @@ class OrdersRepository {
             (seatRow.held_by && seatRow.held_by !== order.user_id && seatRow.status === 'HELD');
 
           if (isTakenByOther) {
-            throw new AppError(
-              `Ghế ${seatRow.row_label || ''}${seatRow.seat_number || ''} đã được người khác đặt sau khi hết hạn giữ chỗ.`,
-              400,
-              ErrorCodes.ORDER_TICKET_UNAVAILABLE,
+            return await finalizePaidAfterExpiryRefund(
+              `Ghế ${seatRow.row_label || ''}${seatRow.seat_number || ''} đã được người khác đặt sau khi hết hạn giữ chỗ (PAID_AFTER_EXPIRY).`,
             );
           }
         }
@@ -2912,10 +2988,8 @@ class OrdersRepository {
           const reqCount = parseInt(ga.req_qty || '0', 10);
 
           if (soldCount + holdCount + reqCount > ga.quantity) {
-            throw new AppError(
-              `Loại vé "${ga.name}" đã hết số lượng khả dụng sau khi hết hạn giữ chỗ.`,
-              400,
-              ErrorCodes.ORDER_TICKET_UNAVAILABLE,
+            return await finalizePaidAfterExpiryRefund(
+              `Loại vé "${ga.name}" đã hết số lượng khả dụng sau khi hết hạn giữ chỗ (PAID_AFTER_EXPIRY).`,
             );
           }
         }

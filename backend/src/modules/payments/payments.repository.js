@@ -128,6 +128,34 @@ class PaymentsRepository {
       `,
     );
   }
+
+  async findReconciliationCandidates(limit = 25) {
+    const { rows } = await db.query(
+      `
+      SELECT
+        po.id,
+        po.order_id,
+        po.provider_order_code,
+        po.status,
+        po.amount,
+        po.expired_at,
+        po.updated_at
+      FROM payment_orders po
+      JOIN orders o ON o.id = po.order_id
+      WHERE po.provider = 'PAYOS'
+        AND po.provider_order_code IS NOT NULL
+        AND o.status IN ('PENDING', 'EXPIRED')
+        AND (
+          (po.status = 'PENDING' AND (po.expired_at <= now() + interval '5 minutes' OR po.created_at <= now() - interval '2 minutes'))
+          OR (po.status = 'EXPIRED' AND po.updated_at >= now() - interval '2 hours')
+        )
+      ORDER BY po.updated_at ASC
+      LIMIT $1
+      `,
+      [limit],
+    );
+    return rows;
+  }
 }
 
 module.exports = new PaymentsRepository();

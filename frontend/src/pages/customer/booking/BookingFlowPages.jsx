@@ -22,6 +22,8 @@ import { createPortal } from 'react-dom'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { cancelOrder, checkoutOrder, fetchOrderStatus } from '@/services/orders.js'
 import { checkTicketAvailability, fetchEventDetail, fetchSessionSeats, holdSeats, releaseSeatHolds, fetchActiveHold, cancelActiveHold } from '@/services/events.js'
+import { waitingRoomService } from '@/services/waitingRoom.js'
+import { TurnstileWidget } from '@/components/TurnstileWidget.jsx'
 import { getProfile, syncSavedPhoneAfterPurchase } from '@/services/user.service.js'
 import promotionService from '@/services/promotions.js'
 import { getApiMessage } from '@/lib/messages.js'
@@ -557,6 +559,30 @@ export function BookingSeatsPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
+  const [captchaPromptOpen, setCaptchaPromptOpen] = useState(false)
+  const [captchaResetKey, setCaptchaResetKey] = useState(0)
+  const [captchaAttempts, setCaptchaAttempts] = useState(0)
+
+  // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
+  useEffect(() => {
+    const eventId = cart?.eventId
+    if (!eventId) return
+    const bookingToken =
+      cart?.bookingToken ||
+      sessionStorage.getItem('eventhub_booking_token') ||
+      localStorage.getItem('eventhub_booking_token')
+    const queueSessionId =
+      sessionStorage.getItem(`eventhub_queue_session_${eventId}`) ||
+      localStorage.getItem(`eventhub_queue_session_${eventId}`)
+    if (!bookingToken && !queueSessionId) return
+
+    const sendHeartbeat = () => {
+      waitingRoomService.heartbeat(eventId, queueSessionId, bookingToken).catch(() => {})
+    }
+    sendHeartbeat()
+    const timer = setInterval(sendHeartbeat, 45_000)
+    return () => clearInterval(timer)
+  }, [cart?.eventId, cart?.bookingToken])
 
   useEffect(() => {
     const updated = initialCartFromLocation(location)
@@ -925,7 +951,7 @@ export function BookingSeatsPage() {
 
   if (!cart || !session) return <NavigateBackToEvents />
 
-  const continueFlow = async () => {
+  const continueFlow = async (overrideCaptchaToken = null) => {
     const holdExpiresAtRaw = cart?.holdExpiresAt || cart?.hold_expires_at
     if (holdExpiresAtRaw && secondsLeft(holdExpiresAtRaw) <= 0) {
       clearBookingDraft(cart?.eventId)
@@ -951,7 +977,8 @@ export function BookingSeatsPage() {
         `hold-${nextCart.eventId}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`}`
       nextCart.holdIdempotencyKey = idempotencyKey
 
-      const hold = await holdSeats(availabilityPayloadFromCart(nextCart), idempotencyKey)
+      const captchaToUse = typeof overrideCaptchaToken === 'string' ? overrideCaptchaToken : (nextCart._captchaToken || null)
+      const hold = await holdSeats(availabilityPayloadFromCart(nextCart), idempotencyKey, captchaToUse)
       const holdExpiresAt = hold.hold_expires_at || new Date(Date.now() + 15 * 60 * 1000).toISOString()
       const heldCart = {
         ...nextCart,
@@ -1002,6 +1029,15 @@ export function BookingSeatsPage() {
 
       navigate(targetPath, { state: { cart: finalCart } })
     } catch (err) {
+      const errCode = err?.response?.data?.errorCode || err?.response?.data?.error
+      const requireCaptcha = Boolean(err?.response?.data?.data?.requireCaptcha)
+      if (err?.response?.status === 403 && (errCode === 'CAPTCHA_REQUIRED' || requireCaptcha)) {
+        if (captchaAttempts < 3) {
+          setCaptchaPromptOpen(true)
+          setCaptchaResetKey((k) => k + 1)
+          return
+        }
+      }
       toast.error(getApiMessage(err, hasSeatMap ? 'Không thể giữ ghế bạn đã chọn. Vui lòng thử lại.' : 'Không thể giữ vé bạn đã chọn. Vui lòng thử lại.'))
       if (hasSeatMap) {
         seatsQuery.refetch()
@@ -1308,6 +1344,35 @@ export function BookingSeatsPage() {
           </div>
         )
       })()}
+      {captchaPromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
+            <h3 className="text-base font-extrabold text-[#E6C17A]">Xác thực bảo mật</h3>
+            <p className="mt-1.5 text-xs text-slate-300">
+              Vui lòng hoàn tất kiểm tra bảo mật bên dưới để tiếp tục giữ vé.
+            </p>
+            <div className="mt-4">
+              <TurnstileWidget
+                action="hold_seats"
+                resetKey={captchaResetKey}
+                onVerify={(token) => {
+                  setCaptchaAttempts((prev) => prev + 1)
+                  setCaptchaPromptOpen(false)
+                  continueFlow(token)
+                }}
+                onExpire={() => setCaptchaResetKey((k) => k + 1)}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setCaptchaPromptOpen(false)}
+              className="mt-3 text-xs font-semibold text-slate-400 hover:text-white"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      )}
     </BookingShell>
   )
 }
@@ -1318,6 +1383,30 @@ export function BookingAttendeesPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
+  const [captchaPromptOpen, setCaptchaPromptOpen] = useState(false)
+  const [captchaResetKey, setCaptchaResetKey] = useState(0)
+  const [captchaAttempts, setCaptchaAttempts] = useState(0)
+
+  // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
+  useEffect(() => {
+    const eventId = cart?.eventId
+    if (!eventId) return
+    const bookingToken =
+      cart?.bookingToken ||
+      sessionStorage.getItem('eventhub_booking_token') ||
+      localStorage.getItem('eventhub_booking_token')
+    const queueSessionId =
+      sessionStorage.getItem(`eventhub_queue_session_${eventId}`) ||
+      localStorage.getItem(`eventhub_queue_session_${eventId}`)
+    if (!bookingToken && !queueSessionId) return
+
+    const sendHeartbeat = () => {
+      waitingRoomService.heartbeat(eventId, queueSessionId, bookingToken).catch(() => {})
+    }
+    sendHeartbeat()
+    const timer = setInterval(sendHeartbeat, 45_000)
+    return () => clearInterval(timer)
+  }, [cart?.eventId, cart?.bookingToken])
 
   useEffect(() => {
     const updated = initialCartFromLocation(location)
@@ -1686,6 +1775,35 @@ export function BookingAttendeesPage() {
           hideUnselectedTickets
         />
       </div>
+      {captchaPromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
+            <h3 className="text-base font-extrabold text-[#E6C17A]">Xác thực bảo mật</h3>
+            <p className="mt-1.5 text-xs text-slate-300">
+              Vui lòng hoàn tất kiểm tra bảo mật bên dưới để tiếp tục giữ vé.
+            </p>
+            <div className="mt-4">
+              <TurnstileWidget
+                action="hold_seats"
+                resetKey={captchaResetKey}
+                onVerify={(token) => {
+                  setCaptchaAttempts((prev) => prev + 1)
+                  setCaptchaPromptOpen(false)
+                  continueFlow(token)
+                }}
+                onExpire={() => setCaptchaResetKey((k) => k + 1)}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setCaptchaPromptOpen(false)}
+              className="mt-3 text-xs font-semibold text-slate-400 hover:text-white"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      )}
     </BookingShell>
   )
 }
@@ -1697,6 +1815,30 @@ export function BookingReviewPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
+  const [captchaPromptOpen, setCaptchaPromptOpen] = useState(false)
+  const [captchaResetKey, setCaptchaResetKey] = useState(0)
+  const [captchaAttempts, setCaptchaAttempts] = useState(0)
+
+  // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
+  useEffect(() => {
+    const eventId = cart?.eventId
+    if (!eventId) return
+    const bookingToken =
+      cart?.bookingToken ||
+      sessionStorage.getItem('eventhub_booking_token') ||
+      localStorage.getItem('eventhub_booking_token')
+    const queueSessionId =
+      sessionStorage.getItem(`eventhub_queue_session_${eventId}`) ||
+      localStorage.getItem(`eventhub_queue_session_${eventId}`)
+    if (!bookingToken && !queueSessionId) return
+
+    const sendHeartbeat = () => {
+      waitingRoomService.heartbeat(eventId, queueSessionId, bookingToken).catch(() => {})
+    }
+    sendHeartbeat()
+    const timer = setInterval(sendHeartbeat, 45_000)
+    return () => clearInterval(timer)
+  }, [cart?.eventId, cart?.bookingToken])
   const [promoCode, setPromoCode] = useState(cart?.promoCode || '')
   const [selectedPromo, setSelectedPromo] = useState(cart?.promo || null)
   const [promoInput, setPromoInput] = useState(cart?.promoCode || '')
@@ -1967,7 +2109,7 @@ export function BookingReviewPage() {
 
   const collectAttendees = requiresAttendeeInfo(cart)
 
-  const continueFlow = async () => {
+  const continueFlow = async (overrideCaptchaToken = null) => {
     const holdExpiresAtRaw = cart?.holdExpiresAt || cart?.hold_expires_at
     if (holdExpiresAtRaw && secondsLeft(holdExpiresAtRaw) <= 0) {
       clearBookingDraft(cart?.eventId)
@@ -2325,6 +2467,35 @@ export function BookingReviewPage() {
           onClose={() => setVoucherOpen(false)}
         />
       )}
+      {captchaPromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
+            <h3 className="text-base font-extrabold text-[#E6C17A]">Xác thực bảo mật</h3>
+            <p className="mt-1.5 text-xs text-slate-300">
+              Vui lòng hoàn tất kiểm tra bảo mật bên dưới để tiếp tục giữ vé.
+            </p>
+            <div className="mt-4">
+              <TurnstileWidget
+                action="hold_seats"
+                resetKey={captchaResetKey}
+                onVerify={(token) => {
+                  setCaptchaAttempts((prev) => prev + 1)
+                  setCaptchaPromptOpen(false)
+                  continueFlow(token)
+                }}
+                onExpire={() => setCaptchaResetKey((k) => k + 1)}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setCaptchaPromptOpen(false)}
+              className="mt-3 text-xs font-semibold text-slate-400 hover:text-white"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      )}
     </BookingShell>
   )
 }
@@ -2338,6 +2509,30 @@ export function BookingPaymentPage() {
   const [searchParams] = useSearchParams()
   const existingOrderId = searchParams.get('orderId')
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
+  const [captchaPromptOpen, setCaptchaPromptOpen] = useState(false)
+  const [captchaResetKey, setCaptchaResetKey] = useState(0)
+  const [captchaAttempts, setCaptchaAttempts] = useState(0)
+
+  // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
+  useEffect(() => {
+    const eventId = cart?.eventId
+    if (!eventId) return
+    const bookingToken =
+      cart?.bookingToken ||
+      sessionStorage.getItem('eventhub_booking_token') ||
+      localStorage.getItem('eventhub_booking_token')
+    const queueSessionId =
+      sessionStorage.getItem(`eventhub_queue_session_${eventId}`) ||
+      localStorage.getItem(`eventhub_queue_session_${eventId}`)
+    if (!bookingToken && !queueSessionId) return
+
+    const sendHeartbeat = () => {
+      waitingRoomService.heartbeat(eventId, queueSessionId, bookingToken).catch(() => {})
+    }
+    sendHeartbeat()
+    const timer = setInterval(sendHeartbeat, 45_000)
+    return () => clearInterval(timer)
+  }, [cart?.eventId, cart?.bookingToken])
 
   useEffect(() => {
     const updated = initialCartFromLocation(location)
@@ -2649,6 +2844,35 @@ export function BookingPaymentPage() {
           hideUnselectedTickets
         />
       </div>
+      {captchaPromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
+            <h3 className="text-base font-extrabold text-[#E6C17A]">Xác thực bảo mật</h3>
+            <p className="mt-1.5 text-xs text-slate-300">
+              Vui lòng hoàn tất kiểm tra bảo mật bên dưới để tiếp tục giữ vé.
+            </p>
+            <div className="mt-4">
+              <TurnstileWidget
+                action="hold_seats"
+                resetKey={captchaResetKey}
+                onVerify={(token) => {
+                  setCaptchaAttempts((prev) => prev + 1)
+                  setCaptchaPromptOpen(false)
+                  continueFlow(token)
+                }}
+                onExpire={() => setCaptchaResetKey((k) => k + 1)}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setCaptchaPromptOpen(false)}
+              className="mt-3 text-xs font-semibold text-slate-400 hover:text-white"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      )}
     </BookingShell>
   )
 }

@@ -12,6 +12,7 @@ import {
   ShoppingBag,
 } from 'lucide-react'
 import { waitingRoomService } from '@/services/waitingRoom'
+import { TurnstileWidget } from '@/components/TurnstileWidget.jsx'
 import { useToast } from '@/providers/ToastProvider.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { CosmicStarryBackground } from '@/components/CosmicStarryBackground'
@@ -30,18 +31,22 @@ export function WaitingRoomPage() {
   const [initialPosition, setInitialPosition] = useState(null)
   const [totalWaiting, setTotalWaiting] = useState(0)
   const [estimatedWaitSeconds, setEstimatedWaitSeconds] = useState(null)
-  const [pollIntervalMs, setPollIntervalMs] = useState(3000)
+  const [pollIntervalMs, setPollIntervalMs] = useState(7000)
   const [eventData, setEventData] = useState(null)
   const [bookingToken, setBookingToken] = useState(null)
   const [admittedSecondsLeft, setAdmittedSecondsLeft] = useState(600) // 10 minutes
   const [isReconnecting, setIsReconnecting] = useState(false)
   const [reconnectAttempts, setReconnectAttempts] = useState(0)
+  const [captchaResetKey, setCaptchaResetKey] = useState(0)
+  const [captchaAttempts, setCaptchaAttempts] = useState(0)
 
   const sessionIdKey = useMemo(() => `eventhub_queue_session_${eventId}`, [eventId])
   const activeSessionIdRef = useRef(null)
   const pollTimerRef = useRef(null)
   const sseRef = useRef(null)
   const countdownTimerRef = useRef(null)
+  const heartbeatTimerRef = useRef(null)
+  const isMountedRef = useRef(true)
 
   // Format Vietnamese number: 32.157
   const formatNumberVi = (num) => {
@@ -57,61 +62,71 @@ export function WaitingRoomPage() {
     return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
   }
 
-  // 1. Join queue or restore existing session on initial load
-  useEffect(() => {
-    let isMounted = true
+  const initQueue = async (captchaToken = null) => {
+    try {
+      const savedSessionId =
+        sessionStorage.getItem(sessionIdKey) || localStorage.getItem(sessionIdKey)
+      activeSessionIdRef.current = savedSessionId
 
-    const initQueue = async () => {
-      try {
-        const savedSessionId =
-          sessionStorage.getItem(sessionIdKey) || localStorage.getItem(sessionIdKey)
-        activeSessionIdRef.current = savedSessionId
+      const res = await waitingRoomService.joinQueue(eventId, savedSessionId, captchaToken)
+      if (!isMountedRef.current) return
 
-        const res = await waitingRoomService.joinQueue(eventId, savedSessionId)
-        if (!isMounted) return
+      if (!res.enabled && res.status === 'DIRECT_ACCESS') {
+        navigate(`/booking/seats`, {
+          state: { cart: location.state?.cart || { eventId } },
+          replace: true,
+        })
+        return
+      }
 
-        // If event disabled waiting room, redirect straight to booking seats
-        if (!res.enabled && res.status === 'DIRECT_ACCESS') {
-          navigate(`/booking/seats`, {
-            state: { cart: location.state?.cart || { eventId } },
-            replace: true,
-          })
+      if (res.event) {
+        setEventData(res.event)
+      }
+
+      if (res.session_id) {
+        activeSessionIdRef.current = res.session_id
+        sessionStorage.setItem(sessionIdKey, res.session_id)
+        localStorage.setItem(sessionIdKey, res.session_id)
+      }
+
+      if (res.status === 'ACTIVE' || res.status === 'ADMITTED') {
+        handleAdmitted(res)
+      } else if (res.status === 'WAITING' || res.status === 'QUEUED') {
+        handleQueued(res)
+      } else if (res.status === 'SOLD_OUT') {
+        setStatus('SOLD_OUT')
+      } else if (res.status === 'PAUSED') {
+        setStatus('PAUSED')
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return
+      const errCode = err?.response?.data?.errorCode || err?.response?.data?.error
+      const requireCaptcha = Boolean(err?.response?.data?.data?.requireCaptcha)
+      if (err?.response?.status === 403 && (errCode === 'CAPTCHA_REQUIRED' || requireCaptcha)) {
+        if (captchaAttempts >= 3) {
+          toast.error('Xác thực CAPTCHA thất bại nhiều lần. Vui lòng tải lại trang.')
+          setStatus('CONNECTION_LOST')
           return
         }
-
-        if (res.event) {
-          setEventData(res.event)
-        }
-
-        if (res.session_id) {
-          activeSessionIdRef.current = res.session_id
-          sessionStorage.setItem(sessionIdKey, res.session_id)
-          localStorage.setItem(sessionIdKey, res.session_id)
-        }
-
-        if (res.status === 'ACTIVE' || res.status === 'ADMITTED') {
-          handleAdmitted(res)
-        } else if (res.status === 'WAITING' || res.status === 'QUEUED') {
-          handleQueued(res)
-        } else if (res.status === 'SOLD_OUT') {
-          setStatus('SOLD_OUT')
-        } else if (res.status === 'PAUSED') {
-          setStatus('PAUSED')
-        }
-      } catch (err) {
-        if (!isMounted) return
-        console.error('Queue initialization error:', err)
-        setStatus('CONNECTION_LOST')
+        setStatus('CAPTCHA_REQUIRED')
+        return
       }
+      console.error('Queue initialization error:', err)
+      setStatus('CONNECTION_LOST')
     }
+  }
 
+  // 1. Join queue or restore existing session on initial load
+  useEffect(() => {
+    isMountedRef.current = true
     initQueue()
 
     return () => {
-      isMounted = false
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current)
+      isMountedRef.current = false
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current)
       if (sseRef.current) sseRef.current.close()
       if (countdownTimerRef.current) clearInterval(countdownTimerRef.current)
+      if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current)
     }
   }, [eventId, sessionIdKey, navigate])
 
@@ -140,13 +155,23 @@ export function WaitingRoomPage() {
     setStatus('ADMITTED')
     setBookingToken(data.booking_token)
 
-    // Save booking token for HTTP interceptor
+    // Save booking token & active session info for HTTP interceptor and booking heartbeat
     sessionStorage.setItem('eventhub_booking_token', data.booking_token)
     localStorage.setItem('eventhub_booking_token', data.booking_token)
+    sessionStorage.setItem('eventhub_active_queue_event', String(eventId))
 
     if (data.remaining_seconds) {
       setAdmittedSecondsLeft(data.remaining_seconds)
     }
+
+    // Start lease heartbeat while user is in admitted transition
+    if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current)
+    const hbInterval = Math.max(15000, Number(data.heartbeat_interval_ms || 45000))
+    heartbeatTimerRef.current = setInterval(() => {
+      waitingRoomService
+        .heartbeat(eventId, activeSessionIdRef.current, data.booking_token)
+        .catch(() => {})
+    }, hbInterval)
 
     // Start countdown timer for booking grace period
     if (countdownTimerRef.current) clearInterval(countdownTimerRef.current)
@@ -169,42 +194,120 @@ export function WaitingRoomPage() {
     return () => clearTimeout(timer)
   }
 
-  // Polling loop to get status updates
+  // Primary SSE real-time stream + fallback HTTP polling (5-10s with jitter & exponential backoff)
   useEffect(() => {
     if (status !== 'WAITING' && status !== 'NEAR_TURN' && status !== 'CONNECTION_LOST') {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current)
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current)
+      if (sseRef.current) {
+        sseRef.current.close()
+        sseRef.current = null
+      }
       return
     }
 
-    const poll = async () => {
-      if (!activeSessionIdRef.current) return
+    let cancelled = false
+
+    // Connect SSE if session exists
+    if (activeSessionIdRef.current && typeof EventSource !== 'undefined' && !sseRef.current) {
       try {
-        const res = await waitingRoomService.getQueueStatus(eventId, activeSessionIdRef.current)
+        const es = new EventSource(waitingRoomService.getStreamUrl(eventId, activeSessionIdRef.current), {
+          withCredentials: true,
+        })
+        sseRef.current = es
 
-        if (status === 'CONNECTION_LOST') {
-          setIsReconnecting(false)
-        }
+        es.addEventListener('ADMITTED', (evt) => {
+          if (cancelled) return
+          try {
+            const payload = JSON.parse(evt.data)
+            if (payload.booking_token) {
+              handleAdmitted(payload)
+            } else {
+              waitingRoomService
+                .getQueueStatus(eventId, activeSessionIdRef.current)
+                .then((res) => {
+                  if (!cancelled && (res.status === 'ACTIVE' || res.status === 'ADMITTED')) {
+                    handleAdmitted(res)
+                  }
+                })
+                .catch(() => {})
+            }
+          } catch (_) {}
+        })
 
-        if (res.status === 'ACTIVE' || res.status === 'ADMITTED') {
-          handleAdmitted(res)
-        } else if (res.status === 'WAITING' || res.status === 'QUEUED') {
-          handleQueued(res)
-        } else if (res.status === 'SOLD_OUT') {
-          setStatus('SOLD_OUT')
-        } else if (res.status === 'EXPIRED') {
-          setStatus('EXPIRED')
+        es.addEventListener('STATUS', (evt) => {
+          if (cancelled) return
+          try {
+            const payload = JSON.parse(evt.data)
+            if (payload.status === 'WAITING' || payload.status === 'QUEUED') {
+              handleQueued(payload)
+            } else if (payload.status === 'SOLD_OUT') {
+              setStatus('SOLD_OUT')
+            } else if (payload.status === 'EXPIRED') {
+              setStatus('EXPIRED')
+            }
+          } catch (_) {}
+        })
+
+        es.addEventListener('EXPIRED', () => {
+          if (!cancelled) setStatus('EXPIRED')
+        })
+
+        es.onerror = () => {
+          // EventSource auto-reconnects; fallback polling continues seamlessly
         }
-      } catch (err) {
-        console.warn('Queue polling error:', err)
-        setStatus('CONNECTION_LOST')
-        setIsReconnecting(true)
-        setReconnectAttempts((prev) => prev + 1)
-      }
+      } catch (_) {}
     }
 
-    pollTimerRef.current = setInterval(poll, pollIntervalMs)
+    const scheduleNextPoll = (attempt = 0) => {
+      if (cancelled) return
+      const baseMs = Math.min(10000, Math.max(5000, Number(pollIntervalMs || 7000)))
+      const jitterMs = Math.floor(Math.random() * 2000)
+      const backoffMs = attempt > 0 ? Math.min(30000, baseMs * Math.pow(1.5, attempt)) : baseMs
+      const delay = backoffMs + jitterMs
+
+      pollTimerRef.current = setTimeout(async () => {
+        if (cancelled || !activeSessionIdRef.current) return
+        try {
+          const res = await waitingRoomService.getQueueStatus(eventId, activeSessionIdRef.current)
+          if (cancelled) return
+
+          if (status === 'CONNECTION_LOST') {
+            setIsReconnecting(false)
+          }
+
+          if (res.status === 'ACTIVE' || res.status === 'ADMITTED') {
+            handleAdmitted(res)
+            return
+          } else if (res.status === 'WAITING' || res.status === 'QUEUED') {
+            handleQueued(res)
+          } else if (res.status === 'SOLD_OUT') {
+            setStatus('SOLD_OUT')
+            return
+          } else if (res.status === 'EXPIRED') {
+            setStatus('EXPIRED')
+            return
+          }
+          scheduleNextPoll(0)
+        } catch (err) {
+          console.warn('Queue polling error:', err)
+          if (cancelled) return
+          setStatus('CONNECTION_LOST')
+          setIsReconnecting(true)
+          setReconnectAttempts((prev) => prev + 1)
+          scheduleNextPoll(attempt + 1)
+        }
+      }, delay)
+    }
+
+    scheduleNextPoll(0)
+
     return () => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current)
+      cancelled = true
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current)
+      if (sseRef.current) {
+        sseRef.current.close()
+        sseRef.current = null
+      }
     }
   }, [status, eventId, pollIntervalMs])
 
@@ -469,6 +572,33 @@ export function WaitingRoomPage() {
                   {isEnglish ? 'Auto-redirecting in 2 seconds...' : 'Tự động chuyển hướng trong giây lát...'}
                 </p>
               </div>
+            </div>
+          )}
+
+          {/* STATE: CAPTCHA REQUIRED */}
+          {status === 'CAPTCHA_REQUIRED' && (
+            <div className="py-6 text-center space-y-4">
+              <div className="w-14 h-14 bg-[#C99A47]/20 border border-[#C99A47]/40 text-[#E6C17A] rounded-full flex items-center justify-center mx-auto">
+                <Sparkles className="w-7 h-7" />
+              </div>
+              <h3 className="text-lg font-black text-[#E6C17A] uppercase">
+                {isEnglish ? 'SECURITY VERIFICATION' : 'XÁC THỰC BẢO MẬT'}
+              </h3>
+              <p className="text-xs text-slate-300 max-w-xs mx-auto">
+                {isEnglish
+                  ? 'Please complete the quick security check below to enter the waiting room.'
+                  : 'Vui lòng hoàn tất bước xác minh bên dưới để tham gia phòng chờ.'}
+              </p>
+              <TurnstileWidget
+                action="waiting_room_join"
+                resetKey={captchaResetKey}
+                onVerify={(token) => {
+                  setCaptchaAttempts((prev) => prev + 1)
+                  setStatus('LOADING')
+                  initQueue(token)
+                }}
+                onExpire={() => setCaptchaResetKey((k) => k + 1)}
+              />
             </div>
           )}
 
