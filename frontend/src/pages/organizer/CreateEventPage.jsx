@@ -19,6 +19,7 @@ import { ConfirmModal } from './OrganizerComponents.jsx'
 import { uploadEventBanner, uploadEventThumbnail, uploadPolicyDocument, uploadOrganizerDocument } from '@/services/uploads.js'
 import { fetchCurrentPlan } from '@/services/subscriptions.js'
 import RichTextEditor from '@/components/RichTextEditor.jsx'
+import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 import { getApiMessage } from '@/lib/messages.js'
 import { sanitizeUrl } from '@/lib/sanitize.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
@@ -1208,24 +1209,32 @@ function Step2ScheduleVenue({ formData, setFormData, venues, completeness, occup
                               + Tạo địa điểm mới
                             </button>
                           </div>
-                          <select
-                            className="w-full h-10 px-3 rounded-lg border border-border-soft/40 bg-panel-soft text-content text-sm focus:border-tertiary outline-none"
+                          <CosmicSelect
+                            className="w-full"
+                            minWidth="min-w-0"
+                            align="left"
+                            buttonClassName="w-full h-10 rounded-lg border-border-soft/40 bg-panel-soft text-content text-sm font-normal"
                             value={session.venue_id || ''}
-                            onChange={(e) => updateSession(key, 'venue_id', e.target.value)}
-                          >
-                            <option value="">Chọn địa điểm</option>
-                            {venues
-                              .filter((v) => isVenueValidForEvent(v) || (session.venue_id && String(v.id) === String(session.venue_id)))
-                              .map((v) => {
-                                const conflict = findOccupiedSlotConflict(session, occupiedSlots, { venueId: v.id })
-                                return (
-                                  <option key={v.id} value={v.id} disabled={Boolean(conflict)}>
-                                    {v.name}{v.city ? ` (${v.city})` : ''}
-                                    {conflict ? (isEnglish ? ` — Busy (${conflict.event_title})` : ` — Trùng lịch (${conflict.event_title})`) : ''}
-                                  </option>
-                                )
-                              })}
-                          </select>
+                            placeholder={isEnglish ? 'Select venue' : 'Chọn địa điểm'}
+                            onChange={(val) => updateSession(key, 'venue_id', val)}
+                            options={[
+                              { value: '', label: isEnglish ? 'Select venue' : 'Chọn địa điểm' },
+                              ...venues
+                                .filter((v) => isVenueValidForEvent(v) || (session.venue_id && String(v.id) === String(session.venue_id)))
+                                .map((v) => {
+                                  const conflict = findOccupiedSlotConflict(session, occupiedSlots, { venueId: v.id })
+                                  const baseLabel = `${v.name}${v.city ? ` (${v.city})` : ''}`
+                                  const busySuffix = conflict
+                                    ? (isEnglish ? ` — Busy (${conflict.event_title})` : ` — Trùng lịch (${conflict.event_title})`)
+                                    : ''
+                                  return {
+                                    value: v.id,
+                                    label: `${baseLabel}${busySuffix}`,
+                                    disabled: Boolean(conflict),
+                                  }
+                                }),
+                            ]}
+                          />
                           {(() => {
                             const selectedVenueConflict = session.venue_id
                               ? findOccupiedSlotConflict(session, occupiedSlots, { venueId: session.venue_id })
@@ -2675,10 +2684,8 @@ function Step3TicketsSeats({
                                   </div>
                                 </td>
 
-                                <td className="px-3 py-3 align-top whitespace-nowrap">
-                                  <span className={`text-xs font-bold px-2.5 py-1 rounded-lg ${group.isSeated ? 'bg-primary/10 text-primary' : 'bg-tertiary/10 text-tertiary'}`}>
-                                    {group.isSeated ? 'Ghế ngồi' : 'Vé đứng (GA)'}
-                                  </span>
+                                <td className="px-3 py-3 align-top whitespace-nowrap text-sm font-normal text-content">
+                                  {group.isSeated ? 'Ghế ngồi' : 'Vé đứng (GA)'}
                                 </td>
 
                                 <td className="px-3 py-3 font-bold text-sm align-top whitespace-nowrap">
@@ -2701,7 +2708,7 @@ function Step3TicketsSeats({
                                             },
                                           })
                                         }}
-                                        className="flex items-center gap-1.5 rounded-lg border border-tertiary/30 bg-tertiary/10 px-2 py-0.5 text-xs font-semibold text-tertiary hover:bg-tertiary/20 transition max-w-[200px] text-left truncate"
+                                        className="flex items-center gap-1.5 rounded-lg border border-border-soft/40 bg-panel-soft px-2.5 py-1 text-xs font-medium text-content hover:border-white/40 transition max-w-[120px] text-left truncate"
                                         title={ticket.description}
                                       >
                                         <span className="truncate">{ticket.description}</span>

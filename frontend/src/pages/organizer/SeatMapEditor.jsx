@@ -4343,8 +4343,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                   {/* ĐỔI TÊN & ĐÁNH SỐ GHẾ (Chỉnh sửa đơn lẻ & Thao tác nhanh) */}
                   <section className="rounded-xl border border-border-soft/20 p-3 bg-panel-soft/10 space-y-2.5">
                     <div className="flex items-center justify-between">
-                      <p className="text-xs font-bold uppercase tracking-wide text-white flex items-center gap-1.5">
-                        <ListOrdered className="size-3.5 text-[#E6C17A]" />
+                      <p className="text-xs font-bold uppercase tracking-wide text-white">
                         <span>{isEnglish ? 'Seat Naming & Numbering' : 'Đổi tên & Đánh số ghế'}</span>
                       </p>
                       {selectedIds.size > 0 && (
