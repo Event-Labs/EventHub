@@ -2,6 +2,7 @@ import { Eye, Lock, Mail, Phone, User } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { authService } from '@/services/auth.service.js'
+import { http } from '@/services/http.js'
 import { AuthLogo, AuthShell, Field } from './LoginPage.jsx'
 import { GoogleLogin } from '@react-oauth/google'
 import { clearAuthSession, getAuthToken, getPostLoginPath, getStoredUser, setAuthSession } from '@/lib/auth.js'
@@ -26,8 +27,27 @@ export function RegisterPage() {
     const [success, setSuccess] = useState(false)
     const [loading, setLoading] = useState(false)
     const [captchaToken, setCaptchaToken] = useState(null)
+    const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
+    const [captchaConfirmedTick, setCaptchaConfirmedTick] = useState(false)
     const [showCaptcha, setShowCaptcha] = useState(() => Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY))
     const [captchaResetKey, setCaptchaResetKey] = useState(0)
+
+    useEffect(() => {
+        let active = true
+        http.get('/auth/captcha-config')
+            .then((res) => {
+                if (!active) return
+                const cfg = res.data?.data
+                if (cfg?.secretConfigured) {
+                    setShowCaptcha(true)
+                }
+                if (cfg?.siteKey) {
+                    setCaptchaSiteKey(cfg.siteKey)
+                }
+            })
+            .catch(() => {})
+        return () => { active = false }
+    }, [])
 
     useEffect(() => {
         const token = getAuthToken()
@@ -59,6 +79,13 @@ export function RegisterPage() {
             return
         }
 
+        if (showCaptcha && (!captchaToken || !captchaConfirmedTick)) {
+            const message = 'Vui lòng hoàn tất xác thực Cloudflare Turnstile và tick vào ô xác nhận.'
+            setError(message)
+            toast.error(message)
+            return
+        }
+
         setLoading(true)
         try {
             // BE validation: full_name (required), email, password, phone (optional)
@@ -74,8 +101,12 @@ export function RegisterPage() {
         } catch (err) {
             const apiError = err.response?.data
             if (apiError?.errorCode === 'CAPTCHA_REQUIRED' || apiError?.data?.requireCaptcha) {
+                if (apiError?.data?.turnstileSiteKey) {
+                    setCaptchaSiteKey(apiError.data.turnstileSiteKey)
+                }
                 setShowCaptcha(true)
                 setCaptchaToken(null)
+                setCaptchaConfirmedTick(false)
                 setCaptchaResetKey((k) => k + 1)
             }
             let message
@@ -94,6 +125,13 @@ export function RegisterPage() {
 
     const handleGoogleSuccess = async (credentialResponse) => {
         setError('')
+        if (showCaptcha && (!captchaToken || !captchaConfirmedTick)) {
+            const message = 'Vui lòng hoàn tất xác thực Cloudflare Turnstile và tick vào ô xác nhận.'
+            setError(message)
+            toast.error(message)
+            return
+        }
+
         setLoading(true)
         try {
             const res = await authService.googleLogin(credentialResponse.credential)
@@ -212,16 +250,6 @@ export function RegisterPage() {
                                 onChange={(e) => setForm({ ...form, password: e.target.value })}
                             />
                             <PasswordStrength password={form.password} isEnglish={isEnglish} />
-                    {showCaptcha && (
-                        <div className="pt-1">
-                            <TurnstileWidget
-                                action="register"
-                                resetKey={captchaResetKey}
-                                onVerify={(token) => setCaptchaToken(token)}
-                                onExpire={() => setCaptchaToken(null)}
-                            />
-                        </div>
-                    )}
                         </div>
                         <Field
                             icon={Lock}
@@ -235,9 +263,35 @@ export function RegisterPage() {
                         />
                     </div>
 
+                    {showCaptcha && (
+                        <div className="space-y-2 pt-1">
+                            <TurnstileWidget
+                                siteKey={captchaSiteKey}
+                                action="register"
+                                resetKey={captchaResetKey}
+                                onVerify={(token) => setCaptchaToken(token)}
+                                onExpire={() => setCaptchaToken(null)}
+                                onError={() => setCaptchaToken(null)}
+                            />
+                            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border-soft bg-white/5 px-3.5 py-2.5 text-left text-xs text-slate-200 hover:border-primary/40">
+                                <input
+                                    type="checkbox"
+                                    checked={captchaConfirmedTick}
+                                    onChange={(e) => setCaptchaConfirmedTick(e.target.checked)}
+                                    className="mt-0.5 size-4 shrink-0 accent-[#C99A47]"
+                                />
+                                <span>
+                                    {isEnglish
+                                        ? 'I confirm I am not a robot.'
+                                        : 'Tôi xác nhận tôi không phải người máy.'}
+                                </span>
+                            </label>
+                        </div>
+                    )}
+
                     <button
                         type="submit"
-                        disabled={loading}
+                        disabled={loading || (showCaptcha && (!captchaToken || !captchaConfirmedTick))}
                         className="btn-gold-primary w-full py-3.5 text-[15px] font-bold shadow-md transition-all hover:brightness-110 active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         style={{ background: 'linear-gradient(135deg, #C99A47, #E6C17A)', color: '#0D1B2A' }}
                     >

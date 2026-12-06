@@ -259,4 +259,47 @@ describe('P0/P1 Security, Waiting Room, Risk Scoring & PayOS Reconciliation', ()
       expect(stats.reconciled).toBe(1);
     });
   });
+
+  describe('4. Cloudflare Turnstile Config, Dummy Token & Replay Handling', () => {
+    const captchaService = require('../../src/core/security/captcha.service');
+    const origEnv = { ...process.env };
+
+    afterEach(() => {
+      process.env = { ...origEnv };
+    });
+
+    it('accepts XXXX.DUMMY.TOKEN.XXXX repeatedly in unconfigured mode even when NODE_ENV=production', async () => {
+      delete process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY;
+      process.env.NODE_ENV = 'production';
+
+      const first = await captchaService.verifyTurnstileToken('XXXX.DUMMY.TOKEN.XXXX', '127.0.0.1');
+      const second = await captchaService.verifyTurnstileToken('XXXX.DUMMY.TOKEN.XXXX', '127.0.0.1');
+
+      expect(first.success).toBe(true);
+      expect(first.testMode).toBe(true);
+      expect(second.success).toBe(true);
+      expect(second.testMode).toBe(true);
+    });
+
+    it('returns SITE_KEY_MISMATCH when dummy token is sent with a real secret key configured', async () => {
+      process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY = '0x4AAAAAArealSecretKeyForProd12345';
+      process.env.NODE_ENV = 'production';
+
+      const res = await captchaService.verifyTurnstileToken('XXXX.DUMMY.TOKEN.XXXX', '203.0.113.5');
+      expect(res.success).toBe(false);
+      expect(res.reason).toBe('SITE_KEY_MISMATCH');
+    });
+
+    it('exposes safe public Turnstile config via getPublicConfig()', () => {
+      process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY = '0x4AAAAAAsecret';
+      process.env.CLOUDFLARE_TURNSTILE_SITE_KEY = '0x4AAAAAApublicSiteKey';
+
+      const cfg = captchaService.getPublicConfig();
+      expect(cfg).toEqual({
+        configured: true,
+        secretConfigured: true,
+        siteKey: '0x4AAAAAApublicSiteKey',
+      });
+    });
+  });
 });

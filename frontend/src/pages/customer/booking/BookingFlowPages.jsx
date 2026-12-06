@@ -561,7 +561,10 @@ export function BookingSeatsPage() {
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
   const [captchaPromptOpen, setCaptchaPromptOpen] = useState(false)
   const [captchaResetKey, setCaptchaResetKey] = useState(0)
-  const [captchaAttempts, setCaptchaAttempts] = useState(0)
+  const [captchaToken, setCaptchaToken] = useState(null)
+  const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
+  const [captchaConfirmedTick, setCaptchaConfirmedTick] = useState(false)
+  const [captchaErrorMsg, setCaptchaErrorMsg] = useState('')
 
   // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
   useEffect(() => {
@@ -979,6 +982,10 @@ export function BookingSeatsPage() {
 
       const captchaToUse = typeof overrideCaptchaToken === 'string' ? overrideCaptchaToken : (nextCart._captchaToken || null)
       const hold = await holdSeats(availabilityPayloadFromCart(nextCart), idempotencyKey, captchaToUse)
+      setCaptchaPromptOpen(false)
+      setCaptchaToken(null)
+      setCaptchaConfirmedTick(false)
+      setCaptchaErrorMsg('')
       const holdExpiresAt = hold.hold_expires_at || new Date(Date.now() + 15 * 60 * 1000).toISOString()
       const heldCart = {
         ...nextCart,
@@ -1030,13 +1037,34 @@ export function BookingSeatsPage() {
       navigate(targetPath, { state: { cart: finalCart } })
     } catch (err) {
       const errCode = err?.response?.data?.errorCode || err?.response?.data?.error
-      const requireCaptcha = Boolean(err?.response?.data?.data?.requireCaptcha)
-      if (err?.response?.status === 403 && (errCode === 'CAPTCHA_REQUIRED' || requireCaptcha)) {
-        if (captchaAttempts < 3) {
-          setCaptchaPromptOpen(true)
-          setCaptchaResetKey((k) => k + 1)
-          return
+      const errData = err?.response?.data?.data || {}
+      const errMessage = String(err?.response?.data?.message || '')
+      const requireCaptcha = Boolean(errData?.requireCaptcha)
+      const isCaptchaChallenge =
+        err?.response?.status === 403 &&
+        (errCode === 'CAPTCHA_REQUIRED' || requireCaptcha || /captcha/i.test(errMessage))
+
+      if (isCaptchaChallenge) {
+        if (errData?.turnstileSiteKey) {
+          setCaptchaSiteKey(errData.turnstileSiteKey)
         }
+        const submittedToken = typeof overrideCaptchaToken === 'string' && Boolean(overrideCaptchaToken)
+        if (submittedToken) {
+          const reasonHint =
+            errData?.captchaReason === 'SITE_KEY_MISMATCH'
+              ? ' (Cấu hình Site Key Cloudflare chưa khớp với máy chủ)'
+              : ''
+          setCaptchaErrorMsg(
+            (errMessage || 'Xác thực CAPTCHA chưa hợp lệ, vui lòng thử lại.') + reasonHint
+          )
+        } else {
+          setCaptchaErrorMsg('')
+        }
+        setCaptchaToken(null)
+        setCaptchaConfirmedTick(false)
+        setCaptchaResetKey((k) => k + 1)
+        setCaptchaPromptOpen(true)
+        return
       }
       toast.error(getApiMessage(err, hasSeatMap ? 'Không thể giữ ghế bạn đã chọn. Vui lòng thử lại.' : 'Không thể giữ vé bạn đã chọn. Vui lòng thử lại.'))
       if (hasSeatMap) {
@@ -1346,30 +1374,61 @@ export function BookingSeatsPage() {
       })()}
       {captchaPromptOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
             <h3 className="text-base font-extrabold text-[#E6C17A]">Xác thực bảo mật</h3>
             <p className="mt-1.5 text-xs text-slate-300">
-              Vui lòng hoàn tất kiểm tra bảo mật bên dưới để tiếp tục giữ vé.
+              Vui lòng hoàn tất xác minh Cloudflare Turnstile và tick xác nhận bên dưới để tiếp tục giữ vé.
             </p>
             <div className="mt-4">
               <TurnstileWidget
+                siteKey={captchaSiteKey}
                 action="hold_seats"
                 resetKey={captchaResetKey}
                 onVerify={(token) => {
-                  setCaptchaAttempts((prev) => prev + 1)
-                  setCaptchaPromptOpen(false)
-                  continueFlow(token)
+                  setCaptchaToken(token)
+                  setCaptchaErrorMsg('')
                 }}
-                onExpire={() => setCaptchaResetKey((k) => k + 1)}
+                onExpire={() => setCaptchaToken(null)}
+                onError={() => setCaptchaToken(null)}
               />
             </div>
-            <button
-              type="button"
-              onClick={() => setCaptchaPromptOpen(false)}
-              className="mt-3 text-xs font-semibold text-slate-400 hover:text-white"
-            >
-              Đóng
-            </button>
+            <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-left text-xs text-slate-200 hover:border-[#C99A47]/40">
+              <input
+                type="checkbox"
+                checked={captchaConfirmedTick}
+                onChange={(e) => setCaptchaConfirmedTick(e.target.checked)}
+                className="mt-0.5 size-4 shrink-0 accent-[#C99A47]"
+              />
+              <span>Tôi xác nhận tôi không phải người máy và muốn tiếp tục giữ vé.</span>
+            </label>
+            {captchaErrorMsg && (
+              <p className="mt-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                {captchaErrorMsg}
+              </p>
+            )}
+            <div className="mt-4 flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setCaptchaPromptOpen(false)
+                  setCaptchaToken(null)
+                  setCaptchaConfirmedTick(false)
+                  setCaptchaErrorMsg('')
+                }}
+                className="rounded-full border border-white/15 px-5 py-2 text-xs font-semibold text-slate-300 hover:text-white"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                disabled={!captchaToken || !captchaConfirmedTick || checkingAvailability}
+                onClick={() => continueFlow(captchaToken)}
+                className="btn-gold-primary rounded-full px-6 py-2 text-xs font-extrabold text-slate-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                style={{ background: 'linear-gradient(135deg, #C99A47, #E6C17A)' }}
+              >
+                {checkingAvailability ? 'Đang xử lý...' : 'Xác nhận & Tiếp tục'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1385,7 +1444,10 @@ export function BookingAttendeesPage() {
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
   const [captchaPromptOpen, setCaptchaPromptOpen] = useState(false)
   const [captchaResetKey, setCaptchaResetKey] = useState(0)
-  const [captchaAttempts, setCaptchaAttempts] = useState(0)
+  const [captchaToken, setCaptchaToken] = useState(null)
+  const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
+  const [captchaConfirmedTick, setCaptchaConfirmedTick] = useState(false)
+  const [captchaErrorMsg, setCaptchaErrorMsg] = useState('')
 
   // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
   useEffect(() => {
@@ -1775,35 +1837,6 @@ export function BookingAttendeesPage() {
           hideUnselectedTickets
         />
       </div>
-      {captchaPromptOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
-            <h3 className="text-base font-extrabold text-[#E6C17A]">Xác thực bảo mật</h3>
-            <p className="mt-1.5 text-xs text-slate-300">
-              Vui lòng hoàn tất kiểm tra bảo mật bên dưới để tiếp tục giữ vé.
-            </p>
-            <div className="mt-4">
-              <TurnstileWidget
-                action="hold_seats"
-                resetKey={captchaResetKey}
-                onVerify={(token) => {
-                  setCaptchaAttempts((prev) => prev + 1)
-                  setCaptchaPromptOpen(false)
-                  continueFlow(token)
-                }}
-                onExpire={() => setCaptchaResetKey((k) => k + 1)}
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setCaptchaPromptOpen(false)}
-              className="mt-3 text-xs font-semibold text-slate-400 hover:text-white"
-            >
-              Đóng
-            </button>
-          </div>
-        </div>
-      )}
     </BookingShell>
   )
 }
@@ -1817,7 +1850,10 @@ export function BookingReviewPage() {
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
   const [captchaPromptOpen, setCaptchaPromptOpen] = useState(false)
   const [captchaResetKey, setCaptchaResetKey] = useState(0)
-  const [captchaAttempts, setCaptchaAttempts] = useState(0)
+  const [captchaToken, setCaptchaToken] = useState(null)
+  const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
+  const [captchaConfirmedTick, setCaptchaConfirmedTick] = useState(false)
+  const [captchaErrorMsg, setCaptchaErrorMsg] = useState('')
 
   // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
   useEffect(() => {
@@ -2525,35 +2561,6 @@ export function BookingReviewPage() {
           onClose={() => setVoucherOpen(false)}
         />
       )}
-      {captchaPromptOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
-            <h3 className="text-base font-extrabold text-[#E6C17A]">Xác thực bảo mật</h3>
-            <p className="mt-1.5 text-xs text-slate-300">
-              Vui lòng hoàn tất kiểm tra bảo mật bên dưới để tiếp tục giữ vé.
-            </p>
-            <div className="mt-4">
-              <TurnstileWidget
-                action="hold_seats"
-                resetKey={captchaResetKey}
-                onVerify={(token) => {
-                  setCaptchaAttempts((prev) => prev + 1)
-                  setCaptchaPromptOpen(false)
-                  continueFlow(token)
-                }}
-                onExpire={() => setCaptchaResetKey((k) => k + 1)}
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setCaptchaPromptOpen(false)}
-              className="mt-3 text-xs font-semibold text-slate-400 hover:text-white"
-            >
-              Đóng
-            </button>
-          </div>
-        </div>
-      )}
     </BookingShell>
   )
 }
@@ -2569,7 +2576,10 @@ export function BookingPaymentPage() {
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
   const [captchaPromptOpen, setCaptchaPromptOpen] = useState(false)
   const [captchaResetKey, setCaptchaResetKey] = useState(0)
-  const [captchaAttempts, setCaptchaAttempts] = useState(0)
+  const [captchaToken, setCaptchaToken] = useState(null)
+  const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
+  const [captchaConfirmedTick, setCaptchaConfirmedTick] = useState(false)
+  const [captchaErrorMsg, setCaptchaErrorMsg] = useState('')
 
   // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
   useEffect(() => {
@@ -2902,35 +2912,6 @@ export function BookingPaymentPage() {
           hideUnselectedTickets
         />
       </div>
-      {captchaPromptOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
-            <h3 className="text-base font-extrabold text-[#E6C17A]">Xác thực bảo mật</h3>
-            <p className="mt-1.5 text-xs text-slate-300">
-              Vui lòng hoàn tất kiểm tra bảo mật bên dưới để tiếp tục giữ vé.
-            </p>
-            <div className="mt-4">
-              <TurnstileWidget
-                action="hold_seats"
-                resetKey={captchaResetKey}
-                onVerify={(token) => {
-                  setCaptchaAttempts((prev) => prev + 1)
-                  setCaptchaPromptOpen(false)
-                  continueFlow(token)
-                }}
-                onExpire={() => setCaptchaResetKey((k) => k + 1)}
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setCaptchaPromptOpen(false)}
-              className="mt-3 text-xs font-semibold text-slate-400 hover:text-white"
-            >
-              Đóng
-            </button>
-          </div>
-        </div>
-      )}
     </BookingShell>
   )
 }

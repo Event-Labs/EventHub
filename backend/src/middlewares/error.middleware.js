@@ -108,6 +108,7 @@ const errorMiddleware = (err, req, res, next) => {
             statusCode: err.statusCode,
             errorCode: err.errorCode,
             message: normalizeMessage(err.message),
+            ...(err.data !== undefined && err.data !== null ? { data: normalizeIssues(err.data) } : {}),
             stack: err.stack,
             error: err,
         });
