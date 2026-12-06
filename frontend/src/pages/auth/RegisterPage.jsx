@@ -28,7 +28,6 @@ export function RegisterPage() {
     const [loading, setLoading] = useState(false)
     const [captchaToken, setCaptchaToken] = useState(null)
     const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
-    const [captchaConfirmedTick, setCaptchaConfirmedTick] = useState(false)
     const [showCaptcha, setShowCaptcha] = useState(() => Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY))
     const [captchaResetKey, setCaptchaResetKey] = useState(0)
 
@@ -79,8 +78,8 @@ export function RegisterPage() {
             return
         }
 
-        if (showCaptcha && (!captchaToken || !captchaConfirmedTick)) {
-            const message = 'Vui lòng hoàn tất xác thực Cloudflare Turnstile và tick vào ô xác nhận.'
+        if (showCaptcha && !captchaToken) {
+            const message = 'Vui lòng hoàn tất xác thực Cloudflare Turnstile.'
             setError(message)
             toast.error(message)
             return
@@ -106,7 +105,6 @@ export function RegisterPage() {
                 }
                 setShowCaptcha(true)
                 setCaptchaToken(null)
-                setCaptchaConfirmedTick(false)
                 setCaptchaResetKey((k) => k + 1)
             }
             let message
@@ -125,8 +123,8 @@ export function RegisterPage() {
 
     const handleGoogleSuccess = async (credentialResponse) => {
         setError('')
-        if (showCaptcha && (!captchaToken || !captchaConfirmedTick)) {
-            const message = 'Vui lòng hoàn tất xác thực Cloudflare Turnstile và tick vào ô xác nhận.'
+        if (showCaptcha && !captchaToken) {
+            const message = 'Vui lòng hoàn tất xác thực Cloudflare Turnstile.'
             setError(message)
             toast.error(message)
             return
@@ -264,7 +262,7 @@ export function RegisterPage() {
                     </div>
 
                     {showCaptcha && (
-                        <div className="space-y-2 pt-1">
+                        <div className="pt-1">
                             <TurnstileWidget
                                 siteKey={captchaSiteKey}
                                 action="register"
@@ -273,25 +271,12 @@ export function RegisterPage() {
                                 onExpire={() => setCaptchaToken(null)}
                                 onError={() => setCaptchaToken(null)}
                             />
-                            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border-soft bg-white/5 px-3.5 py-2.5 text-left text-xs text-slate-200 hover:border-primary/40">
-                                <input
-                                    type="checkbox"
-                                    checked={captchaConfirmedTick}
-                                    onChange={(e) => setCaptchaConfirmedTick(e.target.checked)}
-                                    className="mt-0.5 size-4 shrink-0 accent-[#C99A47]"
-                                />
-                                <span>
-                                    {isEnglish
-                                        ? 'I confirm I am not a robot.'
-                                        : 'Tôi xác nhận tôi không phải người máy.'}
-                                </span>
-                            </label>
                         </div>
                     )}
 
                     <button
                         type="submit"
-                        disabled={loading || (showCaptcha && (!captchaToken || !captchaConfirmedTick))}
+                        disabled={loading || (showCaptcha && !captchaToken)}
                         className="btn-gold-primary w-full py-3.5 text-[15px] font-bold shadow-md transition-all hover:brightness-110 active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         style={{ background: 'linear-gradient(135deg, #C99A47, #E6C17A)', color: '#0D1B2A' }}
                     >
