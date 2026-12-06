@@ -47,6 +47,11 @@ class AuthController {
         maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     };
 
+    getCaptchaConfig = async (req, res) => {
+        const captchaService = require('../../core/security/captcha.service');
+        res.status(200).json(ApiResponse.success(captchaService.getPublicConfig(), 'OK'));
+    };
+
     register = async (req, res, next) => {
         try {
             if (process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY) {
@@ -68,7 +73,11 @@ class AuthController {
                             : 'Vui lòng xác thực CAPTCHA để đăng ký tài khoản.',
                         isOutage ? 503 : 403,
                         ErrorCodes.CAPTCHA_REQUIRED,
-                        { requireCaptcha: !isOutage, reason: verification.reason }
+                        {
+                            requireCaptcha: !isOutage,
+                            reason: verification.reason,
+                            turnstileSiteKey: captchaService.getPublicConfig().siteKey,
+                        }
                     );
                 }
             }

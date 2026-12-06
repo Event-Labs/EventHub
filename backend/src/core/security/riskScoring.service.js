@@ -184,6 +184,7 @@ class RiskScoringService {
               riskScore: score,
               reasons,
               captchaReason: verification.reason,
+              turnstileSiteKey: captchaService.getPublicConfig().siteKey,
             }
           );
         }

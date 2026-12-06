@@ -38,7 +38,10 @@ export function WaitingRoomPage() {
   const [isReconnecting, setIsReconnecting] = useState(false)
   const [reconnectAttempts, setReconnectAttempts] = useState(0)
   const [captchaResetKey, setCaptchaResetKey] = useState(0)
-  const [captchaAttempts, setCaptchaAttempts] = useState(0)
+  const [captchaToken, setCaptchaToken] = useState(null)
+  const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
+  const [captchaConfirmedTick, setCaptchaConfirmedTick] = useState(false)
+  const [captchaErrorMsg, setCaptchaErrorMsg] = useState('')
 
   const sessionIdKey = useMemo(() => `eventhub_queue_session_${eventId}`, [eventId])
   const activeSessionIdRef = useRef(null)
@@ -101,13 +104,21 @@ export function WaitingRoomPage() {
     } catch (err) {
       if (!isMountedRef.current) return
       const errCode = err?.response?.data?.errorCode || err?.response?.data?.error
-      const requireCaptcha = Boolean(err?.response?.data?.data?.requireCaptcha)
-      if (err?.response?.status === 403 && (errCode === 'CAPTCHA_REQUIRED' || requireCaptcha)) {
-        if (captchaAttempts >= 3) {
-          toast.error('Xác thực CAPTCHA thất bại nhiều lần. Vui lòng tải lại trang.')
-          setStatus('CONNECTION_LOST')
-          return
+      const errData = err?.response?.data?.data || {}
+      const errMessage = String(err?.response?.data?.message || '')
+      const requireCaptcha = Boolean(errData?.requireCaptcha)
+      if (err?.response?.status === 403 && (errCode === 'CAPTCHA_REQUIRED' || requireCaptcha || /captcha/i.test(errMessage))) {
+        if (errData?.turnstileSiteKey) {
+          setCaptchaSiteKey(errData.turnstileSiteKey)
         }
+        if (captchaToken) {
+          setCaptchaErrorMsg(errMessage || 'Xác thực CAPTCHA chưa hợp lệ, vui lòng thử lại.')
+        } else {
+          setCaptchaErrorMsg('')
+        }
+        setCaptchaToken(null)
+        setCaptchaConfirmedTick(false)
+        setCaptchaResetKey((k) => k + 1)
         setStatus('CAPTCHA_REQUIRED')
         return
       }
@@ -590,15 +601,45 @@ export function WaitingRoomPage() {
                   : 'Vui lòng hoàn tất bước xác minh bên dưới để tham gia phòng chờ.'}
               </p>
               <TurnstileWidget
+                siteKey={captchaSiteKey}
                 action="waiting_room_join"
                 resetKey={captchaResetKey}
                 onVerify={(token) => {
-                  setCaptchaAttempts((prev) => prev + 1)
-                  setStatus('LOADING')
-                  initQueue(token)
+                  setCaptchaToken(token)
+                  setCaptchaErrorMsg('')
                 }}
-                onExpire={() => setCaptchaResetKey((k) => k + 1)}
+                onExpire={() => setCaptchaToken(null)}
+                onError={() => setCaptchaToken(null)}
               />
+              <label className="mx-auto flex max-w-xs cursor-pointer items-start gap-2.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-left text-xs text-slate-200 hover:border-[#C99A47]/40">
+                <input
+                  type="checkbox"
+                  checked={captchaConfirmedTick}
+                  onChange={(e) => setCaptchaConfirmedTick(e.target.checked)}
+                  className="mt-0.5 size-4 shrink-0 accent-[#C99A47]"
+                />
+                <span>
+                  {isEnglish
+                    ? 'I confirm I am not a robot and want to join the queue.'
+                    : 'Tôi xác nhận tôi không phải người máy và muốn tham gia phòng chờ.'}
+                </span>
+              </label>
+              {captchaErrorMsg && (
+                <p className="mx-auto max-w-xs rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  {captchaErrorMsg}
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={!captchaToken || !captchaConfirmedTick}
+                onClick={() => {
+                  setStatus('LOADING')
+                  initQueue(captchaToken)
+                }}
+                className="px-6 py-2.5 rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] hover:brightness-110 font-extrabold text-xs transition-all active:scale-95 shadow-md disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {isEnglish ? 'Verify & Join Queue' : 'Xác nhận & Vào phòng chờ'}
+              </button>
             </div>
           )}
 

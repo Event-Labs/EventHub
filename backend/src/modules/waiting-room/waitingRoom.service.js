@@ -466,7 +466,11 @@ class WaitingRoomService {
           'Vui lòng xác thực bảo mật (CAPTCHA) trước khi tham gia phòng chờ.',
           403,
           ErrorCodes.CAPTCHA_REQUIRED || 'CAPTCHA_REQUIRED',
-          { requireCaptcha: true, reason: captchaRes.reason || 'CAPTCHA_VERIFICATION_FAILED' }
+          {
+            requireCaptcha: true,
+            reason: captchaRes.reason || 'CAPTCHA_VERIFICATION_FAILED',
+            turnstileSiteKey: captchaService.getPublicConfig().siteKey,
+          }
         );
       }
     }
