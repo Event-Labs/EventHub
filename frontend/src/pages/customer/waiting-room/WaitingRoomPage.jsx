@@ -40,8 +40,8 @@ export function WaitingRoomPage() {
   const [captchaResetKey, setCaptchaResetKey] = useState(0)
   const [captchaToken, setCaptchaToken] = useState(null)
   const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
-  const [captchaConfirmedTick, setCaptchaConfirmedTick] = useState(false)
   const [captchaErrorMsg, setCaptchaErrorMsg] = useState('')
+  const captchaDelayTimerRef = useRef(null)
 
   const sessionIdKey = useMemo(() => `eventhub_queue_session_${eventId}`, [eventId])
   const activeSessionIdRef = useRef(null)
@@ -116,8 +116,11 @@ export function WaitingRoomPage() {
         } else {
           setCaptchaErrorMsg('')
         }
+        if (captchaDelayTimerRef.current) {
+          clearTimeout(captchaDelayTimerRef.current)
+          captchaDelayTimerRef.current = null
+        }
         setCaptchaToken(null)
-        setCaptchaConfirmedTick(false)
         setCaptchaResetKey((k) => k + 1)
         setStatus('CAPTCHA_REQUIRED')
         return
@@ -138,6 +141,7 @@ export function WaitingRoomPage() {
       if (sseRef.current) sseRef.current.close()
       if (countdownTimerRef.current) clearInterval(countdownTimerRef.current)
       if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current)
+      if (captchaDelayTimerRef.current) clearTimeout(captchaDelayTimerRef.current)
     }
   }, [eventId, sessionIdKey, navigate])
 
@@ -607,39 +611,41 @@ export function WaitingRoomPage() {
                 onVerify={(token) => {
                   setCaptchaToken(token)
                   setCaptchaErrorMsg('')
+                  if (captchaDelayTimerRef.current) {
+                    clearTimeout(captchaDelayTimerRef.current)
+                  }
+                  captchaDelayTimerRef.current = setTimeout(() => {
+                    setStatus('LOADING')
+                    initQueue(token)
+                  }, 2000)
                 }}
-                onExpire={() => setCaptchaToken(null)}
-                onError={() => setCaptchaToken(null)}
+                onExpire={() => {
+                  if (captchaDelayTimerRef.current) {
+                    clearTimeout(captchaDelayTimerRef.current)
+                    captchaDelayTimerRef.current = null
+                  }
+                  setCaptchaToken(null)
+                }}
+                onError={() => {
+                  if (captchaDelayTimerRef.current) {
+                    clearTimeout(captchaDelayTimerRef.current)
+                    captchaDelayTimerRef.current = null
+                  }
+                  setCaptchaToken(null)
+                }}
               />
-              <label className="mx-auto flex max-w-xs cursor-pointer items-start gap-2.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-left text-xs text-slate-200 hover:border-[#C99A47]/40">
-                <input
-                  type="checkbox"
-                  checked={captchaConfirmedTick}
-                  onChange={(e) => setCaptchaConfirmedTick(e.target.checked)}
-                  className="mt-0.5 size-4 shrink-0 accent-[#C99A47]"
-                />
-                <span>
+              {captchaToken && !captchaErrorMsg && (
+                <p className="text-xs font-semibold text-emerald-300">
                   {isEnglish
-                    ? 'I confirm I am not a robot and want to join the queue.'
-                    : 'Tôi xác nhận tôi không phải người máy và muốn tham gia phòng chờ.'}
-                </span>
-              </label>
+                    ? 'Verified! Entering waiting room...'
+                    : 'Xác thực thành công! Đang vào phòng chờ...'}
+                </p>
+              )}
               {captchaErrorMsg && (
                 <p className="mx-auto max-w-xs rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                   {captchaErrorMsg}
                 </p>
               )}
-              <button
-                type="button"
-                disabled={!captchaToken || !captchaConfirmedTick}
-                onClick={() => {
-                  setStatus('LOADING')
-                  initQueue(captchaToken)
-                }}
-                className="px-6 py-2.5 rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] hover:brightness-110 font-extrabold text-xs transition-all active:scale-95 shadow-md disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                {isEnglish ? 'Verify & Join Queue' : 'Xác nhận & Vào phòng chờ'}
-              </button>
             </div>
           )}
 
