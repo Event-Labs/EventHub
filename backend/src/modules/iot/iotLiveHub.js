@@ -109,7 +109,7 @@ function registerCommandStream(deviceId, req, res) {
     } catch {
       clearInterval(keepAliveTimer);
     }
-  }, 20_000);
+  }, 15_000);
   if (typeof keepAliveTimer.unref === 'function') {
     keepAliveTimer.unref();
   }
@@ -231,6 +231,36 @@ async function dispatchCommandLocalWithAck(deviceId, commandObj, waitAckMs = 400
   };
 }
 
+async function raceFirstMatch(items, worker, predicate) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  return new Promise((resolve) => {
+    let remaining = items.length;
+    let settled = false;
+
+    for (const item of items) {
+      Promise.resolve()
+        .then(() => worker(item))
+        .then((val) => {
+          if (!settled && val && predicate(val)) {
+            settled = true;
+            resolve(val);
+            return;
+          }
+          remaining -= 1;
+          if (!settled && remaining === 0) {
+            resolve(null);
+          }
+        })
+        .catch(() => {
+          remaining -= 1;
+          if (!settled && remaining === 0) {
+            resolve(null);
+          }
+        });
+    }
+  });
+}
+
 async function dispatchDeviceCommand(deviceId, command, payload = {}, waitAckMs = 4000) {
   const cmdObj = {
     cmd_id: crypto.randomUUID(),
@@ -254,8 +284,9 @@ async function dispatchDeviceCommand(deviceId, command, payload = {}, waitAckMs 
   }
 
   const timeoutMs = Math.max(INTERNAL_IOT_TIMEOUT_MS, waitAckMs + 1500);
-  const settled = await Promise.allSettled(
-    peers.map(async (node) => {
+  const matched = await raceFirstMatch(
+    peers,
+    async (node) => {
       const response = await fetch(`${node.url}/internal/iot/devices/${deviceId}/command`, {
         method: 'POST',
         headers: {
@@ -267,16 +298,15 @@ async function dispatchDeviceCommand(deviceId, command, payload = {}, waitAckMs 
       });
       if (!response.ok) return null;
       return response.json();
-    })
+    },
+    (val) => Boolean(val?.delivered),
   );
 
-  for (const res of settled) {
-    if (res.status === 'fulfilled' && res.value?.delivered) {
-      if (res.value.state?.pin_roi) {
-        getOrCreateState(deviceId).pin_roi = res.value.state.pin_roi;
-      }
-      return res.value;
+  if (matched) {
+    if (matched.state?.pin_roi) {
+      getOrCreateState(deviceId).pin_roi = matched.state.pin_roi;
     }
+    return matched;
   }
 
   return {
@@ -298,8 +328,9 @@ async function getClusterDeviceLiveStatus(deviceId) {
     return local;
   }
 
-  const settled = await Promise.allSettled(
-    peers.map(async (node) => {
+  const matched = await raceFirstMatch(
+    peers,
+    async (node) => {
       const response = await fetch(`${node.url}/internal/iot/devices/${deviceId}/status`, {
         method: 'GET',
         headers: {
@@ -310,16 +341,11 @@ async function getClusterDeviceLiveStatus(deviceId) {
       });
       if (!response.ok) return null;
       return response.json();
-    })
+    },
+    (val) => Boolean(val && (val.command_connected || val.stream_has_frame)),
   );
 
-  for (const res of settled) {
-    if (res.status === 'fulfilled' && res.value && (res.value.command_connected || res.value.stream_has_frame)) {
-      return res.value;
-    }
-  }
-
-  return local;
+  return matched || local;
 }
 
 async function findPeerHoldingDevice(deviceId) {
@@ -327,8 +353,9 @@ async function findPeerHoldingDevice(deviceId) {
   const peers = getPeerNodes();
   if (!internalKey || peers.length === 0) return null;
 
-  const settled = await Promise.allSettled(
-    peers.map(async (node) => {
+  return raceFirstMatch(
+    peers,
+    async (node) => {
       const response = await fetch(`${node.url}/internal/iot/devices/${deviceId}/status`, {
         method: 'GET',
         headers: {
@@ -343,15 +370,9 @@ async function findPeerHoldingDevice(deviceId) {
         return node;
       }
       return null;
-    })
+    },
+    Boolean,
   );
-
-  for (const res of settled) {
-    if (res.status === 'fulfilled' && res.value) {
-      return res.value;
-    }
-  }
-  return null;
 }
 
 function writeMjpegFrame(res, jpegBuffer) {
