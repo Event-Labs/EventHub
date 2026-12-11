@@ -127,9 +127,41 @@ app.use('/api/promotions', promotionRoutes);
 app.use('/api/operations', operationsRoutes);
 
 const { getRedisStatus } = require('./infrastructure/redis/redis.client');
+const serverHealthService = require('./modules/admin/serverHealth.service');
+const iotLiveHub = require('./modules/iot/iotLiveHub');
+const env = require('./config/env');
+
+const requireInternalKey = (req, res, next) => {
+    const providedKey = req.get('x-internal-key') || '';
+    const expectedKey = process.env.INTERNAL_METRICS_KEY ?? env.INTERNAL_METRICS_KEY ?? '';
+    if (!serverHealthService.verifyInternalKey(providedKey, expectedKey)) {
+        return res.status(403).json(ApiResponse.error('Forbidden: Invalid internal key', 403, 'AUTH_FORBIDDEN'));
+    }
+    return next();
+};
 
 // Internal server-to-server health & latency metrics (authenticated via x-internal-key)
 app.get('/internal/metrics', serverHealthController.getInternalMetrics);
+
+// Internal server-to-server IoT command & stream relay across LB nodes
+app.get('/internal/iot/devices/:id/status', requireInternalKey, (req, res) => {
+    return res.status(200).json(iotLiveHub.getLocalDeviceLiveStatus(req.params.id));
+});
+app.post('/internal/iot/devices/:id/command', requireInternalKey, async (req, res, next) => {
+    try {
+        const { commandObj, waitAckMs = 4000 } = req.body || {};
+        if (!commandObj || !commandObj.command) {
+            return res.status(400).json({ delivered: false, message: 'Missing commandObj' });
+        }
+        const data = await iotLiveHub.dispatchCommandLocalWithAck(req.params.id, commandObj, Number(waitAckMs) || 0);
+        return res.status(200).json(data);
+    } catch (err) {
+        return next(err);
+    }
+});
+app.get('/internal/iot/devices/:id/stream', requireInternalKey, (req, res) => {
+    iotLiveHub.subscribeLocalMjpegStream(req.params.id, req, res);
+});
 
 // Health check
 app.get('/health', (req, res) => {

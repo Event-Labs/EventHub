@@ -1,4 +1,5 @@
 import { http } from './http.js'
+import { getAuthToken } from '@/lib/auth.js'
 
 export async function fetchAdminDevices(params = {}) {
   const response = await http.get('/admin/devices', { params })
@@ -58,5 +59,24 @@ export async function resetAdminDevicePairing(deviceId) {
 export async function deleteAdminDevice(deviceId) {
   const response = await http.delete(`/admin/devices/${deviceId}`)
   return response.data.data
+}
+
+export async function fetchAdminDeviceLiveStatus(deviceId) {
+  const response = await http.get(`/admin/devices/${deviceId}/live-status`)
+  return response.data.data
+}
+
+export async function sendAdminDeviceCommand(deviceId, payload) {
+  const response = await http.post(`/admin/devices/${deviceId}/command`, payload)
+  return response.data.data
+}
+
+export function getAdminDeviceStreamUrl(deviceId, cacheBust = '') {
+  const baseURL = String(http.defaults.baseURL || 'http://localhost:3000/api').replace(/\/$/, '')
+  const token = getAuthToken() || ''
+  const params = new URLSearchParams()
+  if (token) params.set('token', token)
+  if (cacheBust) params.set('t', String(cacheBust))
+  return `${baseURL}/admin/devices/${deviceId}/stream?${params.toString()}`
 }
 

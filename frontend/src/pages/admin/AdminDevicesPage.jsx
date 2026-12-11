@@ -16,6 +16,7 @@ import {
   Trash2,
   Unlock,
   UserCheck,
+  Video,
   Wifi,
   WifiOff,
   Zap,
@@ -39,6 +40,7 @@ import { useToast } from '@/providers/ToastProvider.jsx'
 import { Modal } from '@/components/Modal.jsx'
 import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
+import { DeviceLiveConsoleModal } from './DeviceLiveConsoleModal.jsx'
 import {
   Badge,
   KpiGrid,
@@ -339,6 +341,7 @@ export function AdminDevicesPage() {
   const [configModal, setConfigModal] = useState({ open: false, mode: 'approve', device: null })
   const [configForm, setConfigForm] = useState(emptyConfigForm)
   const [detailDeviceId, setDetailDeviceId] = useState(null)
+  const [liveConsoleDevice, setLiveConsoleDevice] = useState(null)
   const [historyFilters, setHistoryFilters] = useState(initialHistoryFilters)
   const [confirmModal, setConfirmModal] = useState({ open: false, action: null, device: null })
 
@@ -754,8 +757,15 @@ export function AdminDevicesPage() {
         </p>
       </div>,
 
-      // 6. Actions (chừa mỗi icon Eye và 1 icon 3 chấm ...)
+      // 6. Actions (Video Live Console for ACTIVE, Eye & 3-dots)
       <div key="actions" className="flex items-center justify-center gap-1.5">
+        {device.status === 'ACTIVE' && (
+          <TableActionButton
+            icon={Video}
+            title={isEnglish ? 'Live Camera & Hardware Test' : 'Camera trực tiếp & Test phần cứng'}
+            onClick={() => setLiveConsoleDevice(device)}
+          />
+        )}
         <TableActionButton
           icon={Eye}
           title={isEnglish ? 'History & Details' : 'Chi tiết & Lịch sử'}
@@ -1062,6 +1072,31 @@ export function AdminDevicesPage() {
         onClose={() => setDetailDeviceId(null)}
         maxWidth="max-w-4xl"
         title={isEnglish ? 'Device Telemetry & Check-in History' : 'Chi tiết thiết bị & Lịch sử quét vé'}
+        footer={
+          detailQuery.data?.device?.status === 'ACTIVE' ? (
+            <>
+              <button
+                type="button"
+                className="admin-secondary"
+                onClick={() => setDetailDeviceId(null)}
+              >
+                {isEnglish ? 'Close' : 'Đóng'}
+              </button>
+              <button
+                type="button"
+                className="admin-primary flex items-center gap-2"
+                onClick={() => {
+                  const dev = detailQuery.data.device
+                  setDetailDeviceId(null)
+                  setLiveConsoleDevice(dev)
+                }}
+              >
+                <Video className="size-4" />
+                <span>{isEnglish ? 'Live Camera & Hardware Test' : 'Camera trực tiếp & Test phần cứng'}</span>
+              </button>
+            </>
+          ) : null
+        }
       >
         {detailQuery.isLoading ? (
           <p className="text-sm text-slate-400">{isEnglish ? 'Loading details...' : 'Đang tải chi tiết...'}</p>
@@ -1402,6 +1437,12 @@ export function AdminDevicesPage() {
           {confirmDialogConfig.body}
         </p>
       </Modal>
+      {/* Live Video Stream, QR Pin & Hardware Test Console */}
+      <DeviceLiveConsoleModal
+        open={Boolean(liveConsoleDevice)}
+        device={liveConsoleDevice}
+        onClose={() => setLiveConsoleDevice(null)}
+      />
     </Page>
   )
 }
