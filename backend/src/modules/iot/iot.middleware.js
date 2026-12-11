@@ -1,6 +1,24 @@
 const iotRepository = require('./iot.repository');
 const { isUuid, sha256Hex, timingSafeEqualHex } = require('./iot.utils');
 
+const DEVICE_AUTH_CACHE_TTL_MS = 3000;
+const deviceAuthCache = new Map(); // deviceId -> { device, expiresAt }
+
+async function loadDeviceCached(deviceId) {
+  const now = Date.now();
+  const cached = deviceAuthCache.get(deviceId);
+  if (cached && cached.expiresAt > now) {
+    return cached.device;
+  }
+  const device = await iotRepository.findById(deviceId);
+  if (device && device.status === 'ACTIVE' && device.secret_hash) {
+    deviceAuthCache.set(deviceId, { device, expiresAt: now + DEVICE_AUTH_CACHE_TTL_MS });
+  } else {
+    deviceAuthCache.delete(deviceId);
+  }
+  return device;
+}
+
 async function requireDeviceAuth(req, res, next) {
   try {
     const deviceId = req.get('X-Device-Id')?.trim();
@@ -14,7 +32,7 @@ async function requireDeviceAuth(req, res, next) {
       });
     }
 
-    const device = await iotRepository.findById(deviceId);
+    const device = await loadDeviceCached(deviceId);
     if (!device) {
       return res.status(401).json({
         success: false,
