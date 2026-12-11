@@ -40,11 +40,19 @@ const deviceHistoryQuerySchema = z.object({
     .transform((v) => v === 'true'),
 });
 
+const commandAckSchema = z.object({
+  success: z.boolean().default(true),
+  command: z.string().trim().min(1).max(64),
+  message: z.string().trim().max(255).optional().nullable(),
+  data: z.record(z.string(), z.any()).optional().nullable(),
+});
+
 module.exports = {
   registerDeviceSchema,
   pairingStatusQuerySchema,
   heartbeatSchema,
   scanTicketSchema,
   deviceHistoryQuerySchema,
+  commandAckSchema,
 };
 
