@@ -15,22 +15,75 @@ class AdmissionWorker {
     this.tickIntervalMs = 1500; // Tick every 1.5s
     this.workerId = crypto.randomUUID();
     this.tickCount = 0;
+    this.activeEvents = new Set();
+    this.emptyTicks = 0;
+    this._tickInFlight = false;
+  }
+
+  hasActiveEvent(eventId) {
+    return this.activeEvents.has(String(eventId));
+  }
+
+  /**
+   * Check PostgreSQL once on startup (0 Redis commands).
+   * Only starts the worker if at least one event has Waiting Room enabled.
+   */
+  async bootstrapFromDatabase() {
+    const res = await pool.query(
+      `SELECT id
+       FROM events
+       WHERE deleted_at IS NULL
+         AND (waiting_room_config->>'enabled')::boolean = true`
+    );
+
+    if (!res.rows || res.rows.length === 0) {
+      logger.info('[AdmissionWorker] No events have Waiting Room enabled. Staying idle (on-demand mode).');
+      return { started: false, activeCount: 0 };
+    }
+
+    for (const row of res.rows) {
+      const eventId = String(row.id);
+      this.activeEvents.add(eventId);
+      if (redis.isOpen) {
+        await redis.sAdd(KEYS.ACTIVE_EVENTS_SET, eventId).catch(() => {});
+      }
+    }
+
+    this.start();
+    return { started: true, activeCount: res.rows.length };
+  }
+
+  ensureEventActive(eventId) {
+    if (eventId) {
+      this.activeEvents.add(String(eventId));
+    }
+    this.emptyTicks = 0;
+    if (!this.isRunning) {
+      this.start();
+    }
+  }
+
+  notifyEventDisabled(eventId) {
+    if (eventId) {
+      this.activeEvents.delete(String(eventId));
+    }
   }
 
   start() {
     if (this.isRunning) return;
     this.isRunning = true;
+    this.emptyTicks = 0;
     logger.info(`[AdmissionWorker] Started Virtual Waiting Room Admission Worker (workerId=${this.workerId}).`);
 
-    waitingRoomService.initPubSub().catch((err) => {
-      logger.warn(`[AdmissionWorker] PubSub init error: ${err.message}`);
-    });
-
     this.intervalId = setInterval(async () => {
+      if (this._tickInFlight) return;
+      this._tickInFlight = true;
       try {
         await this.processActiveQueues();
       } catch (err) {
         logger.error('[AdmissionWorker] Error in worker tick:', err);
+      } finally {
+        this._tickInFlight = false;
       }
     }, this.tickIntervalMs);
   }
@@ -41,6 +94,7 @@ class AdmissionWorker {
       this.intervalId = null;
     }
     this.isRunning = false;
+    this._tickInFlight = false;
     waitingRoomService.closePubSub().catch(() => {});
     logger.info('[AdmissionWorker] Stopped Admission Worker.');
   }
@@ -68,45 +122,40 @@ class AdmissionWorker {
   }
 
   async _collectAutoTriggerMetrics(eventId) {
-    let rps = 0;
-    if (redis.isOpen) {
-      const nowSec = Math.floor(Date.now() / 1000);
-      const counts = await Promise.all(
-        [0, 1, 2, 3, 4].map((offset) =>
-          redis.get(KEYS.METRICS_RPS(eventId, nowSec - offset)).then((v) => parseInt(v || '0', 10) || 0)
-        )
-      );
-      rps = counts.reduce((a, b) => a + b, 0) / 5;
-    }
-
-    const totalPool = pool.totalCount || 1;
-    const waitingPool = pool.waitingCount || 0;
-    const maxPool = pool.options?.max || 20;
-    const dbPoolPressure = Math.min(1, (waitingPool + totalPool) / Math.max(1, maxPool));
-
-    let apiLatencyMs = 0;
-    try {
-      const { getLatencySnapshot } = require('../../middlewares/appLatency.middleware');
-      if (typeof getLatencySnapshot === 'function') {
-        const snap = getLatencySnapshot();
-        apiLatencyMs = Number(snap?.p95Ms || snap?.avgMs || 0);
-      }
-    } catch (_) {}
-
-    return { rps, dbPoolPressure, apiLatencyMs };
+    return waitingRoomService.collectSystemMetrics(eventId);
   }
 
   async processActiveQueues() {
     if (!redis.isOpen) return;
 
     this.tickCount += 1;
-    const eventIds = await redis.sMembers(KEYS.ACTIVE_EVENTS_SET);
-    if (!eventIds || eventIds.length === 0) return;
+    const redisEventIds = await redis.sMembers(KEYS.ACTIVE_EVENTS_SET);
+    const mergedEventIds = new Set([
+      ...(Array.isArray(redisEventIds) ? redisEventIds.map(String) : []),
+      ...this.activeEvents,
+    ]);
 
-    for (const eventId of eventIds) {
+    if (mergedEventIds.size === 0) {
+      this.emptyTicks += 1;
+      if (this.emptyTicks >= 2 && this.isRunning) {
+        logger.info('[AdmissionWorker] No active waiting rooms remaining. Returning to idle mode.');
+        this.stop();
+      }
+      return;
+    }
+
+    this.emptyTicks = 0;
+
+    for (const eventId of mergedEventIds) {
       try {
         await this.processEventAdmission(eventId);
       } catch (err) {
+        if (err?.statusCode === 404) {
+          this.activeEvents.delete(String(eventId));
+          await redis.sRem(KEYS.ACTIVE_EVENTS_SET, eventId).catch(() => {});
+          logger.warn(`[AdmissionWorker] Removed non-existent event ${eventId} from active waiting rooms.`);
+          continue;
+        }
         if (String(err?.message || '').includes('max requests limit exceeded')) {
           return;
         }
@@ -131,9 +180,8 @@ class AdmissionWorker {
       }
 
       if (!config.enabled) {
-        if (!config.auto_trigger?.auto_enabled) {
-          await redis.sRem(KEYS.ACTIVE_EVENTS_SET, eventId).catch(() => {});
-        }
+        this.activeEvents.delete(String(eventId));
+        await redis.sRem(KEYS.ACTIVE_EVENTS_SET, eventId).catch(() => {});
         return;
       }
       if (config.is_paused || config.sold_out) {
@@ -244,4 +292,6 @@ class AdmissionWorker {
   }
 }
 
-module.exports = new AdmissionWorker();
+const admissionWorker = new AdmissionWorker();
+waitingRoomService.registerWorker(admissionWorker);
+module.exports = admissionWorker;

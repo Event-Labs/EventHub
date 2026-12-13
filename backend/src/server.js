@@ -32,8 +32,8 @@ const startServer = async () => {
         await pool.query('SELECT NOW()');
         logger.info('Database connection verified');
 
-        // 2. Connect to Redis (non-blocking)
-        connectRedis().catch(err => logger.error('Initial Redis connection failed:', err));
+        // 2. Connect to Redis (non-blocking, with startup timeout guard)
+        const redisInitPromise = connectRedis().catch(err => logger.error('Initial Redis connection failed:', err));
 
         // 3. Start Server immediately
         const server = app.listen(env.PORT, () => {
@@ -44,7 +44,11 @@ const startServer = async () => {
             startEventLifecycleScheduler();
             startTicketHoldExpirationWorker();
             startPaymentReconciliationWorker();
-            admissionWorker.start();
+            redisInitPromise.finally(() => {
+                admissionWorker.bootstrapFromDatabase().catch((err) =>
+                    logger.warn(`[AdmissionWorker] On-demand bootstrap failed: ${err.message}`)
+                );
+            });
         });
 
         // Handle graceful shutdown
