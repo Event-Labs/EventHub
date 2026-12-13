@@ -434,11 +434,11 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
           </div>
 
           <div className="flex justify-end gap-3 border-t border-border-soft/20 px-5 py-4 bg-panel-soft/30">
-            <button type="button" onClick={onClose} className="org-btn-secondary">
-              Hủy
-            </button>
             <button type="submit" disabled={saving} className="org-btn-primary">
               {saving ? 'Đang lưu...' : isEditMode ? 'Lưu thay đổi' : 'Tạo địa điểm'}
+            </button>
+            <button type="button" onClick={onClose} className="org-btn-secondary">
+              Hủy
             </button>
           </div>
         </form>
@@ -706,13 +706,6 @@ function VenueDetailModal({ open, venue, onClose, onEdit }) {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={onClose}
-              className="org-btn-secondary text-xs"
-            >
-              Đóng
-            </button>
-            <button
-              type="button"
               onClick={() => {
                 onClose()
                 onEdit(venue)
@@ -721,6 +714,13 @@ function VenueDetailModal({ open, venue, onClose, onEdit }) {
             >
               <Pencil className="size-3.5" />
               Chỉnh sửa
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="org-btn-secondary text-xs"
+            >
+              Đóng
             </button>
           </div>
         </div>
