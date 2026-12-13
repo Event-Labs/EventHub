@@ -219,6 +219,9 @@ class WaitingRoomController {
       if (eventClients.size === 0) {
         waitingRoomService.sseClients.delete(eventKey);
       }
+      if (waitingRoomService.sseClients.size === 0) {
+        waitingRoomService.closePubSub().catch(() => {});
+      }
     });
   };
 

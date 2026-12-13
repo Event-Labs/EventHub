@@ -4,10 +4,6 @@ import {
   AlertCircle,
   AlignCenterHorizontal,
   AlignCenterVertical,
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
   Ban,
   Check,
   CheckSquare,
@@ -25,6 +21,10 @@ import {
   Lock,
   Minus,
   MousePointer2,
+  MoveDown,
+  MoveLeft,
+  MoveRight,
+  MoveUp,
   Paintbrush,
   Palette,
   Pencil,
@@ -396,12 +396,10 @@ function BatchSeatRenameModal({
 
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="w-full max-w-lg rounded-2xl border-2 border-[#C99A47]/50 bg-[#0b1329] p-6 shadow-2xl shadow-black/95 ring-1 ring-white/10 space-y-4 text-white max-h-[90vh] overflow-y-auto">
+      <div className="w-full max-w-2xl rounded-2xl border-2 border-[#C99A47]/50 bg-[#0b1329] p-6 shadow-2xl shadow-black/95 ring-1 ring-white/10 space-y-4 text-white max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between border-b border-white/10 pb-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="size-9 rounded-xl bg-gradient-to-br from-[#C99A47]/30 to-[#E6C17A]/20 border border-[#C99A47]/40 flex items-center justify-center text-[#E6C17A]">
-              <ListOrdered className="size-5" />
-            </div>
+            <ListOrdered className="size-5 text-[#E6C17A] shrink-0" />
             <div>
               <h3 className="text-base font-black text-white">
                 {isEnglish ? 'Batch Rename & Renumber' : 'Đổi tên & Đánh số hàng loạt'}
@@ -420,56 +418,37 @@ function BatchSeatRenameModal({
           </button>
         </div>
 
-        {/* Mode Selector Tabs */}
+        {/* Mode Selector Radios */}
         <div className="space-y-1.5">
           <label className="text-xs text-white font-bold block">
             {isEnglish ? 'Renumbering Method:' : 'Phương thức đánh số:'}
           </label>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#162238] border border-white/15">
-            <button
-              type="button"
-              onClick={() => setMode('SEQUENCE')}
-              className={`py-2 px-2 rounded-lg text-xs font-bold transition text-center cursor-pointer ${
-                mode === 'SEQUENCE'
-                  ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-md font-black'
-                  : 'text-slate-400 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              {isEnglish ? '1 Row (1..N)' : 'Một hàng (1..N)'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('AUTO_ROWS')}
-              className={`py-2 px-2 rounded-lg text-xs font-bold transition text-center cursor-pointer ${
-                mode === 'AUTO_ROWS'
-                  ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-md font-black'
-                  : 'text-slate-400 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              {isEnglish ? 'Multi-row (A,B..)' : 'Từng hàng (A, B, C..)'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('ROW_ONLY')}
-              className={`py-2 px-2 rounded-lg text-xs font-bold transition text-center cursor-pointer ${
-                mode === 'ROW_ONLY'
-                  ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-md font-black'
-                  : 'text-slate-400 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              {isEnglish ? 'Row only' : 'Chỉ đổi Hàng'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('NUMBER_ONLY')}
-              className={`py-2 px-2 rounded-lg text-xs font-bold transition text-center cursor-pointer ${
-                mode === 'NUMBER_ONLY'
-                  ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-md font-black'
-                  : 'text-slate-400 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              {isEnglish ? 'Number only' : 'Chỉ đổi Số'}
-            </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {[
+              { id: 'SEQUENCE', label: isEnglish ? '1 Row (1..N)' : 'Một hàng (1..N)' },
+              { id: 'AUTO_ROWS', label: isEnglish ? 'Multi-row (A,B..)' : 'Từng hàng (A, B, C..)' },
+              { id: 'ROW_ONLY', label: isEnglish ? 'Row only' : 'Chỉ đổi Hàng' },
+              { id: 'NUMBER_ONLY', label: isEnglish ? 'Number only' : 'Chỉ đổi Số' },
+            ].map((opt) => (
+              <label
+                key={opt.id}
+                className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border transition cursor-pointer ${
+                  mode === opt.id
+                    ? 'border-[#E6C17A] bg-[#C99A47]/15 text-white'
+                    : 'border-white/15 bg-[#162238] text-slate-300 hover:border-white/30 hover:text-white'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="batch-rename-mode"
+                  value={opt.id}
+                  checked={mode === opt.id}
+                  onChange={() => setMode(opt.id)}
+                  className="size-4 accent-[#E6C17A] cursor-pointer shrink-0"
+                />
+                <span className="text-xs font-bold">{opt.label}</span>
+              </label>
+            ))}
           </div>
         </div>
 
@@ -529,54 +508,58 @@ function BatchSeatRenameModal({
             <label className="text-xs text-white font-bold block">
               {isEnglish ? 'Ordering Direction:' : 'Thứ tự đánh số:'}
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-4 gap-2">
               <button
                 type="button"
                 onClick={() => setDirection('LTR')}
-                className={`flex items-center justify-center gap-1.5 p-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                title={isEnglish ? 'Left → Right' : 'Trái → Phải'}
+                aria-label={isEnglish ? 'Left → Right' : 'Trái → Phải'}
+                className={`flex items-center justify-center py-2.5 px-3 rounded-xl border transition cursor-pointer ${
                   direction === 'LTR'
                     ? 'border-[#E6C17A] bg-[#C99A47]/20 text-[#E6C17A]'
                     : 'border-white/15 bg-[#162238] text-slate-400 hover:text-white'
                 }`}
               >
-                <ArrowRight className="size-3.5" />
-                <span>Trái ➜ Phải</span>
+                <MoveRight className="size-5" />
               </button>
               <button
                 type="button"
                 onClick={() => setDirection('RTL')}
-                className={`flex items-center justify-center gap-1.5 p-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                title={isEnglish ? 'Right → Left' : 'Phải → Trái'}
+                aria-label={isEnglish ? 'Right → Left' : 'Phải → Trái'}
+                className={`flex items-center justify-center py-2.5 px-3 rounded-xl border transition cursor-pointer ${
                   direction === 'RTL'
                     ? 'border-[#E6C17A] bg-[#C99A47]/20 text-[#E6C17A]'
                     : 'border-white/15 bg-[#162238] text-slate-400 hover:text-white'
                 }`}
               >
-                <ArrowLeft className="size-3.5" />
-                <span>Phải ➜ Trái</span>
+                <MoveLeft className="size-5" />
               </button>
               <button
                 type="button"
                 onClick={() => setDirection('TTB')}
-                className={`flex items-center justify-center gap-1.5 p-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                title={isEnglish ? 'Top → Bottom' : 'Trên → Dưới'}
+                aria-label={isEnglish ? 'Top → Bottom' : 'Trên → Dưới'}
+                className={`flex items-center justify-center py-2.5 px-3 rounded-xl border transition cursor-pointer ${
                   direction === 'TTB'
                     ? 'border-[#E6C17A] bg-[#C99A47]/20 text-[#E6C17A]'
                     : 'border-white/15 bg-[#162238] text-slate-400 hover:text-white'
                 }`}
               >
-                <ArrowDown className="size-3.5" />
-                <span>Trên ➜ Dưới</span>
+                <MoveDown className="size-5" />
               </button>
               <button
                 type="button"
                 onClick={() => setDirection('BTT')}
-                className={`flex items-center justify-center gap-1.5 p-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                title={isEnglish ? 'Bottom → Top' : 'Dưới → Trên'}
+                aria-label={isEnglish ? 'Bottom → Top' : 'Dưới → Trên'}
+                className={`flex items-center justify-center py-2.5 px-3 rounded-xl border transition cursor-pointer ${
                   direction === 'BTT'
                     ? 'border-[#E6C17A] bg-[#C99A47]/20 text-[#E6C17A]'
                     : 'border-white/15 bg-[#162238] text-slate-400 hover:text-white'
                 }`}
               >
-                <ArrowUp className="size-3.5" />
-                <span>Dưới ➜ Trên</span>
+                <MoveUp className="size-5" />
               </button>
             </div>
           </div>
@@ -590,20 +573,15 @@ function BatchSeatRenameModal({
               {finalPreview.length} {isEnglish ? 'seats' : 'ghế'}
             </span>
           </div>
-          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-2 bg-[#0b1329] rounded-lg border border-white/15 text-xs font-mono font-bold">
-            {finalPreview.slice(0, 30).map((s, idx) => (
+          <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-2 bg-[#0b1329] rounded-lg border border-white/15 text-xs font-mono font-bold">
+            {finalPreview.map((s, idx) => (
               <span
-                key={idx}
+                key={s.id || idx}
                 className="px-2 py-0.5 rounded-md bg-[#162238] border border-white/20 text-white"
               >
                 {s.rowLabel}{s.seatNumber}
               </span>
             ))}
-            {finalPreview.length > 30 && (
-              <span className="px-2 py-0.5 text-slate-400 font-sans font-semibold">
-                +{finalPreview.length - 30} ghế nữa...
-              </span>
-            )}
           </div>
         </div>
 
@@ -612,16 +590,15 @@ function BatchSeatRenameModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl border border-white/20 px-4 py-2 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white transition cursor-pointer"
+            className="rounded-full border border-white/20 px-5 py-2.5 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white transition cursor-pointer"
           >
             {isEnglish ? 'Cancel' : 'Hủy'}
           </button>
           <button
             type="button"
             onClick={handleApply}
-            className="flex items-center gap-1.5 py-2.5 px-6 rounded-xl bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] text-xs font-black hover:opacity-95 transition shadow-lg shadow-[#C99A47]/30 cursor-pointer"
+            className="flex items-center justify-center py-2.5 px-6 rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] text-xs font-black hover:opacity-95 transition shadow-lg shadow-[#C99A47]/30 cursor-pointer"
           >
-            <Check className="size-4" />
             <span>
               {isEnglish
                 ? `Apply to ${selectedSeats.length} seats`
@@ -4415,13 +4392,12 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                           onClick={() => setIsBatchRenameOpen(true)}
                           className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] text-xs font-black hover:opacity-95 transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
                         >
-                          <ListOrdered className="size-4" />
                           <span>{isEnglish ? `Batch Rename (${selectedIds.size} seats)...` : `Đổi tên hàng loạt (${selectedIds.size} ghế)...`}</span>
                         </button>
 
                         {/* Quick fast numbering */}
                         <div className="pt-1.5 border-t border-border-soft/20 space-y-1.5">
-                          <p className="text-[10px] text-subtle font-bold uppercase tracking-wider">
+                          <p className="text-[10px] text-white font-bold uppercase tracking-wider">
                             {isEnglish ? 'Quick Numbering (Left ➜ Right):' : 'Đánh số nhanh (Trái ➜ Phải):'}
                           </p>
                           <div className="grid grid-cols-2 gap-1.5">
@@ -4446,7 +4422,6 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                             onClick={() => quickRenumberSelectedLTR(quickRowInput, quickStartNumber)}
                             className="w-full py-1.5 rounded-lg border border-[#C99A47]/40 bg-[#C99A47]/10 hover:bg-[#C99A47]/20 text-[#E6C17A] text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer"
                           >
-                            <ArrowRight className="size-3" />
                             <span>{isEnglish ? 'Apply 1..N' : 'Áp dụng đánh số 1..N'}</span>
                           </button>
                         </div>

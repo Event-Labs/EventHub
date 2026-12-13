@@ -4,19 +4,13 @@ import {
   AlertTriangle,
   BarChart2,
   BarChart3,
-  Building2,
-  Calendar,
   CheckCircle2,
   ChevronRight,
-  CircleDollarSign,
   Crown,
   Loader2,
   PieChart,
   ShoppingCart,
   Sparkles,
-  Ticket,
-  TrendingUp,
-  Users,
   Zap,
 } from 'lucide-react'
 import { DateRangeFilter, getDateRange } from '@/components/DateRangeFilter.jsx'
@@ -971,9 +965,7 @@ export function AdminAnalyticsPage() {
           </svg>
           <div className="mb-4 flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="grid size-8 place-items-center rounded-xl bg-amber-500/20 text-amber-400 shadow-sm [html.light_&]:bg-amber-100 [html.light_&]:text-amber-700">
-                <AlertTriangle className="size-4.5" />
-              </div>
+              <AlertTriangle className="size-4.5 shrink-0 text-amber-400 [html.light_&]:text-amber-700" />
               <p className="text-sm font-black uppercase tracking-wider text-amber-400 [html.light_&]:text-amber-800">
                 {isEnglish ? 'Approval Queue' : 'Hàng đợi phê duyệt'}
               </p>
@@ -1052,7 +1044,6 @@ export function AdminAnalyticsPage() {
           {/* ── 2. KPI Cards: 6 chỉ số cốt lõi (3 cột x 2 hàng) ── */}
           <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <AdminMetricCard
-              icon={Users}
               label={isEnglish ? 'Total Users' : 'Tổng người dùng'}
               value={Number(users.total_users).toLocaleString('vi-VN')}
               sub={
@@ -1064,7 +1055,6 @@ export function AdminAnalyticsPage() {
               onClick={() => navigate('/admin/accounts')}
             />
             <AdminMetricCard
-              icon={Building2}
               label={isEnglish ? 'Organizers' : 'Nhà tổ chức'}
               value={Number(users.total_organizers).toLocaleString('vi-VN')}
               sub={
@@ -1076,7 +1066,6 @@ export function AdminAnalyticsPage() {
               onClick={() => navigate('/admin/organizers')}
             />
             <AdminMetricCard
-              icon={Calendar}
               label={isEnglish ? 'Events on System' : 'Sự kiện trên hệ thống'}
               value={Number(events.total_events).toLocaleString('vi-VN')}
               sub={
@@ -1088,7 +1077,6 @@ export function AdminAnalyticsPage() {
               onClick={() => navigate('/admin/events/review')}
             />
             <AdminMetricCard
-              icon={CircleDollarSign}
               label={isEnglish ? 'Total Ticket GMV' : 'Tổng giao dịch vé (GMV)'}
               value={`${Number(orders.gross_revenue || 0).toLocaleString('vi-VN')} VND`}
               sub={
@@ -1099,7 +1087,6 @@ export function AdminAnalyticsPage() {
               theme="emerald"
             />
             <AdminMetricCard
-              icon={TrendingUp}
               label={isEnglish ? 'Subscription Revenue' : 'Doanh thu gói dịch vụ'}
               value={`${Number(subscriptionRevenue?.total_revenue || 0).toLocaleString('vi-VN')} VND`}
               sub={
@@ -1111,7 +1098,6 @@ export function AdminAnalyticsPage() {
               onClick={() => navigate('/admin/plans')}
             />
             <AdminMetricCard
-              icon={Ticket}
               label={isEnglish ? 'Paid Ticket Orders' : 'Đơn vé đã thanh toán'}
               value={Number(orders.paid_orders).toLocaleString('vi-VN')}
               sub={

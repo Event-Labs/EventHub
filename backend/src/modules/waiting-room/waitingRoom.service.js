@@ -1,12 +1,18 @@
 const crypto = require('crypto');
 const EventEmitter = require('events');
-const { client: redis } = require('../../infrastructure/redis/redis.client');
+const redisClient = require('../../infrastructure/redis/redis.client');
+const {
+  client: redis,
+  isQuotaOrConnectionError,
+  reportRedisError,
+} = redisClient;
 const db = require('../../infrastructure/database/db.client');
 const logger = require('../../core/logger');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
 const captchaService = require('../../core/security/captcha.service');
 const { logSecurityEvent, SecurityActions } = require('../../core/security/securityLogger');
+const { getAverageAppLatencyMs } = require('../../middlewares/appLatency.middleware');
 const WAITING_ROOM_CONSTANTS = { ...require('./waitingRoom.constants') };
 const LUA_SCRIPTS = require('./waitingRoom.lua');
 
@@ -18,6 +24,42 @@ class WaitingRoomService {
     this.localBus = new EventEmitter();
     this.pubsubSubscriber = null;
     this.pubsubInitialized = false;
+    this.pubsubInitPromise = null;
+    this.localBusAttached = false;
+    this.worker = null;
+    this.configCache = new Map(); // Map<eventId, { config, expiresAt }>
+    this.configCacheTtlMs = process.env.NODE_ENV === 'test' ? 0 : 10000;
+    this.trafficBuckets = new Map(); // Map<eventId, Map<bucketSec, count>>
+    this.lastAutoEvalAt = new Map(); // Map<eventId, timestampMs>
+    this.autoTriggerTimestamps = new Map(); // Map<eventId, { lastTriggeredAt, lastDisabledAt }>
+  }
+
+  registerWorker(worker) {
+    this.worker = worker;
+  }
+
+  invalidateConfigCache(eventId = null) {
+    if (eventId !== null && eventId !== undefined) {
+      this.configCache.delete(String(eventId));
+    } else {
+      this.configCache.clear();
+    }
+  }
+
+  _handlePubSubMessage(rawMsg) {
+    try {
+      const msg = typeof rawMsg === 'string' ? JSON.parse(rawMsg) : rawMsg;
+      if (!msg || !msg.eventId || !msg.eventName) return;
+      this._deliverLocalSSE(msg.eventId, msg.sessionId || null, msg.eventName, msg.data);
+    } catch (err) {
+      logger.warn(`[WaitingRoomPubSub] Failed to parse message: ${err.message}`);
+    }
+  }
+
+  _ensureLocalBus() {
+    if (this.localBusAttached) return;
+    this.localBusAttached = true;
+    this.localBus.on(KEYS.PUBSUB_CHANNEL, (rawMsg) => this._handlePubSubMessage(rawMsg));
   }
 
   /**
@@ -28,66 +70,110 @@ class WaitingRoomService {
   }
 
   /**
-   * Initialize Redis Pub/Sub subscriber for cross-instance SSE synchronization
+   * Initialize Redis Pub/Sub subscriber for cross-instance SSE synchronization (lazy, quota-safe)
    */
   async initPubSub() {
-    if (this.pubsubInitialized) return;
+    this._ensureLocalBus();
+
+    if (this.pubsubSubscriber) return;
+    if (this.pubsubInitPromise) return this.pubsubInitPromise;
+
     this.pubsubInitialized = true;
 
-    const handleMessage = (rawMsg) => {
+    const status = redisClient.getRedisStatus();
+    if (!redis.isOpen || status.mode === 'in-memory-fallback' || status.quotaExceeded || typeof redis.duplicate !== 'function') {
+      return;
+    }
+
+    this.pubsubInitPromise = (async () => {
+      let sub = null;
+      let quotaWarned = false;
       try {
-        const msg = typeof rawMsg === 'string' ? JSON.parse(rawMsg) : rawMsg;
-        if (!msg || !msg.eventId || !msg.eventName) return;
-        this._deliverLocalSSE(msg.eventId, msg.sessionId || null, msg.eventName, msg.data);
-      } catch (err) {
-        logger.warn(`[WaitingRoomPubSub] Failed to parse message: ${err.message}`);
-      }
-    };
-
-    // Always attach local EventEmitter listener for in-memory fallback / single-process
-    this.localBus.on(KEYS.PUBSUB_CHANNEL, handleMessage);
-
-    try {
-      if (redis.isOpen && !redis.isFallback && typeof redis.duplicate === 'function') {
-        const sub = await Promise.resolve(redis.duplicate());
+        sub = await Promise.resolve(redis.duplicate());
         if (typeof sub?.on === 'function') {
           sub.on('error', (err) => {
+            if (isQuotaOrConnectionError(err)) {
+              reportRedisError(err);
+              if (!quotaWarned) {
+                quotaWarned = true;
+                logger.warn(`[WaitingRoomPubSub] Subscriber error (switching to local bus): ${err.message}`);
+              }
+              if (this.pubsubSubscriber === sub) {
+                this.pubsubSubscriber = null;
+              }
+              if (typeof sub.disconnect === 'function') {
+                Promise.resolve(sub.disconnect()).catch(() => {});
+              }
+              return;
+            }
             logger.warn(`[WaitingRoomPubSub] Subscriber error: ${err.message}`);
           });
         }
+
         await sub.connect();
         await sub.subscribe(KEYS.PUBSUB_CHANNEL, (message) => {
-          handleMessage(message);
+          this._handlePubSubMessage(message);
         });
+        if (quotaWarned || redisClient.getRedisStatus().quotaExceeded) {
+          this.pubsubSubscriber = null;
+          if (typeof sub.disconnect === 'function') {
+            Promise.resolve(sub.disconnect()).catch(() => {});
+          }
+          return;
+        }
         this.pubsubSubscriber = sub;
         logger.info('[WaitingRoomPubSub] Subscribed to Redis Pub/Sub channel for multi-instance SSE sync.');
+      } catch (err) {
+        reportRedisError(err);
+        if (sub && typeof sub.disconnect === 'function') {
+          Promise.resolve(sub.disconnect()).catch(() => {});
+        }
+        this.pubsubSubscriber = null;
+        logger.warn(`[WaitingRoomPubSub] Redis Pub/Sub unavailable, using local bus fallback: ${err.message}`);
+      } finally {
+        this.pubsubInitPromise = null;
       }
-    } catch (err) {
-      logger.warn(`[WaitingRoomPubSub] Redis Pub/Sub unavailable, using local bus fallback: ${err.message}`);
-    }
+    })();
+
+    return this.pubsubInitPromise;
   }
 
   async closePubSub() {
     if (this.pubsubSubscriber) {
-      try {
-        await this.pubsubSubscriber.unsubscribe(KEYS.PUBSUB_CHANNEL);
-        await this.pubsubSubscriber.quit();
-      } catch (_) {}
+      const sub = this.pubsubSubscriber;
       this.pubsubSubscriber = null;
+      try {
+        if (typeof sub.unsubscribe === 'function') {
+          await sub.unsubscribe(KEYS.PUBSUB_CHANNEL);
+        }
+        if (typeof sub.quit === 'function') {
+          await sub.quit();
+        } else if (typeof sub.disconnect === 'function') {
+          await sub.disconnect();
+        }
+      } catch (_) {
+        if (typeof sub.disconnect === 'function') {
+          Promise.resolve(sub.disconnect()).catch(() => {});
+        }
+      }
     }
     this.pubsubInitialized = false;
+    this.pubsubInitPromise = null;
   }
 
   /**
    * Publish SSE event across all backend instances via Redis Pub/Sub
    */
   async publishSSE(eventId, sessionId, eventName, data) {
+    this._ensureLocalBus();
     const payload = JSON.stringify({ eventId, sessionId, eventName, data });
-    if (redis.isOpen && !redis.isFallback && typeof redis.publish === 'function') {
+    const status = redisClient.getRedisStatus();
+    if (redis.isOpen && status.mode !== 'in-memory-fallback' && !status.quotaExceeded && typeof redis.publish === 'function') {
       try {
         await redis.publish(KEYS.PUBSUB_CHANNEL, payload);
         return;
       } catch (err) {
+        reportRedisError(err);
         logger.warn(`[WaitingRoomPubSub] Redis publish failed, falling back to local bus: ${err.message}`);
       }
     }
@@ -162,14 +248,29 @@ class WaitingRoomService {
 
   /**
    * Get Event details and Waiting Room configuration
+   * Uses in-memory cache when idle so disabled events cost 0 Redis commands.
    */
   async getEventConfig(eventId) {
     if (!eventId) {
       throw new AppError('Event ID is required', 400);
     }
 
+    const eventKey = String(eventId);
+    if (this.configCacheTtlMs > 0) {
+      const cachedEntry = this.configCache.get(eventKey);
+      if (cachedEntry && Date.now() < cachedEntry.expiresAt) {
+        return cachedEntry.config;
+      }
+    }
+
     const metaKey = KEYS.META(eventId);
-    if (redis.isOpen) {
+    const shouldCheckRedis =
+      redis.isOpen &&
+      (process.env.NODE_ENV === 'test' ||
+        this.worker?.hasActiveEvent?.(eventKey) ||
+        this.worker?.isRunning);
+
+    if (shouldCheckRedis) {
       const cached = await redis.hGetAll(metaKey);
       if (cached && cached.initialized === '1') {
         let autoTrigger = { ...AUTO_TRIGGER_DEFAULTS };
@@ -178,7 +279,7 @@ class WaitingRoomService {
             autoTrigger = { ...AUTO_TRIGGER_DEFAULTS, ...JSON.parse(cached.auto_trigger) };
           } catch (_) {}
         }
-        return {
+        const configFromRedis = {
           enabled: cached.enabled === '1' || cached.enabled === 'true',
           max_active: parseInt(cached.max_active || DEFAULTS.MAX_ACTIVE, 10),
           session_duration_seconds: parseInt(cached.session_duration_seconds || DEFAULTS.SESSION_DURATION_SEC, 10),
@@ -193,6 +294,13 @@ class WaitingRoomService {
           thumbnail_url: cached.thumbnail_url || '',
           auto_trigger: autoTrigger,
         };
+        if (this.configCacheTtlMs > 0) {
+          this.configCache.set(eventKey, {
+            config: configFromRedis,
+            expiresAt: Date.now() + this.configCacheTtlMs,
+          });
+        }
+        return configFromRedis;
       }
     }
 
@@ -236,47 +344,129 @@ class WaitingRoomService {
       auto_trigger: autoTrigger,
     };
 
-    if (redis.isOpen) {
-      await redis.hSet(metaKey, {
-        initialized: '1',
-        enabled: resolvedConfig.enabled ? '1' : '0',
-        max_active: String(resolvedConfig.max_active),
-        session_duration_seconds: String(resolvedConfig.session_duration_seconds),
-        lease_ttl_seconds: String(resolvedConfig.lease_ttl_seconds),
-        disconnect_grace_seconds: String(resolvedConfig.disconnect_grace_seconds),
-        poll_interval_ms: String(resolvedConfig.poll_interval_ms),
-        admission_batch_size: String(resolvedConfig.admission_batch_size),
-        is_paused: resolvedConfig.is_paused ? '1' : '0',
-        sold_out: resolvedConfig.sold_out ? '1' : '0',
-        title: resolvedConfig.title || '',
-        banner_url: resolvedConfig.banner_url || '',
-        thumbnail_url: resolvedConfig.thumbnail_url || '',
-        auto_trigger: JSON.stringify(autoTrigger),
+    if (this.configCacheTtlMs > 0) {
+      this.configCache.set(eventKey, {
+        config: resolvedConfig,
+        expiresAt: Date.now() + this.configCacheTtlMs,
       });
+    }
 
-      if (resolvedConfig.enabled || autoTrigger.auto_enabled) {
-        await redis.sAdd(KEYS.ACTIVE_EVENTS_SET, eventId);
-      } else {
-        await redis.sRem(KEYS.ACTIVE_EVENTS_SET, eventId);
+    // Only sync to Redis & wake AdmissionWorker when Waiting Room is actually enabled
+    if (resolvedConfig.enabled) {
+      if (redis.isOpen) {
+        await redis.hSet(metaKey, {
+          initialized: '1',
+          enabled: '1',
+          max_active: String(resolvedConfig.max_active),
+          session_duration_seconds: String(resolvedConfig.session_duration_seconds),
+          lease_ttl_seconds: String(resolvedConfig.lease_ttl_seconds),
+          disconnect_grace_seconds: String(resolvedConfig.disconnect_grace_seconds),
+          poll_interval_ms: String(resolvedConfig.poll_interval_ms),
+          admission_batch_size: String(resolvedConfig.admission_batch_size),
+          is_paused: resolvedConfig.is_paused ? '1' : '0',
+          sold_out: resolvedConfig.sold_out ? '1' : '0',
+          title: resolvedConfig.title || '',
+          banner_url: resolvedConfig.banner_url || '',
+          thumbnail_url: resolvedConfig.thumbnail_url || '',
+          auto_trigger: JSON.stringify(autoTrigger),
+        });
+        await redis.sAdd(KEYS.ACTIVE_EVENTS_SET, eventKey);
       }
+      this.worker?.ensureEventActive?.(eventKey);
     }
 
     return resolvedConfig;
   }
 
   /**
-   * Record lightweight per-event request rate for auto-trigger evaluation
+   * Record lightweight per-event request rate in RAM (0 Redis commands)
    */
   async recordEventTraffic(eventId) {
-    if (!eventId || !redis.isOpen) return;
-    try {
-      const bucket = Math.floor(Date.now() / 1000);
-      const key = KEYS.METRICS_RPS(eventId, bucket);
-      const count = await redis.incr(key);
-      if (count === 1) {
-        await redis.expire(key, 15);
+    if (!eventId) return;
+    const key = String(eventId);
+    const bucket = Math.floor(Date.now() / 1000);
+    let eventBuckets = this.trafficBuckets.get(key);
+    if (!eventBuckets) {
+      eventBuckets = new Map();
+      this.trafficBuckets.set(key, eventBuckets);
+    }
+    eventBuckets.set(bucket, (eventBuckets.get(bucket) || 0) + 1);
+
+    const cutoff = bucket - 5;
+    for (const b of eventBuckets.keys()) {
+      if (b < cutoff) {
+        eventBuckets.delete(b);
       }
-    } catch (_) {}
+    }
+  }
+
+  /**
+   * Compute 5-second sliding window RPS from in-memory traffic buckets
+   */
+  getRecentEventRps(eventId) {
+    if (!eventId) return 0;
+    const key = String(eventId);
+    const eventBuckets = this.trafficBuckets.get(key);
+    if (!eventBuckets || eventBuckets.size === 0) return 0;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const cutoff = nowSec - 4;
+    let total = 0;
+
+    for (const [b, count] of eventBuckets.entries()) {
+      if (b < cutoff) {
+        eventBuckets.delete(b);
+      } else {
+        total += count;
+      }
+    }
+
+    if (eventBuckets.size === 0) {
+      this.trafficBuckets.delete(key);
+    }
+
+    return total / 5;
+  }
+
+  /**
+   * Collect local system metrics (RAM RPS, DB pool pressure, average latency) with 0 Redis commands
+   */
+  collectSystemMetrics(eventId) {
+    const rps = this.getRecentEventRps(eventId);
+    const pool = db.pool || {};
+    const totalPool = pool.totalCount || 0;
+    const waitingPool = pool.waitingCount || 0;
+    const maxPool = pool.options?.max || 20;
+    const dbPoolPressure = Math.min(1, (waitingPool + totalPool) / Math.max(1, maxPool));
+    const apiLatencyMs = Number(getAverageAppLatencyMs() || 0);
+    return { rps, dbPoolPressure, apiLatencyMs };
+  }
+
+  /**
+   * Event-driven Auto-Trigger evaluation when a booking request arrives while Waiting Room is disabled
+   */
+  async maybeEvaluateAutoTriggerOnRequest(eventId, config) {
+    if (!config?.auto_trigger?.auto_enabled) {
+      return { changed: false, enabled: Boolean(config?.enabled) };
+    }
+
+    const key = String(eventId);
+    const auto = config.auto_trigger;
+    const metrics = this.collectSystemMetrics(key);
+    const thresholdHit =
+      auto.manual_override === 'FORCE_ON' ||
+      metrics.rps >= auto.rps_threshold ||
+      metrics.dbPoolPressure >= auto.db_pool_pressure_threshold ||
+      metrics.apiLatencyMs >= auto.latency_ms_threshold;
+
+    const nowMs = Date.now();
+    const lastEval = this.lastAutoEvalAt.get(key) || 0;
+    if (!thresholdHit && nowMs - lastEval < 5000) {
+      return { changed: false, enabled: Boolean(config.enabled) };
+    }
+
+    this.lastAutoEvalAt.set(key, nowMs);
+    return this.evaluateAutoTrigger(key, metrics);
   }
 
   /**
@@ -429,6 +619,8 @@ class WaitingRoomService {
         message: 'Virtual Waiting Room is disabled for this event.',
       };
     }
+
+    this.worker?.ensureEventActive?.(eventId);
 
     if (config.sold_out) {
       return {
@@ -1152,13 +1344,22 @@ class WaitingRoomService {
       return { changed: false, enabled: false };
     }
 
-    const activeCount = redis.isOpen ? await redis.hLen(KEYS.ACTIVE(eventId)) : 0;
+    const activeCount = config.enabled && redis.isOpen ? await redis.hLen(KEYS.ACTIVE(eventId)) : 0;
     const utilization = config.max_active > 0 ? activeCount / config.max_active : 0;
 
+    const eventKey = String(eventId);
     const metaKey = KEYS.META(eventId);
     const nowMs = Date.now();
-    const lastTriggeredAt = Number((await redis.hGet(metaKey, 'auto_last_triggered_at')) || 0);
-    const lastDisabledAt = Number((await redis.hGet(metaKey, 'auto_last_disabled_at')) || 0);
+    let tsState = this.autoTriggerTimestamps.get(eventKey);
+    if (!tsState) {
+      tsState = { lastTriggeredAt: 0, lastDisabledAt: 0 };
+      if (config.enabled && redis.isOpen) {
+        tsState.lastTriggeredAt = Number((await redis.hGet(metaKey, 'auto_last_triggered_at')) || 0);
+        tsState.lastDisabledAt = Number((await redis.hGet(metaKey, 'auto_last_disabled_at')) || 0);
+      }
+      this.autoTriggerTimestamps.set(eventKey, tsState);
+    }
+    const { lastTriggeredAt, lastDisabledAt } = tsState;
 
     const triggerHit =
       rps >= auto.rps_threshold ||
@@ -1183,6 +1384,7 @@ class WaitingRoomService {
         source: 'AUTO_TRIGGER',
         metrics: { rps, utilization, dbPoolPressure, apiLatencyMs },
       });
+      tsState.lastTriggeredAt = nowMs;
       if (redis.isOpen) {
         await redis.hSet(metaKey, { auto_last_triggered_at: String(nowMs) });
       }
@@ -1206,6 +1408,7 @@ class WaitingRoomService {
         source: 'AUTO_TRIGGER',
         metrics: { rps, utilization, dbPoolPressure, apiLatencyMs },
       });
+      tsState.lastDisabledAt = nowMs;
       if (redis.isOpen) {
         await redis.hSet(metaKey, { auto_last_disabled_at: String(nowMs) });
       }
@@ -1333,7 +1536,9 @@ class WaitingRoomService {
       [JSON.stringify(newConfig), eventId]
     );
 
-    if (redis.isOpen) {
+    this.invalidateConfigCache(eventId);
+
+    if (redis.isOpen && (newConfig.enabled || currentConfig.enabled || payload.reset_queue)) {
       if (payload.reset_queue) {
         await redis.del([
           KEYS.QUEUE(eventId),
@@ -1356,11 +1561,17 @@ class WaitingRoomService {
         auto_trigger: JSON.stringify(newConfig.auto_trigger || AUTO_TRIGGER_DEFAULTS),
       });
 
-      if (newConfig.enabled || newConfig.auto_trigger?.auto_enabled) {
-        await redis.sAdd(KEYS.ACTIVE_EVENTS_SET, eventId);
+      if (newConfig.enabled) {
+        await redis.sAdd(KEYS.ACTIVE_EVENTS_SET, String(eventId));
       } else {
-        await redis.sRem(KEYS.ACTIVE_EVENTS_SET, eventId);
+        await redis.sRem(KEYS.ACTIVE_EVENTS_SET, String(eventId));
       }
+    }
+
+    if (newConfig.enabled) {
+      this.worker?.ensureEventActive?.(eventId);
+    } else {
+      this.worker?.notifyEventDisabled?.(eventId);
     }
 
     if (auditMeta?.source === 'AUTO_TRIGGER') {
