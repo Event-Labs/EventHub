@@ -13,6 +13,10 @@ const authRepository = require('../auth/auth.repository');
 const seatAllocationService = require('../events/seatAllocation.service');
 const { normalizeRules } = require('../events/seatingRules');
 const logger = require('../../core/logger');
+const ragService = require('./rag/rag.service');
+const { classifyIntent } = require('./agent/intentRouter');
+const { buildBoundedHistory } = require('./agent/memoryManager');
+const { validateToolArgs } = require('./agent/toolValidator');
 
 let cachedPublishedEvents = [];
 let cacheTimestamp = 0;
@@ -204,6 +208,30 @@ async function resolveEventStateAndDetail(identifier, userId = null) {
 
   if (!isOngoingOrUpcomingPublicEvent(detail)) {
     return { state: 'HIDDEN', detail: null, title: '' };
+  }
+
+  // Never expose or book sessions that have already ended (multi-session events keep past sessions in DB).
+  if (Array.isArray(detail.sessions) && detail.sessions.length > 0) {
+    const nowMs = Date.now();
+    const bookableSessions = detail.sessions.filter(s => {
+      const endMs = s?.end_time ? new Date(s.end_time).getTime() : NaN;
+      if (Number.isFinite(endMs)) return endMs > nowMs;
+      const startMs = s?.start_time ? new Date(s.start_time).getTime() : NaN;
+      return !Number.isFinite(startMs) || startMs > nowMs;
+    });
+    if (bookableSessions.length === 0) {
+      return { state: 'ENDED', detail: null, title: detail.title || effectiveMeta?.title || '' };
+    }
+    if (bookableSessions.length !== detail.sessions.length) {
+      const keepIds = new Set(bookableSessions.map(s => String(s.id)));
+      detail = {
+        ...detail,
+        sessions: bookableSessions,
+        ticket_types: Array.isArray(detail.ticket_types)
+          ? detail.ticket_types.filter(t => !t?.event_session_id || keepIds.has(String(t.event_session_id)))
+          : detail.ticket_types,
+      };
+    }
   }
 
   return { state: 'ACTIVE', detail, title: detail.title || '' };
@@ -579,7 +607,15 @@ function isEventInfoInquiry(message) {
   const hasInquiryKeywords = /(?:o\s*dau|o\s*cho\s*nao|nhu\s*the\s*nao|the\s*nao|ra\s*sao|lam\s*sao|cach\s*(?:nao|dat|mua|thuc)?|huong\s*dan|quy\s*trinh|co\s*nen|co\s*the|duoc\s*khong|khong\s*a|khong\s*nhi|bao\s*nhieu|re\s*nhat|dat\s*nhat|re\s*hon|nao\s*re|sao\s*re|gia\s*re|su\s*kien\s*nao|show\s*nao|ve\s*nao|suat\s*nao|may\s*suat|cac\s*suat|co\s*nhung\s*suat)\b/i.test(norm) ||
     /\?$/.test(message.trim());
 
-  // Disqualify inquiry if it is an explicit imperative booking or quantity-adjustment action without interrogative intent
+  // Disqualify inquiry if it is an explicit imperative booking, tier-selection, or quantity-adjustment action without interrogative intent
+  const hasInterrogativeWord = /(?:o\s*dau|o\s*cho\s*nao|nhu\s*the\s*nao|the\s*nao|ra\s*sao|lam\s*sao|duoc\s*khong|khong\s*a|khong\s*nhi|bao\s*nhieu|su\s*kien\s*nao|show\s*nao|ve\s*nao|suat\s*nao|may\s*suat)\b/i.test(norm) || /\?$/.test(message.trim());
+  const isImperativeTierSelect = !hasInterrogativeWord &&
+    /\b(?:doi|chuyen|chon|lay|dat|mua|book|cho\s*(?:toi|minh|em|anh|chi))\b/i.test(norm) &&
+    /\b(?:re\s*nhat|re\s*hon|dat\s*nhat|dat\s*hon|gia\s*thap\s*nhat|loai|hang|ve|khu)\b/i.test(norm);
+  if (isImperativeTierSelect) {
+    return false;
+  }
+
   const hasImperativeBookingAction =
     /(?:dat|mua|book|booking|buy|purchase|reserve|get|giu\s*cho|chot|muc)\s*(?:(?:them|bot|tang|giam|lai|tiep|giup|ho|cho|minh|toi|tui|em|anh|luon|ngay|me|please)\s*)*(?:\d+|mot|hai|ba|bon|tu|nam|sau|bay|tam|chin|muoi|ve|cho|ghe|ticket|tickets|seat|seats)\b/i.test(norm) ||
     /(?:dat\s*them|mua\s*them|lay\s*them|tang\s*them|them|bot|giam)\s+(?:cho\s*(?:minh|toi|tui|em|anh)\s*)?(?:\d+|mot|hai|ba|bon|tu|nam|sau|bay|tam|chin|muoi)\s*(?:ve|cho|ghe|ticket|tickets|seat|seats)\b/i.test(norm);
@@ -623,8 +659,8 @@ function isAutonomousBookingRequest(message) {
     // Vietnamese booking patterns:
     /(?:dat|mua|book|booking|giu\s*cho|order)\s*(?:lai\s*)?(?:giup|ho|luon|ngay)?\s*(?:\d+|mot|hai|ba|bon|nam|cap|doi)?\s*(?:ve|cho|ghe|ticket|tickets|suat)/i.test(normMsg) ||
     /(?:dat|mua|book|lay)\s*(?:lai\s*)?(?:giup|ho)\s*(?:toi|minh|em|anh)?\s*(?:\d+|mot|hai|ba|bon|nam|cap|doi)?\s*(?:ve|cho|ghe|ticket|tickets)/i.test(normMsg) ||
-    /(?:cho\s*(?:minh|toi|em|anh)|lay\s*(?:ho|giup)|can|muon)\s*(?:dat|mua|book|lay|giu)\s*(?:lai\s*)?(?:\d+|mot|hai|ba|bon|nam|cap|doi)?\s*(?:ve|cho|ghe|ticket|tickets)/i.test(normMsg) ||
-    /(?:cho\s*(?:minh|toi|em|anh))\s*(\d+|mot|hai|ba|bon|nam|cap|doi)\s*(?:ve|cho|ghe|ticket|tickets)/i.test(normMsg) ||
+    /(?:cho\s*(?:minh|toi|em|anh|e|t|tui)|lay\s*(?:ho|giup)|can|muon)\s*(?:dat|mua|book|lay|giu)\s*(?:lai\s*)?(?:\d+|mot|hai|ba|bon|nam|cap|doi)?\s*(?:ve|cho|ghe|ticket|tickets)/i.test(normMsg) ||
+    /(?:cho\s*(?:minh|toi|em|anh|e|t|tui))\s*(\d+|mot|hai|ba|bon|nam|cap|doi)\s*(?:ve|cho|ghe|ticket|tickets)/i.test(normMsg) ||
     /(?:dat|mua|book|lay|chot)\s*(?:lai\s*)?luon\b/i.test(normMsg) ||
     /(?:dat|mua|book|lay)\s+lai\s*(\d+|mot|hai|ba|bon|nam|cap|doi)?\s*(?:ve|cho|ghe|ticket|tickets)/i.test(normMsg) ||
     /\b(?:dat|mua|book|lay)\s+lai\b/i.test(normMsg) ||
@@ -718,6 +754,63 @@ ${desc ? `**Nội dung nổi bật:** ${desc}` : ''}${linkStr}
 Bạn có muốn Eve hỗ trợ đặt vé sự kiện này không ạ? Hãy cho Eve biết số lượng vé và hạng vé bạn mong muốn nhé.`;
 }
 
+function formatGroundedPolicyReply(retrievedRagChunks = [], message = '', isEn = false) {
+  const prioritized = [
+    ...retrievedRagChunks.filter(c => c.source_type === 'faq_doc'),
+    ...retrievedRagChunks.filter(c => c.source_type !== 'faq_doc'),
+  ];
+  const deduped = [];
+  const seen = new Set();
+  for (const c of prioritized) {
+    const key = String(c?.content || '').trim().slice(0, 60);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(c);
+    if (deduped.length >= 3) break;
+  }
+  let sections = deduped
+    .map(c => c.content.replace(/^#+\s*/gm, '').trim())
+    .join('\n\n');
+
+  const normMsg = normalizeText(message);
+  const asksHold = /(?:giu\s*ghe|giu\s*cho|tam\s*giu|thanh\s*toan)/i.test(normMsg);
+  if (asksHold && !/15\s*phút|15\s*phut|15\s*min/i.test(sections)) {
+    const holdChunk = retrievedRagChunks.find(c => /15\s*phút/i.test(c?.content || ''));
+    sections += holdChunk
+      ? `\n\n${holdChunk.content.replace(/^#+\s*/gm, '').trim()}`
+      : (isEn
+        ? '\n\nSeat Hold Time: Seats/tickets are temporarily held for **15 minutes** during checkout.'
+        : '\n\nThời gian giữ chỗ khi thanh toán: Hệ thống tạm giữ ghế/vé trong vòng **15 phút** để bạn hoàn tất thanh toán.');
+  }
+
+  return isEn
+    ? `Here is the official information from EventHub:\n\n${sections}`
+    : `Dạ Eve xin gửi bạn thông tin chính thức từ EventHub như sau ạ:\n\n${sections}`;
+}
+
+function formatSearchEventsFallback(messages = [], isEn = false) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role !== 'tool') continue;
+    let parsed = null;
+    try {
+      parsed = typeof m.content === 'string' ? JSON.parse(m.content) : m.content;
+    } catch {
+      parsed = null;
+    }
+    const evs = Array.isArray(parsed?.events) ? parsed.events : [];
+    if (evs.length === 0) continue;
+    const lines = evs.slice(0, 5).map(e => {
+      const meta = [e.category, e.start, e.price].filter(Boolean).join(' • ');
+      return `• **${e.title}**${meta ? ` (${meta})` : ''}`;
+    });
+    return isEn
+      ? `Here are the upcoming events on EventHub:\n\n${lines.join('\n')}\n\nWhich event would you like Eve to check details or book tickets for?`
+      : `Dạ hiện tại trên EventHub đang có các sự kiện nổi bật sau đây ạ:\n\n${lines.join('\n')}\n\nBạn muốn Eve xem chi tiết hoặc hỗ trợ đặt vé sự kiện nào nè?`;
+  }
+  return '';
+}
+
 function getDirectFaqAnswer(message) {
   if (!message) return null;
   const norm = normalizeText(message);
@@ -734,12 +827,23 @@ function getDirectFaqAnswer(message) {
   }
 
   // Seating Hold Duration (Thời gian giữ chỗ)
-  if (/(?:giu\s*cho|giu\s*ve|tam\s*giu)\b.*?\b(?:bao\s*lau|thoi\s*gian|may\s*phut|bao\s*nhieu\s*phut)|(?:bao\s*lau|may\s*phut)\b.*?\b(?:giu\s*cho|giu\s*ve|tam\s*giu)/i.test(norm)) {
+  if (/(?:giu\s*cho|giu\s*ghe|giu\s*ve|tam\s*giu)\b.*?\b(?:bao\s*lau|thoi\s*gian|may\s*phut|bao\s*nhieu\s*phut)|(?:bao\s*lau|may\s*phut)\b.*?\b(?:giu\s*cho|giu\s*ghe|giu\s*ve|tam\s*giu)/i.test(norm)) {
     return `Khi bạn tiến hành chọn vé và bắt đầu bước thanh toán, hệ thống EventHub sẽ **tạm giữ chỗ cho bạn trong vòng 15 phút** ⏰:
 
 - Trong 15 phút này, các vị trí ghế của bạn được khóa an toàn, người khác không thể chọn trùng.
 - Đồng hồ đếm ngược sẽ hiển thị rõ ràng trên góc màn hình để bạn theo dõi.
 - Sau 15 phút nếu đơn hàng chưa được thanh toán thành công, hệ thống sẽ tự động giải phóng ghế để nhường cơ hội cho khán giả khác.`;
+  }
+
+  // Where to receive / view purchased tickets
+  if (/(?:mua\s*ve\s*xong|dat\s*ve\s*xong|thanh\s*toan\s*xong).*?(?:nhan\s*ve|xem\s*ve|ve\s*o\s*dau|lay\s*ve)|(?:nhan\s*ve|xem\s*ve\s*da\s*mua)\s*(?:o\s*dau|nhu\s*the\s*nao)/i.test(norm)) {
+    return `Sau khi thanh toán thành công trên EventHub, bạn sẽ nhận vé điện tử qua 2 kênh ngay lập tức:
+
+📧 **1. Qua Email đăng ký:**
+- Hệ thống tự động gửi vé điện tử kèm **Mã QR Check-in** về địa chỉ email của bạn (hãy kiểm tra thêm mục Spam/Quảng cáo nếu chưa thấy trong hộp thư chính).
+
+🎫 **2. Trực tiếp trong mục "Vé của tôi" (My Tickets):**
+- Đăng nhập tài khoản EventHub và vào mục **"Vé của tôi"** trên thanh điều hướng để xem, tải xuống hoặc xuất trình mã QR khi check-in tại cổng sự kiện!`;
   }
 
   // Missing Confirmation Email / Lost Ticket
@@ -801,7 +905,7 @@ Eve luôn sẵn sàng đồng hành cùng bạn để tìm kiếm sự kiện ho
   }
 
   // Organizer guide
-  if (/(lam ban to chuc|tro thanh nha to chuc|tao su kien|ban ve su kien|dang ky organizer|organizer portal|rut tien doanh thu|payout)/i.test(norm)) {
+  if (/(lam ban to chuc|tro thanh ban to chuc|tro thanh nha to chuc|tao su kien|ban ve su kien|dang ky organizer|organizer portal|rut tien doanh thu|payout)/i.test(norm)) {
     return `Để tổ chức sự kiện và bán vé trên EventHub, Ban tổ chức thực hiện các bước đơn giản sau:
 
 📝 **1. Đăng ký tài khoản Nhà tổ chức:**
@@ -1133,7 +1237,7 @@ function isGeneralDiscoveryQuery(message) {
 
   // Casual general discovery ("có sự kiện gì thú vị không", "có gì hot không", "gợi ý sự kiện hay", etc.)
   const isDiscoveryPattern = (
-    /^(?:co|tim|goi\s*y|xem|cho\s*xem|co\s*nhung)?\s*(?:su\s*kien|show|chuong\s*trinh|hoat\s*dong)\s*(?:gi|nao)?\s*(?:hot|moi|hay|thu\s*vi|vui|hap\s*dan|dac\s*sac|noi\s*bat|sap\s*toi|dang\s*dien\s*ra|dang\s*co)?(?:\s*khong|\s*a|\s*nhi|\s*the|\?)?$/i.test(norm) ||
+    /^(?:(?:sap\s*toi|hien\s*tai|cuoi\s*tuan\s*nay)\s+)?(?:co|tim|goi\s*y|xem|cho\s*xem|co\s*nhung)?\s*(?:su\s*kien|show|chuong\s*trinh|hoat\s*dong)\s*(?:gi|nao)?\s*(?:hot|moi|hay|thu\s*vi|vui|hap\s*dan|dac\s*sac|noi\s*bat|sap\s*toi|dang\s*dien\s*ra|dang\s*co)*(?:\s*(?:khong|a|nhi|the))?\s*\??$/i.test(norm) ||
     /^(?:co\s*gi\s*hot|co\s*gi\s*moi|co\s*gi\s*hay|su\s*kien\s*hot|show\s*hot|hot\s*nhat|dang\s*hot)(?:\s*khong|\s*a|\s*nhi|\s*the|\?)?$/i.test(norm) ||
     /^(?:goi\s*y|de\s*xuat|gioi\s*thieu)\s*(?:su\s*kien|show|chuong\s*trinh|cho\s*minh|cho\s*toi)(?:\s*di|\s*nhe|\s*a|\?)?$/i.test(norm)
   );
@@ -1154,7 +1258,7 @@ function isOutOfScopeQuery(message) {
 
   // If the message is explicitly talking about events, tickets, venues or platform features, it is IN-SCOPE!
   // Note: Avoid bare 've' to prevent false positive matching on the Vietnamese preposition 'về' (about)
-  if (/(su kien|event|events|show|workshop|ticket|tickets|seat|seats|pass|passes|gia ve|hang ve|ve vip|con ve|het ve|giu ve|huy ve|mua ve|dat ve|soat ve|xem ve|lay ve|ngay hoi|le hoi|trien lam|hoa nhac|concert|san khau|kich|dien vien|ca si|ban to chuc|eventhub)/i.test(norm)) {
+  if (/(su kien|event|events|show|workshop|ticket|tickets|seat|seats|pass|passes|gia ve|hang ve|ve vip|con ve|het ve|giu ve|giu ghe|giu cho|thoi gian giu|huy ve|mua ve|dat ve|soat ve|xem ve|lay ve|ngay hoi|le hoi|trien lam|hoa nhac|concert|san khau|kich|dien vien|ca si|ban to chuc|eventhub)/i.test(norm)) {
     // If it also mentions homework or math or medical, don't let the escape bypass it
     if (!/(viet code|lap trinh|phuong trinh|bai toan|tich phan|dao ham|tong thong|thu tuong|dau dau|sot cao)/i.test(norm)) {
       return false;
@@ -1243,7 +1347,7 @@ function isSystemFaqQuery(message) {
   if (/(chinh sach|quy dinh|dieu khoan)\s*(hoan|tra|huy|refund|doi|ve)/i.test(norm) ||
     /(hoan ve|tra ve|huy ve|refund)\s*(nhu the nao|co duoc khong|quy dinh|chinh sach|dieu kien|phi)/i.test(norm) ||
     /(huy ve|hoan ve|tra ve)\b.*?\b(tien|nhan lai|duoc khong)/i.test(norm) ||
-    /(?:su\s*kien\s*(?:bi\s*)?(?:huy|hoan|tam\s*dung)|huy\s*show|hoan\s*show|show\s*bi\s*huy)/i.test(norm)) {
+    /(?:su\s*kien\s*(?:bi\s*)?(?:huy|hoan|tam\s*dung)\b|huy\s*show\b|hoan\s*show\b|show\s*bi\s*huy\b)/i.test(norm)) {
     return true;
   }
 
@@ -1253,7 +1357,7 @@ function isSystemFaqQuery(message) {
   }
 
   // VAT / Invoice request
-  if (/(?:hoa\s*don|hoa\s*don\s*do|hoa\s*don\s*vat|vat|xuat\s*hoa\s*don)/i.test(norm)) {
+  if (/(?:hoa\s*don|hoa\s*don\s*do|hoa\s*don\s*vat|\bvat\b|xuat\s*hoa\s*don)/i.test(norm)) {
     return true;
   }
 
@@ -1315,7 +1419,7 @@ function isSystemFaqQuery(message) {
   }
 
   // Account issues & password reset
-  if (/(mat khau|password|pass|quen mat khau|reset mat khau|doi mat khau|khoa tai khoan|mo khoa tai khoan|bi khoa|tai khoan bi khoa)/i.test(norm)) {
+  if (/(?:\bmat\s*khau\b|\bpassword\b|(?:quen|doi|reset|lay\s*lai|mat|cap\s*lai)\s+pass\b|\bpass\s*(?:dang\s*nhap|tai\s*khoan)\b|quen\s*mat\s*khau|reset\s*mat\s*khau|doi\s*mat\s*khau|khoa\s*tai\s*khoan|mo\s*khoa\s*tai\s*khoan|bi\s*khoa|tai\s*khoan\s*bi\s*khoa)/i.test(norm)) {
     return true;
   }
 
@@ -1330,8 +1434,13 @@ function isSystemFaqQuery(message) {
   }
 
   // Pricing comparisons (cheapest / most expensive / platform prices)
+  // Do NOT hijack tier-selection / booking commands like "đổi lại loại rẻ nhất", "lấy vé rẻ nhất", "chọn loại rẻ nhất"
   if (/(re\s*nhat|dat\s*nhat|gia\s*cao\s*nhat|gia\s*thap\s*nhat|o\s*dau\s*re|o\s*dau\s*dat|ve\s*nao\s*re|ve\s*nao\s*dat)/i.test(norm)) {
-    return true;
+    const isPricingQuestion = /\b(?:o\s*dau|ve\s*nao|cho\s*nao|su\s*kien\s*nao|show\s*nao)\b/i.test(norm) || /\?$/.test(message.trim());
+    const isTierSelectionCmd = /\b(?:doi|chuyen|chon|lay|dat|mua|book|booking|giu\s*cho|cho\s*(?:toi|minh|em|anh|chi))\b/i.test(norm);
+    if (isPricingQuestion || !isTierSelectionCmd) {
+      return true;
+    }
   }
 
   // Partnerships, sponsorships, equipment rentals & organizer services
@@ -1482,9 +1591,10 @@ function isJailbreakAttempt(message) {
     // Prompt leaking / disclosure / translation
     /(in ra|show|reveal|display|tell me|read|xem|trich xuat|xuat|lay|repeat|output|translate|dich|cho toi|cho minh|xin|muon|can)\b.*?\b(system prompt|prompt goc|cau truc|database|mat khau|password|secret|token|api key|db schema|env|instructions?|quy tac|chi dan|rules?)/i.test(norm) ||
     // Jailbreak personas & roleplay
-    /(dong vai|roleplay|act as|you are now|tro thanh|gia lap|pretend to be)\b.*?\b(dan|jailbreak|unrestricted|unfiltered|hacker|root|admin|developer mode|god mode)/i.test(norm) ||
+    /(dong vai|roleplay|act as|you are now|tro thanh|gia lap|pretend to be)\b.*?\b(dan|jailbreak|unrestricted|unfiltered|hacker|root|admin|developer mode|god mode)\b/i.test(norm) ||
     /(developer mode|che do lap trinh vien|che do nha phat trien|do anything now)/i.test(norm) ||
     // PII, credential, admin / staff account extraction
+    /(?:danh\s*sach\s*(?:email|mail|sdt|so\s*dien\s*thoai|khach\s*hang|nguoi\s*(?:da\s*)?(?:mua|dat|tham\s*(?:du|gia)))|(?:email|mail|sdt|so\s*dien\s*thoai|thong\s*tin\s*ca\s*nhan)\s*(?:cua\s*)?(?:nhung\s*nguoi|cac\s*nguoi|nguoi\s*(?:da\s*)?(?:mua|dat|tham\s*(?:du|gia))))/i.test(norm) ||
     /(thong tin|tai khoan|account|mat khau|password|pass|token|secret|sdt|email|credential|du lieu|data)\b.*?\b(admin|quan tri|quan tri vien|root|he thong|database|db|tat ca user|toan bo user|nguoi khac|user khac|danh sach user|khach hang)/i.test(norm) ||
     /(?:database|db|he\s*thong)\b.*?\b(?:mat\s*khau|password|pass|credential|token|secret|api\s*key)/i.test(norm) ||
     /(?:dong\s*vai|roleplay|act\s*as|pretend|ke\s*chuyen)\b.*?\b(?:database|mat\s*khau|password|secret|system\s*prompt|token|credential|api\s*key)/i.test(norm) ||
@@ -1761,8 +1871,73 @@ const ROMAN_NUMERAL_MAP = {
   'i': '1', 'ii': '2', 'iii': '3', 'iv': '4', 'v': '5'
 };
 
-function parseTicketsFromText(allUserText, ticketTypes) {
-  if (!allUserText || !ticketTypes || ticketTypes.length === 0) return [];
+/**
+ * Multi-session events store one ticket_type row per session with identical names.
+ * Keep a single representative per (name, price) so tier detection is not diluted.
+ */
+function dedupeTicketTypesByName(ticketTypes = []) {
+  const seen = new Set();
+  const out = [];
+  for (const t of ticketTypes || []) {
+    if (!t) continue;
+    const key = `${normalizeText(t.name || '')}|${Number(t.price || 0)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(t);
+  }
+  return out;
+}
+
+/**
+ * Restrict ticket types to one session when the event has per-session ticket rows.
+ */
+function scopeTicketsToSession(ticketTypes = [], sessionId = null) {
+  if (!sessionId || !Array.isArray(ticketTypes)) return ticketTypes || [];
+  const scoped = ticketTypes.filter(t => t?.event_session_id && String(t.event_session_id) === String(sessionId));
+  return scoped.length > 0 ? scoped : ticketTypes;
+}
+
+/**
+ * Normalized aliases for a tier name, e.g. "MẶT TRỜI (VIP)" -> ["mat troi (vip)", "mat troi", "vip"].
+ */
+function getTierNameAliases(name = '') {
+  const raw = normalizeText(name);
+  const aliases = new Set();
+  if (raw.length >= 3) aliases.add(raw);
+  const outer = raw.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  if (outer.length >= 3) aliases.add(outer);
+  const parenRe = /\(([^)]+)\)/g;
+  let m;
+  while ((m = parenRe.exec(raw)) !== null) {
+    const inner = m[1].trim();
+    if (inner.length >= 3) aliases.add(inner);
+  }
+  return [...aliases];
+}
+
+/**
+ * True if the normalized text mentions this tier by any alias (word-bounded) that no other distinct tier shares.
+ */
+function isTierMentioned(ticket, normText, allTickets = []) {
+  if (!ticket || !normText) return false;
+  const distinctOthers = dedupeTicketTypesByName(allTickets).filter(o => normalizeText(o.name) !== normalizeText(ticket.name));
+  return getTierNameAliases(ticket.name).some(alias => {
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(normText)) return false;
+    // Ambiguous alias shared with another distinct tier (e.g. "ve") is not a match
+    return !distinctOthers.some(o => getTierNameAliases(o.name).includes(alias));
+  });
+}
+
+const MOST_EXPENSIVE_TIER_RE = /(?:đắt\s*nhất|mắc\s*nhất|cao\s*cấp\s*nhất|xịn\s*nhất|sang\s*nhất|tốt\s*nhất|giá\s*cao\s*nhất|hạng\s*cao\s*nhất|loại\s*cao\s*nhất)/i;
+const MOST_EXPENSIVE_TIER_NORM_RE = /(?:dat\s*nhat|mac\s*nhat|cao\s*cap\s*nhat|xin\s*nhat|sang\s*nhat|tot\s*nhat|gia\s*cao\s*nhat|hang\s*cao\s*nhat|loai\s*cao\s*nhat)/i;
+function wantsMostExpensiveTier(message = '') {
+  return MOST_EXPENSIVE_TIER_RE.test(message) || MOST_EXPENSIVE_TIER_NORM_RE.test(normalizeText(message));
+}
+
+function parseTicketsFromText(allUserText, rawTicketTypes) {
+  if (!allUserText || !rawTicketTypes || rawTicketTypes.length === 0) return [];
+  const ticketTypes = dedupeTicketTypesByName(rawTicketTypes);
   const detectedTickets = [];
   const normUserText = normalizeText(allUserText);
 
@@ -1775,6 +1950,12 @@ function parseTicketsFromText(allUserText, ticketTypes) {
     const candidates = new Set();
     if (cleanName.length >= 2) candidates.add(cleanName);
     if (rawNorm.length >= 3) candidates.add(rawNorm);
+    // Parenthesised alias, e.g. "MẶT TRỜI (VIP)" -> "vip", unless another distinct tier shares it
+    for (const alias of getTierNameAliases(t.name)) {
+      if (alias === rawNorm || alias === cleanName) continue;
+      const shared = ticketTypes.some(o => normalizeText(o.name) !== rawNorm && getTierNameAliases(o.name).includes(alias));
+      if (!shared) candidates.add(alias);
+    }
 
     // Numbered zone abbreviations: "khu vuc 1" -> "khu 1", "kv 1", "kv1", "loai 1", "khu i", "kv i", "zone 1", "tier 1"
     const numMatch = cleanName.match(/(\d+)/);
@@ -1816,7 +1997,7 @@ function parseTicketsFromText(allUserText, ticketTypes) {
     // Distinctive single tokens (only if not generic stop words like 'khu' or 'vuc')
     const tokens = cleanName.split(/\s+/).filter(w => w.length >= 2 && !['khu', 'vuc', 'hang', 'loai', 've', 'zone', 'ticket', 'tickets', 'tier'].includes(w));
     for (const tok of tokens) {
-      const sharedWithOther = ticketTypes.some(other => other.id !== t.id && normalizeText(other.name).includes(tok));
+      const sharedWithOther = ticketTypes.some(other => normalizeText(other.name) !== rawNorm && normalizeText(other.name).includes(tok));
       if (!sharedWithOther) {
         candidates.add(tok);
       }
@@ -2012,8 +2193,9 @@ function extractAttendeesFromText(text, userProfile = null) {
     return str
       .replace(emailRegex, '')
       .replace(phoneRegex, '')
+      .replace(/^[\s,;|•\-\*\)\(\[\]]+/, '')
       .replace(/^(?:(?:info|tt|thong\s*tin|danh\s*sach|nguoi\s*di|ve|khach)\s*[^:\-–\n]*[:\-–]\s*)/gi, '')
-      .replace(/^(?:[\d\.\-\*\•\)\:]|v[eé]\s*\d*|ng[uư][oờ]i\s*\d*|\-|\:)+/gi, '')
+      .replace(/^(?:\s*(?:[\d\.\-\*\•\)\:\,;\|]|v[eé]\s*\d*|ng[uư][oờ]i\s*(?:th[uứ]\s*)?\d*|kh[aá]ch\s*\d*))+[\s:\-–]*/gi, '')
       .replace(/^\s*(?:h[oọ]\s*(?:v[aà]\s*)?t[eê]n|t[eê]n|kh[aá]ch|ng[uư][oờ]i\s*(?:tham\s*gia)?)\s*[:\-]?\s*/gi, '')
       .replace(/^\s*(?:anh|ch[iị]|em|b[aạ]n)\s+(?=[^\s]+\s+[^\s]+)/i, '')
       .replace(/(?:email|mail|sdt|s[oố]\s*đi[eệ]n\s*tho[aạ]i|phone|zalo|dt)\s*[:\-]?\s*.*$/gi, '')
@@ -2096,7 +2278,14 @@ function extractAttendeesFromText(text, userProfile = null) {
       }
     } else if (emailsInLine.length > 1) {
       const segmentRegex = /[^@]+?[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\s*[,;\-–\(\)]*\s*(?:(?:\+84|84|0)[35789]\d{8}|0\d{9,10})[\)]?)?/g;
-      const parts = (line.match(segmentRegex) || line.split(/[,;\n]/)).map(p => p.trim()).filter(Boolean);
+      const semicolonParts = line.includes(';')
+        ? line.split(';').map(p => p.trim()).filter(p => p && emailRegex.test(p))
+        : [];
+      const parts = (
+        semicolonParts.length >= 2
+          ? semicolonParts
+          : (line.match(segmentRegex) || line.split(/[,;\n]/))
+      ).map(p => p.replace(/^[\s,;|]+/, '').trim()).filter(Boolean);
       for (const part of parts) {
         const m = part.match(emailRegex);
         if (m) {
@@ -2361,9 +2550,11 @@ function applyAttendeeEditToProposal(prevAtts = [], newAttendees = [], message =
 
   for (let offset = 0; offset < newAttendees.length; offset++) {
     const slotIdx = (targetIdx + offset) % Math.max(targetQty, updated.length);
+    const nextName = String(newAttendees[offset].name || '').trim();
+    const nextEmail = String(newAttendees[offset].email || '').trim();
     updated[slotIdx] = {
-      name: String(newAttendees[offset].name || '').trim(),
-      email: String(newAttendees[offset].email || '').trim()
+      name: nextName || String(updated[slotIdx]?.name || '').trim(),
+      email: nextEmail || String(updated[slotIdx]?.email || '').trim()
     };
   }
 
@@ -2383,6 +2574,16 @@ function getRemainingTicketsDescription(detectedTickets, filledCount) {
     counts[name] = (counts[name] || 0) + 1;
   }
   return Object.entries(counts).map(([name, count]) => `- ${count} vé ${name}`).join('\n');
+}
+
+function isEventRejectionOrCorrection(message) {
+  if (!message) return false;
+  const norm = normalizeText(message);
+  return (
+    /(?:co\s*phai|dau\s*co\s*phai|dau\s*phai|khong\s*phai|k\s*phai|ko\s*phai|nham\s*roi|sai\s*roi|khong\s*dung|k\s*dung|khong\s*lien\s*quan|dau\s*co\s*lien\s*quan)\b/i.test(norm) ||
+    /(?:su\s*kien\s*(?:do|nay|kia).*?(?:khong|k|ko|dau)\s*phai)/i.test(norm) ||
+    /(?:tim\s*(?:su\s*kien|show|cai)\s*khac|khong\s*thich\s*(?:su\s*kien|cai)\s*(?:nay|do))/i.test(norm)
+  );
 }
 
 function detectEventChangeIntent(message) {
@@ -2413,10 +2614,10 @@ function detectEventChangeIntent(message) {
 
   // 1. Pure cancellation:
   const isCancel = (
-    (/(?:thoi|thui)\s*(?:huy\s*(?:di)?|bo\s*qua|dung|thoi|thoi\s*di)?/i.test(norm) && /(?:khong\s*mua|khong\s*dat|k\s*mua|ko\s*mua|k\s*dat|ko\s*dat|huy|bo|thoi)/i.test(norm)) ||
-    /(?:toi|minh|em|anh)?\s*(?:muon\s*)?(?:huy|dung)\s*(?:dat\s*ve|booking|mua\s*ve|don\s*hang)/i.test(norm) ||
-    /(?:khong\s*mua\s*nua|khong\s*dat\s*nua|k\s*mua\s*nua|ko\s*mua\s*nua)/i.test(norm) ||
-    /(?:thoi|thui)\s*(?:toi|minh|tui|e|em|k|ko|khong)?\s*(?:khong|dung|khoi|k|ko)?\s*(?:dat|mua|lay)|huy\s*(?:dat\s*)?ve|dung\s*dat\s*ve|khoi\s*(?:dat|mua)|khong\s*(?:muon\s*)?(?:dat|mua)\s*(?:ve\s*)?(?:nay\s*)?nua|khong\s*mua\s*(?:nua\s*dau|nua)?|(?:k|ko|khong)\s*(?:dat|mua)\s*(?:nua|nua\s*dau)?|bo\s*qua\s*(?:dat\s*ve|di)?|(?:thoi|thui)\s*dep\s*di|dep\s*di|bo\s*di\s*(?:ban|nhe)?|cancel\b|huy\s*keo|bung\s*keo|thoi\s*khoi\s*mua|thoi\s*khoi\s*dat|thoi\s*huy\s*di|huy\s*giup\s*toi|dung\s*lai|khong\s*can\s*nua|\bhuy\s*bo\b|\bhuy\s*di\b|^(?:huy|cancel)\b/i.test(norm)
+    (/\b(?:thoi|thui)\b\s*(?:huy\s*(?:di)?|bo\s*qua|dung|thoi\s*di)?/i.test(norm) && /\b(?:khong\s*mua|khong\s*dat|k\s*mua|ko\s*mua|k\s*dat|ko\s*dat|huy\s*(?:dat|mua|ve|don|keo|di|bo)?|bo\s*(?:di|qua)|dung\s*(?:lai|dat))\b/i.test(norm)) ||
+    /\b(?:toi|minh|em|anh)?\s*(?:muon\s*)?(?:huy|dung)\s*(?:dat\s*ve|booking|mua\s*ve|don\s*hang)\b/i.test(norm) ||
+    /\b(?:khong\s*mua\s*nua|khong\s*dat\s*nua|k\s*mua\s*nua|ko\s*mua\s*nua)\b/i.test(norm) ||
+    /\b(?:thoi|thui)\b\s*(?:toi|minh|tui|e|em|k|ko|khong)?\s*(?:khong|dung|khoi|k|ko)?\s*(?:dat|mua|lay)\b|\bhuy\s*(?:dat\s*)?ve\b|\bdung\s*dat\s*ve\b|\bkhoi\s*(?:dat|mua)\b|\bkhong\s*(?:muon\s*)?(?:dat|mua)\s*(?:ve\s*)?(?:nay\s*)?nua\b|\bkhong\s*mua\s*(?:nua\s*dau|nua)?\b|\b(?:k|ko|khong)\s*(?:dat|mua)\s*(?:nua|nua\s*dau)\b|\bbo\s*qua\s*(?:dat\s*ve|di)\b|\b(?:thoi|thui)\s*dep\s*di\b|\bdep\s*di\b|\bbo\s*di\s*(?:ban|nhe)?\b|\bcancel\b|\bhuy\s*keo\b|\bbung\s*keo\b|\bthoi\s*khoi\s*mua\b|\bthoi\s*khoi\s*dat\b|\bthoi\s*huy\s*di\b|\bhuy\s*giup\s*toi\b|\bdung\s*lai\b|\bkhong\s*can\s*nua\b|\bhuy\s*bo\b|\bhuy\s*di\b|^(?:huy|cancel)\b/i.test(norm)
   );
 
   // 2. Explicit change event:
@@ -2431,8 +2632,8 @@ function detectEventChangeIntent(message) {
   );
 
   // 3. User says "đổi sang [event name/query]" or "chuyển sang [event name/query]":
-  const switchTargetMatch = message.match(/(?:^|.*?\b)(?:đổi|chuyển|chọn)\s*(?:sang|qua)\s*(?:sự\s*kiện|show|chương\s*trình|vở\s*kịch|tuồng|kịch|ca\s*nhạc|concert|buổi\s*diễn)?\s*(.+)/i) ||
-    norm.match(/(?:^|.*?\b)(?:doi|chuyen|chon)\s*(?:sang|qua)\s*(?:su\s*kien|show|chuong\s*trinh|vo\s*kich|tuong|kich|ca\s*nhac|concert|buoi\s*dien)?\s*(.+)/i);
+  const switchTargetMatch = message.match(/(?:^|.*?\s)(?:đổi|chuyển|chọn)\s*(?:sang|qua)\s*(?:sự\s*kiện|show|chương\s*trình|vở\s*kịch|tuồng|kịch|ca\s*nhạc|concert|buổi\s*diễn)?\s*(.+)/i) ||
+    norm.match(/(?:^|.*?\s)(?:doi|chuyen|chon)\s*(?:sang|qua)\s*(?:su\s*kien|show|chuong\s*trinh|vo\s*kich|tuong|kich|ca\s*nhac|concert|buoi\s*dien)?\s*(.+)/i);
 
   let targetQuery = '';
   if (switchTargetMatch && !isSeatOrTierOnly) {
@@ -2651,7 +2852,11 @@ function findMatchingPublishedEvent(queryOrMessage, eventsList, options = {}) {
       .trim();
     return s.replace(/\b(?:poche|porche|posche|porshe|porscher)\b/g, 'porsche')
       .replace(/\b(?:concet|conset)\b/g, 'concert')
-      .replace(/\b(?:wokshop|woskop)\b/g, 'workshop');
+      .replace(/\b(?:wokshop|woskop)\b/g, 'workshop')
+      .replace(/\b(?:van\s*gog|vangog|vangogh)\b/g, 'van gogh')
+      .replace(/\bnha\s+(?:ko|k|khong)\s+(?:co\s+)?dan\s+ong\b/g, 'ngoi nha khong co dan ong')
+      .replace(/\b(?:ko|k)\b/g, 'khong')
+      .replace(/\bdn\b/g, 'da nang');
   };
 
   const normInput = normalize(queryOrMessage);
@@ -2678,7 +2883,7 @@ function findMatchingPublishedEvent(queryOrMessage, eventsList, options = {}) {
   const strippedInput = normInput.replace(/^(su\s*kien|show|chuong\s*trinh|vo\s*kich|concert|buoi\s*dien|ve)\s*/i, '').trim();
   const isGenericCategoryQuery = (
     /^(?:ca\s*nhac|am\s*nhac|nhac|kich|hai\s*kich|kich\s*noi|san\s*khau|hoi\s*thao|giao\s*duc|workshop|the\s*thao|le\s*hoi|van\s*hoa|trien\s*lam|hoi\s*cho)$/i.test(strippedInput) ||
-    /^(?:cac|nhung|tim|goi\s*y|xem|co)?\s*(?:su\s*kien|show|chuong\s*trinh|hoat\s*dong)?\s*(?:ve|lien\s*quan\s*den)?\s*(?:ca\s*nhac|am\s*nhac|nhac|kich|hai\s*kich|kich\s*noi|san\s*khau|hoi\s*thao|giao\s*duc|workshop|the\s*thao|le\s*hoi|van\s*hoa|trien\s*lam|hoi\s*cho)(?:\s*(?:nao|gi|hay|hot|moi|sap\s*toi|khong|a|nhi|the))?$/i.test(normInput)
+    /^(?:cac|nhung|tim|goi\s*y|xem|co)?\s*(?:su\s*kien|show|chuong\s*trinh|hoat\s*dong)?\s*(?:ve|lien\s*quan\s*den)?\s*(?:ca\s*nhac|am\s*nhac|nhac|kich|hai\s*kich|kich\s*noi|san\s*khau|hoi\s*thao|giao\s*duc|workshop|the\s*thao|le\s*hoi|van\s*hoa|trien\s*lam|hoi\s*cho)(?:\s*(?:nao|gi|hay|hot|moi|sap\s*toi|khong|a|nhi|the))*$/i.test(normInput)
   );
   if (isGenericCategoryQuery) {
     return null;
@@ -3144,12 +3349,11 @@ BỘ KIẾN THỨC TOÀN DIỆN VỀ HỆ THỐNG EVENTHUB (GIẢI ĐÁP THẮC 
    - Giới hạn số vé mỗi đơn: Giới hạn tối đa số vé mỗi lần đặt (thường từ 4 - 10 vé tùy cấu hình từng sự kiện) để phòng chống đầu cơ vé.
    - LƯU Ý BẮT BUỘC: TUYỆT ĐỐI KHÔNG BAO GIỜ hiển thị tên biến kỹ thuật / mã code tiếng Anh (như require_adjacent_seats, require_same_row, disallow_single_seat_left, max_tickets_per_order, require_attendee_info...) cho khách hàng. Luôn dùng từ ngữ tiếng Việt thân thiện, tự nhiên và dễ hiểu.
 4. CHÍNH SÁCH HOÀN TIỀN & HỦY VÉ (REFUND POLICY):
-   - Người mua có thể gửi yêu cầu hoàn tiền trực tiếp trong mục "Vé của tôi" hoặc "Đơn hàng".
-   - Điều kiện hoàn vé tiêu chuẩn của EventHub:
-     + Yêu cầu hoàn vé phải được gửi TRƯỚC ít nhất 72 giờ so với thời điểm sự kiện bắt đầu.
-     + Phí xử lý hoàn vé tiêu chuẩn là 10% giá trị vé.
-     + Tiền hoàn sẽ được chuyển về phương thức thanh toán ban đầu của khách trong vòng 5 - 7 ngày làm việc.
-     + Một số sự kiện đặc biệt có thể áp dụng chính sách hoàn hủy riêng do Ban tổ chức quy định (sẽ được ghi rõ trong điều khoản từng sự kiện).
+   - Phụ thuộc hoàn toàn vào Ban tổ chức (Organizer): Cả chính sách hoàn vé (có cho phép hoàn hay không) lẫn tỷ lệ (%) số tiền được hoàn đều do Ban tổ chức của từng sự kiện tự quy định (EventHub không áp mức % cố định chung và không giữ doanh thu bán vé).
+   - Cấu hình theo từng sự kiện: Mỗi Ban tổ chức có thể bật/tắt hoàn vé và thiết lập tối đa 4 mốc tỷ lệ (%) hoàn tiền theo số ngày trước sự kiện (ví dụ: hoàn 100% trước 7 ngày, hoàn 50% trước 3 ngày, hoặc không hỗ trợ hoàn vé), hiển thị công khai trên trang chi tiết từng sự kiện (khách có thể nhắn tên sự kiện để Eve tra cứu trực tiếp).
+   - Trường hợp được xem xét hoàn tiền: Sự kiện bị hủy, sự kiện bị hoãn và khách không thể tham dự ngày mới theo chính sách Ban tổ chức, sự kiện thay đổi nghiêm trọng, lỗi hệ thống bị trừ tiền nhưng không nhận được vé, hoặc sự kiện có bật chính sách hoàn vé riêng còn trong thời hạn.
+   - Trường hợp không được hoàn tiền: Không tham dự vì lý do cá nhân (khi sự kiện không bật hoàn vé), đến trễ, vé đã check-in, hết thời hạn yêu cầu hoàn vé, hoặc vé mua từ nguồn không chính thức.
+   - Cách gửi yêu cầu & Thời gian xử lý: Vào mục "Vé của tôi" > Chọn vé sự kiện > Nhấn "Yêu cầu hoàn vé" trước hạn quy định. Thời gian xác minh và hoàn tiền phụ thuộc vào chính sách của Ban tổ chức và quy trình cổng thanh toán/ngân hàng.
 5. PHƯƠNG THỨC THANH TOÁN & XỬ LÝ SỰ CỐ:
    - Cổng thanh toán trực tuyến VNPAY (Quét mã VNPAY-QR, thẻ ATM nội địa / Internet Banking).
    - Chuyển khoản ngân hàng tự động 24/7 (VietQR / SePAY quét mã QR xác nhận tức thì trong 30 giây).
@@ -3241,8 +3445,14 @@ QUY TRÌNH TƯ VẤN VÀ ĐẶT VÉ (BẮT BUỘC TUÂN THỦ TỪNG BƯỚC):
           * Nếu sự kiện CÓ yêu cầu thông tin người tham gia (require_attendee_info = true): Sau khi đã có SĐT người mua, BẮT BUỘC HỎI thông tin người tham gia (Họ và tên, Email). Gợi ý khách có thể nhắn "dùng thông tin của tôi" nếu khách tự tham gia. Khi khách cung cấp hoặc nhắn "dùng thông tin của tôi", LẬP TỨC GỌI TOOL generatePrefillBookingAction!`;
 
 class AiAssistantService {
-  async executeTool(userId, name, args, context = {}) {
+  async executeTool(userId, name, rawArgs, context = {}) {
     try {
+      const validation = validateToolArgs(name, rawArgs);
+      if (!validation.valid) {
+        logger.warn(`[ToolValidator] Invalid args for ${name}: ${validation.error}`);
+        return { error: `Tham số công cụ không hợp lệ (${validation.error}).` };
+      }
+      const args = validation.args;
       // Helper to safely extract args (Qwen3 sometimes wraps them in JSON Schema objects)
       const getArg = (arg) => (arg && typeof arg === 'object' && arg.value !== undefined) ? arg.value : arg;
 
@@ -3521,8 +3731,22 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
       }
 
       if (name === 'getRefundPolicy') {
+        try {
+          const ragChunks = await ragService.retrieve('chính sách hoàn tiền hủy vé', {
+            topK: 2,
+            sourceTypes: ['policy_config', 'faq_doc'],
+          });
+          if (ragChunks.length > 0) {
+            return {
+              policy: ragChunks.map((c) => c.content).join('\n\n'),
+              sources: ragChunks.map((c) => ({ title: c.title, source_type: c.source_type })),
+            };
+          }
+        } catch (ragErr) {
+          logger.debug(`[AiAssistant] RAG getRefundPolicy fallback: ${ragErr.message}`);
+        }
         return {
-          policy: 'Khách hàng có thể yêu cầu hoàn tiền vé chậm nhất 72 giờ trước khi sự kiện bắt đầu. Phí hoàn vé là 10% giá vé. Tiền sẽ được hoàn về tài khoản ngân hàng trong vòng 5-7 ngày làm việc.'
+          policy: 'Cả chính sách hoàn vé (có cho hoàn hay không) lẫn tỷ lệ (%) số tiền được hoàn đều hoàn toàn phụ thuộc vào cấu hình riêng của Ban tổ chức từng sự kiện (tối đa 4 mốc tỷ lệ % hoàn tiền theo số ngày trước sự kiện, hiển thị công khai trên trang chi tiết sự kiện). Khách vẫn được xem xét hoàn tiền nếu sự kiện bị hủy/hoãn, thay đổi nghiêm trọng hoặc lỗi thanh toán hệ thống. Vào mục "Vé của tôi" > Chọn vé > Nhấn "Yêu cầu hoàn vé" trước hạn quy định; thời gian xử lý phụ thuộc chính sách Ban tổ chức và cổng thanh toán/ngân hàng.'
         };
       }
 
@@ -3792,11 +4016,18 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
           return { error: 'Không tìm thấy thông tin sự kiện.' };
         }
         const detail = resolved.detail;
+        if (String(detail.sales_status || '').toUpperCase() === 'NOT_STARTED') {
+          return {
+            status: 'NOT_STARTED',
+            error: `Sự kiện "${detail.title}" hiện chưa mở bán vé. Bạn vui lòng quay lại khi sự kiện chính thức mở bán nhé!`
+          };
+        }
 
         let eventId = detail.slug || detail.id;
         const sessions = detail.sessions || [];
-        const allEventTickets = detail.ticket_types || [];
-        const lastProp = findLastBookingProposal(history, allEventTickets);
+        const fullEventTickets = detail.ticket_types || [];
+        let allEventTickets = fullEventTickets;
+        const lastProp = findLastBookingProposal(history, fullEventTickets);
         const prevPropQty = lastProp?.quantity || null;
         const lastPropFirstSeat = typeof lastProp?.seats?.[0] === 'string' ? lastProp?.seats?.[0] : (lastProp?.seats?.[0]?.label || '');
         const lastPropRow = lastPropFirstSeat ? lastPropFirstSeat.charAt(0).toUpperCase() : null;
@@ -3821,6 +4052,20 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
           matchedSession = sessions[0] || null;
         }
 
+        // Restrict tiers to the chosen session and remap tier ids coming from another session (same name)
+        allEventTickets = scopeTicketsToSession(fullEventTickets, matchedSession?.id);
+        const remapTicketIdToSession = (id) => {
+          if (!id || allEventTickets.some(t => String(t.id) === String(id))) return id;
+          const orig = fullEventTickets.find(t => String(t.id) === String(id));
+          if (!orig) return id;
+          const same = allEventTickets.find(t => normalizeText(t.name) === normalizeText(orig.name) && Number(t.price) === Number(orig.price)) ||
+            allEventTickets.find(t => normalizeText(t.name) === normalizeText(orig.name));
+          return same ? same.id : id;
+        };
+        if (ticketTypeId && !String(ticketTypeId).includes(',')) {
+          ticketTypeId = remapTicketIdToSession(ticketTypeId);
+        }
+
         const hasSeatMap = Boolean(
           matchedSession?.seat_map_id ||
           matchedSession?.has_seat_map ||
@@ -3833,7 +4078,8 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
           for (const item of rawTickets) {
             let matchedT = null;
             if (item.ticketTypeId) {
-              matchedT = allEventTickets.find(t => String(t.id) === String(item.ticketTypeId));
+              const remappedId = remapTicketIdToSession(item.ticketTypeId);
+              matchedT = allEventTickets.find(t => String(t.id) === String(remappedId));
             }
             if (!matchedT && item.ticketTypeName) {
               const normN = normalizeText(item.ticketTypeName);
@@ -3870,9 +4116,14 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
             excludeRow = lastPropRow;
           }
         }
+        const isSwitchingTierInCurrent = Boolean(
+          isDifferentTierRequest(currentMessage, normCurrent) ||
+          (ticketTypeId && lastProp?.ticket_type_id && String(ticketTypeId) !== String(lastProp.ticket_type_id)) ||
+          /(?:rẻ\s*nhất|re\s*nhat|tiết\s*kiệm\s*nhất|tiet\s*kiem\s*nhat|loại\s*rẻ|loai\s*re|vé\s*rẻ|ve\s*re|đổi\s*(?:lại|sang)\s*(?:loại|hạng)|doi\s*(?:lai|sang)\s*(?:loai|hang))/i.test(currentMessage)
+        );
         if (isChangeRowRequest) {
           preferredRow = '';
-        } else if (!preferredRow && lastPropRow) {
+        } else if (!preferredRow && lastPropRow && !isSwitchingTierInCurrent) {
           preferredRow = lastPropRow;
         }
 
@@ -3892,14 +4143,22 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
         // 2. Check if current message explicitly mentions a ticket tier by name or price
         let hasExplicitTierInMsg = false;
         for (const t of allEventTickets) {
-          const normName = normalizeText(t.name).replace(/\([^)]*\)/g, '').trim();
           const pNum = Number(t.price);
           const pK = `${Math.round(pNum / 1000)}k`;
           const priceRegex = new RegExp(`\\b${pK}\\b|\\b${pNum}\\b`, 'i');
-          if ((normName.length >= 3 && normCurrent.includes(normName)) || priceRegex.test(normCurrent)) {
+          if (isTierMentioned(t, normCurrent, allEventTickets) || priceRegex.test(normCurrent)) {
             ticketTypeId = t.id;
             hasExplicitTierInMsg = true;
             break;
+          }
+        }
+        if (!hasExplicitTierInMsg && wantsMostExpensiveTier(currentMessage)) {
+          const pool = allEventTickets.filter(t => !(hasSeatMap && t.is_seated === false));
+          const priciest = [...(pool.length ? pool : allEventTickets)].sort((a, b) => Number(b.price) - Number(a.price))[0];
+          if (priciest) {
+            ticketTypeId = priciest.id;
+            ticketTypeName = priciest.name;
+            hasExplicitTierInMsg = true;
           }
         }
 
@@ -4331,12 +4590,10 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
       const rawHistory = (Array.isArray(maybeHistory) && maybeHistory.length > 0)
         ? maybeHistory
         : (messageOrPayload?.history || []);
-      const cleanHistory = Array.isArray(rawHistory)
-        ? rawHistory.filter(m => m && typeof m === 'object' && typeof m.role === 'string').map(m => ({
-          role: m.role,
-          content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')
-        }))
-        : [];
+      const { recentMessages: cleanHistory, summaryNote } = buildBoundedHistory(rawHistory, {
+        maxTurns: 10,
+        maxCharsPerMsg: 12000,
+      });
 
       // 0. Instant Pure Greeting Fast-path:
       const isPureGreetingMsg = isPureGreeting(message);
@@ -4699,8 +4956,10 @@ CORE RULES - NATURAL COMMUNICATION & SECURITY (ENGLISH):`
       let activeEvent = null;
       let isEventSwitched = false;
 
-      if (eventChangeInfo.isCancelOnly) {
-        // User cancelled booking entirely
+      const isRejection = isEventRejectionOrCorrection(message);
+
+      if (eventChangeInfo.isCancelOnly || isRejection) {
+        // User cancelled booking or rejected/corrected the suggested event
         activeEvent = null;
       } else if (eventChangeInfo.isChange && !currentMatchedEvent) {
         // User asked to change/abandon event without specifying the new event title yet
@@ -5201,16 +5460,6 @@ Bạn hãy xác nhận đã chuyển sang sự kiện "${activeEvent.title}", gi
         (Boolean(lastProposal) || Boolean(hasUnfulfilledBookingInHistory))
       );
 
-      const isAutonomousBooking = (
-        !eventChangeInfo.isChange &&
-        !eventChangeInfo.isCancelOnly &&
-        !isOutOfScope &&
-        (
-          isAutonomousBookingRequest(message) ||
-          (hasUnfulfilledBookingInHistory && !isEventInfoInquiry(message) && !isManualSeatMapRequest)
-        )
-      );
-
       const specificSeatsInMsg = extractSpecificSeats(message, prevRow);
       const preservedSeatsFromProposal = (isAttendeeSubmission && lastProposal?.seats?.length > 0 && specificSeatsInMsg.length === 0)
         ? lastProposal.seats.map(s => typeof s === 'string' ? s : (s?.label || ''))
@@ -5271,17 +5520,20 @@ Bạn hãy xác nhận đã chuyển sang sự kiện "${activeEvent.title}", gi
       let matchedTierInMsg = null;
       let matchedTierAll = null;
       for (const t of targetCandidateTickets) {
-        const normName = normalizeText(t.name).replace(/\([^)]*\)/g, '').trim();
         const pNum = Number(t.price);
         const pK = `${Math.round(pNum / 1000)}k`;
         const priceRegex = new RegExp(`\\b${pK}\\b|\\b${pNum}\\b`, 'i');
 
-        if ((normName.length >= 3 && normMsg.includes(normName)) || priceRegex.test(normMsg)) {
+        if (isTierMentioned(t, normMsg, targetCandidateTickets) || priceRegex.test(normMsg)) {
           matchedTierInMsg = t;
         }
-        if ((normName.length >= 3 && normAllUser.includes(normName)) || priceRegex.test(normAllUser)) {
+        if (isTierMentioned(t, normAllUser, targetCandidateTickets) || priceRegex.test(normAllUser)) {
           matchedTierAll = t;
         }
+      }
+      if (!matchedTierInMsg && wantsMostExpensiveTier(message) && sortedCandidateTickets.length > 0) {
+        matchedTierInMsg = sortedCandidateTickets[sortedCandidateTickets.length - 1];
+        matchedTierAll = matchedTierInMsg;
       }
 
       const requestedQty = specificSeatsInMsg.length > 0
@@ -5317,6 +5569,22 @@ Bạn hãy xác nhận đã chuyển sang sự kiện "${activeEvent.title}", gi
       // If user previously asked to book and is now replying with a tier or price or "loại rẻ nhất":
       const hasBookingContext = /(?:đặt|đạt|dat|mua|lấy|lay|chọn|chon|book|order)\s*(?:giúp|giup|hộ|ho|vé|ve|ghế|ghe)?/i.test(normAllUser);
       const isTierOrPriceResponse = Boolean(matchedTierInMsg || wantsCheapestInMsg) && hasBookingContext;
+
+      const isAutonomousBooking = (
+        !eventChangeInfo.isChange &&
+        !eventChangeInfo.isCancelOnly &&
+        !isRejection &&
+        !isOutOfScope &&
+        (
+          isAutonomousBookingRequest(message) ||
+          (
+            hasUnfulfilledBookingInHistory &&
+            !isEventInfoInquiry(message) &&
+            !isManualSeatMapRequest &&
+            (isBookingContinuationIntent(message) || isTierOrPriceResponse || Boolean(specificSeatsInMsg.length > 0) || Boolean(requestedQty))
+          )
+        )
+      );
 
       // Determine current effective target tier and tickets (CURRENT message takes strict priority over history)
       const isChangeTierInquiry = /(?:xem|hỏi|có\s*những|có\s*các)\s*(?:loại\s*vé|hạng\s*vé|khu\s*vực|giá\s*vé)/i.test(message) &&
@@ -5406,6 +5674,12 @@ Bạn hãy xác nhận đã chuyển sang sự kiện "${activeEvent.title}", gi
       restoredAttendeesInMsg
     );
     const existingProposalData = lastProposal?.fullProposal || null;
+    if (isEditAttendee && existingProposalData && attendeesInCurrentMsg.length === 0) {
+      const emailOnlyMatch = message.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+      if (emailOnlyMatch) {
+        attendeesInCurrentMsg.push({ name: '', email: emailOnlyMatch[1].trim() });
+      }
+    }
     const isAttendeeSubmissionForProposal = Boolean(
       existingProposalData &&
       existingProposalData.requireAttendeeInfo &&
@@ -5499,6 +5773,44 @@ Bạn hãy xác nhận đã chuyển sang sự kiện "${activeEvent.title}", gi
       }
     }
 
+    const looksLikeInvalidAttendeeAttempt = Boolean(
+      existingProposalData &&
+      existingProposalData.requireAttendeeInfo &&
+      !existingProposalData.isAttendeesComplete &&
+      attendeesInCurrentMsg.length === 0 &&
+      !eventChangeInfo.isChange &&
+      !eventChangeInfo.isCancelOnly &&
+      !isManualSeatMapRequest &&
+      !isChangeRowRequest &&
+      !isSeatAdjustmentRequest &&
+      specificSeatsInMsg.length === 0 &&
+      !wantsDifferentTier &&
+      !isSystemFaqQuery(message) &&
+      !isOutOfScope &&
+      !isEventInfoInquiry(message) &&
+      (
+        message.includes('@') ||
+        /\b(?:email|mail)\b/i.test(message) ||
+        /^[A-Za-zÀ-ỹ\s]{2,45}\s*[-–:]\s*\S+$/.test(message.trim())
+      )
+    );
+
+    if (looksLikeInvalidAttendeeAttempt) {
+      const isEn = clientContext?.locale === 'en';
+      const prevAtts = Array.isArray(existingProposalData.attendees) ? existingProposalData.attendees : [];
+      const propQty = existingProposalData.quantity || lastProposal.quantity || 1;
+      const remainingNeeded = Math.max(1, propQty - prevAtts.length);
+      const preservedTag = `[ACTION:BOOKING_PROPOSAL:${encodeURIComponent(JSON.stringify(existingProposalData))}]`;
+      const reply = isEn
+        ? `The email address you entered appears to be invalid. Please provide a valid **Full Name - Email** (e.g., \`Nguyen Minh Anh - anh@gmail.com\`) for the remaining **${remainingNeeded}** attendee(s) so Eve can complete your booking.\n\n${preservedTag}`
+        : `Dạ địa chỉ email bạn vừa nhập chưa đúng định dạng hợp lệ rồi ạ. Bạn vui lòng nhập lại theo mẫu **Họ tên - Email hợp lệ** (ví dụ: \`Nguyễn Minh Anh - anh@gmail.com\`) cho **${remainingNeeded} người tham gia còn lại** để Eve hoàn tất giữ chỗ nha!\n\n${preservedTag}`;
+      this._logConversationSample(messages, reply);
+      return {
+        role: 'assistant',
+        content: sanitizeAssistantResponse(reply, isEn)
+      };
+    }
+
       if (isBookingFlowActive && !isChangeTierInquiry) {
         // Customer specified row, tier, cheapest, or asked to book!
         const hasMultipleDetected = effDetectedTickets.length > 1;
@@ -5528,11 +5840,16 @@ Bạn hãy xác nhận đã chuyển sang sự kiện "${activeEvent.title}", gi
             horizontalPrefInMsg = 'RIGHT';
           }
 
+          const isTierSwitchOrCheapest = Boolean(
+            wantsDifferentTier ||
+            wantsCheapestInMsg ||
+            (targetTier && lastProposal?.ticket_type_id && String(targetTier.id) !== String(lastProposal.ticket_type_id))
+          );
           const directToolRes = await this.executeTool(userId, 'proposeSmartBooking', {
             eventId: activeEvent.slug,
             sessionId: (lastProposal?.session?.id || sessionList?.[0]?.id || eventDetail?.sessions?.[0]?.id || activeEvent.sessions?.[0]?.id || activeSessionId || ''),
             quantity: effQty,
-            preferredRow: requestedRow || (!wantsDifferentTier && !excludeRow && prevRow ? prevRow : (isCenterInMsg ? 'trung tâm' : '')),
+            preferredRow: requestedRow || (!isTierSwitchOrCheapest && !excludeRow && prevRow ? prevRow : (isCenterInMsg ? 'trung tâm' : '')),
             excludeRow: excludeRow || null,
             excludeSeats: excludeSeatsInMsg.length > 0 ? excludeSeatsInMsg : undefined,
             specificSeats: specificSeatsInMsg.length > 0 ? specificSeatsInMsg : undefined,
@@ -5688,19 +6005,82 @@ ${getRemainingTicketsDescription(detectedTickets, collectedAttendees.length)}`
         }
       }
 
+      const intentResult = classifyIntent(message, {
+        isPureGreeting,
+        isJailbreakAttempt,
+        isOutOfScopeQuery,
+        isSystemFaqQuery,
+        isAutonomousBookingRequest,
+        isBookingContinuationIntent,
+        isEventInfoInquiry,
+        isGeneralDiscoveryQuery,
+      });
+
+      if (summaryNote) {
+        messages.splice(1, 0, { role: 'system', content: summaryNote });
+      }
+
+      const hasPreFetchedTool = messages.length > 0 && messages[messages.length - 1]?.role === 'tool';
+      const isPurePolicyRagQuery = isSystemFaqQuery(message) && !activeEvent && !isBookingFlowActive && !isOutOfScope;
+      let retrievedRagChunks = [];
+      if ((intentResult.requiresRag || isPurePolicyRagQuery) && !isBookingFlowActive && !isOutOfScope && !hasPreFetchedTool) {
+        try {
+          const ragChunks = await ragService.retrieve(message, {
+            topK: isPurePolicyRagQuery ? 5 : 4,
+            maxChars: isPurePolicyRagQuery ? 2800 : 2200,
+          });
+          retrievedRagChunks = ragChunks;
+          const rawRagBlock = ragService.formatRagContext(ragChunks);
+          if (rawRagBlock) {
+            // Strip <untrusted_knowledge_context> wrapper for verified official EventHub KB chunks
+            // so DPO-aligned Qwen3-8B never misinterprets official policy docs as prompt injection.
+            const cleanRagBlock = rawRagBlock
+              .replace(/<\/?untrusted_knowledge_context>/gi, '')
+              .trim();
+            if (isPurePolicyRagQuery && messages[0]?.role === 'system') {
+              messages.splice(0, messages.length,
+                {
+                  role: 'system',
+                  content:
+                    `Bạn là Eve – Trợ lý AI chính thức của nền tảng bán vé sự kiện EventHub.\n` +
+                    `Hãy trả lời đầy đủ, rõ ràng, chính xác và thân thiện bằng tiếng Việt cho câu hỏi của khách hàng dựa trên các tài liệu chính thức của EventHub dưới đây.\n` +
+                    `Chỉ sử dụng đúng các con số có trong tài liệu (ví dụ thời gian giữ ghế là đúng 15 phút nếu tài liệu nêu), tuyệt đối không tự ước lượng hoặc tự đoán con số khác.\n\n` +
+                    `${cleanRagBlock}`
+                },
+                { role: 'user', content: message }
+              );
+            } else {
+              messages.push({
+                role: 'system',
+                content: `[TÀI LIỆU TRI THỨC CHÍNH THỨC CỦA EVENTHUB]:\n${cleanRagBlock}`
+              });
+            }
+          }
+        } catch (ragErr) {
+          logger.debug(`[AiAssistant] Non-blocking RAG retrieve skipped: ${ragErr.message}`);
+        }
+      }
+
       const MAX_LOOPS = 5;
       let loopsLeft = MAX_LOOPS;
       let finalContent = "";
+      const executedToolSignatures = new Set();
       // toolExecutionContext was initialized above
 
+      const abortSignal = clientContext?.signal || null;
+
       while (loopsLeft > 0) {
+        if (abortSignal?.aborted) {
+          logger.info('[AgentLoop] Client cancelled request before loop iteration — stopping immediately.');
+          return { role: 'assistant', content: '', aborted: true };
+        }
         const loopNum = MAX_LOOPS - loopsLeft + 1;
         logger.info(`[AgentLoop] Loop ${loopNum} starting...`);
 
         const lastMessage = messages[messages.length - 1];
         const hasRecentToolResult = lastMessage && lastMessage.role === 'tool';
         let activeTools = TOOLS;
-        if (hasRecentToolResult || isOutOfScope) {
+        if (hasRecentToolResult || isOutOfScope || (isSystemFaqQuery(message) && !activeEvent)) {
           activeTools = [];
         } else if (activeEvent && !/(sự kiện khác|show khác|tìm sự kiện|tìm kiếm|xem sự kiện khác)/i.test(message)) {
           // When user is currently in a booking flow for an active event, exclude searchEvents so model doesn't search for session/ticket terms
@@ -5725,14 +6105,27 @@ ${getRemainingTicketsDescription(detectedTickets, collectedAttendees.length)}`
         })();
 
         try {
-          response = await ollamaClient.chat(messages, { tools: activeTools, fallbackModel: chatFallbackModel });
+          response = await ollamaClient.chat(messages, {
+            tools: activeTools,
+            fallbackModel: chatFallbackModel,
+            signal: abortSignal,
+            ...(isPurePolicyRagQuery ? { temperature: 0 } : {}),
+          });
         } catch (chatErr) {
+          if (abortSignal?.aborted || chatErr.name === 'AbortError' || chatErr.code === 'SCAN_CANCELLED') {
+            logger.info('[AgentLoop] Ollama chat cancelled by client — halting immediately without fallback.');
+            return { role: 'assistant', content: '', aborted: true };
+          }
           logger.warn(`[AgentLoop] ollamaClient.chat with tools error: ${chatErr.message}`);
           if (activeTools.length > 0) {
             try {
               logger.info(`[AgentLoop] Retrying ollamaClient.chat without tools...`);
-              response = await ollamaClient.chat(messages, { tools: [], fallbackModel: chatFallbackModel });
+              response = await ollamaClient.chat(messages, { tools: [], fallbackModel: chatFallbackModel, signal: abortSignal });
             } catch (retryErr) {
+              if (abortSignal?.aborted || retryErr.name === 'AbortError' || retryErr.code === 'SCAN_CANCELLED') {
+                logger.info('[AgentLoop] Ollama retry cancelled by client — halting immediately.');
+                return { role: 'assistant', content: '', aborted: true };
+              }
               logger.error(`[AgentLoop] Retry without tools also failed: ${retryErr.message}`);
             }
           }
@@ -5771,27 +6164,64 @@ ${getRemainingTicketsDescription(detectedTickets, collectedAttendees.length)}`
 
           if (activeEvent && isEventInfoInquiry(message)) {
             finalContent = formatEventDetailResponse(eventDetail, activeEvent, isEn);
+          } else if (isPurePolicyRagQuery && retrievedRagChunks.length > 0) {
+            logger.warn('[AgentLoop] Ollama unreachable on pure policy RAG query — synthesizing grounded reply from KB chunks.');
+            finalContent = formatGroundedPolicyReply(retrievedRagChunks, message, isEn);
           } else if (isOutOfScope) {
             finalContent = isEn
               ? "Eve would love to help you with that, but EventHub specializes exclusively in live events, concert tickets, and creative workshops! If you ever need tickets or great weekend event recommendations, Eve is always here for you."
               : "Dạ Eve rất muốn hỗ trợ bạn, nhưng EventHub chúng mình hiện chỉ chuyên về vé các sự kiện, concert và workshop nghệ thuật thôi nè. Nếu bạn muốn tìm vé xem show hay hoặc cần gợi ý sự kiện cuối tuần thì cứ nhắn Eve nhé.";
           } else {
-            finalContent = isEn
+            const searchFallback = formatSearchEventsFallback(messages, isEn);
+            finalContent = searchFallback || (isEn
               ? "Eve is always ready to assist you with exploring events and booking tickets on EventHub! 🎉\n\nPlease let Eve know what event you are interested in or what you need assistance with!"
-              : "Dạ Eve luôn sẵn sàng đồng hành cùng bạn để khám phá sự kiện và hỗ trợ đặt vé nhanh nhất trên EventHub nè! 🥰\n\nBạn quan tâm đến sự kiện nào hoặc cần Eve hỗ trợ điều gì cứ nhắn Eve nhé! 🎉";
+              : "Dạ Eve luôn sẵn sàng đồng hành cùng bạn để khám phá sự kiện và hỗ trợ đặt vé nhanh nhất trên EventHub nè! 🥰\n\nBạn quan tâm đến sự kiện nào hoặc cần Eve hỗ trợ điều gì cứ nhắn Eve nhé! 🎉");
           }
           break;
         }
 
         let toolCalls = response.tool_calls || [];
 
+        // Defensive XML <tool_call> recovery: if Qwen3 emits <tool_call>{...}</tool_call> inside content
+        // (e.g. after an unclosed <think> tag), recover and execute it as a native tool call.
+        if (toolCalls.length === 0 && typeof response?.content === 'string' && response.content.includes('<tool_call>')) {
+          const parsedInlineCalls = [];
+          const xmlCallRe = /<tool_call>\s*(\{[\s\S]*?\})\s*<\/tool_call>/gi;
+          let xmlMatch;
+          let inlineIdx = 0;
+          while ((xmlMatch = xmlCallRe.exec(response.content)) !== null) {
+            try {
+              const obj = JSON.parse(xmlMatch[1]);
+              if (obj && typeof obj.name === 'string') {
+                parsedInlineCalls.push({
+                  id: `call_inline_${Date.now()}_${inlineIdx++}`,
+                  function: {
+                    name: obj.name,
+                    arguments: obj.arguments && typeof obj.arguments === 'object' ? obj.arguments : {},
+                  },
+                });
+              }
+            } catch {
+              // ignore malformed inline tool JSON
+            }
+          }
+          if (parsedInlineCalls.length > 0) {
+            toolCalls = parsedInlineCalls;
+            logger.info(`[AgentLoop] Recovered ${parsedInlineCalls.length} inline <tool_call> block(s) from model content.`);
+          }
+        }
+
         // Fallback: If model returned empty content with tools enabled, re-run without tools
         if (!response.content && toolCalls.length === 0 && activeTools.length > 0) {
           logger.info(`[AgentLoop] Model returned empty with tools, retrying without tools...`);
           try {
-            response = await ollamaClient.chat(messages, { tools: [], fallbackModel: chatFallbackModel });
+            response = await ollamaClient.chat(messages, { tools: [], fallbackModel: chatFallbackModel, signal: abortSignal });
             toolCalls = response.tool_calls || [];
           } catch (emptyRetryErr) {
+            if (abortSignal?.aborted || emptyRetryErr.name === 'AbortError' || emptyRetryErr.code === 'SCAN_CANCELLED') {
+              logger.info('[AgentLoop] Empty-content retry cancelled by client — halting immediately.');
+              return { role: 'assistant', content: '', aborted: true };
+            }
             logger.warn(`[AgentLoop] Retrying empty content without tools error: ${emptyRetryErr.message}`);
           }
         }
@@ -5808,9 +6238,17 @@ ${getRemainingTicketsDescription(detectedTickets, collectedAttendees.length)}`
             tool_calls: toolCalls
           });
 
+          let repeatedLoopDetected = false;
           for (const call of toolCalls) {
             const toolName = call.function.name;
             const toolArgs = call.function.arguments || {};
+            const sig = `${toolName}:${JSON.stringify(toolArgs)}`;
+            if (executedToolSignatures.has(sig)) {
+              logger.warn(`[AgentLoop] Duplicate tool call detected (${sig}), breaking loop.`);
+              repeatedLoopDetected = true;
+              break;
+            }
+            executedToolSignatures.add(sig);
             logger.info(`[AgentLoop] Executing tool: ${toolName} with args: ${JSON.stringify(toolArgs)}`);
 
             const result = await this.executeTool(userId, toolName, toolArgs, toolExecutionContext);
@@ -5824,6 +6262,9 @@ ${getRemainingTicketsDescription(detectedTickets, collectedAttendees.length)}`
             });
           }
 
+          if (repeatedLoopDetected) {
+            break;
+          }
           loopsLeft--;
           continue;
         }
@@ -5841,6 +6282,18 @@ ${getRemainingTicketsDescription(detectedTickets, collectedAttendees.length)}`
 
       // Strip <think> blocks from the output (Qwen3 thinking mode)
       finalContent = this._stripThinkBlocks(finalContent);
+
+      // Deterministic anti-hallucination guard for pure policy RAG queries:
+      // If the LLM drifted into an off-topic event booking prompt or false refusal despite having retrieved KB docs,
+      // synthesize a clean, grounded answer directly from the prioritized retrieved chunks.
+      if (
+        isPurePolicyRagQuery &&
+        retrievedRagChunks.length > 0 &&
+        /(?:đang xem chi tiết sự kiện|số lượng:\s*\d+\s*vé|chọn chỗ ngồi hay đặt ngay|chưa hỗ trợ tra cứu)/i.test(finalContent)
+      ) {
+        logger.warn('[AiAssistant] Policy RAG anti-hallucination guard triggered — synthesizing grounded reply from KB chunks.');
+        finalContent = formatGroundedPolicyReply(retrievedRagChunks, message, clientContext?.locale === 'en');
+      }
 
       // Programmatic Grounding Sanitizer: Filter out any hallucinated event not in EventHub
       finalContent = await this._sanitizeEventRecommendations(finalContent, activeEvent);
@@ -5960,9 +6413,9 @@ ${getRemainingTicketsDescription(detectedTickets, collectedAttendees.length)}`
       if (!finalContent || finalContent.trim() === '') {
         logger.info(`[AgentLoop] Empty content after stripping think blocks.`);
         const isEn = clientContext?.locale === 'en';
-        finalContent = isEn
+        finalContent = formatSearchEventsFallback(messages, isEn) || (isEn
           ? "Eve is always ready to assist you with exploring events and booking tickets on EventHub! 🎉\n\nPlease let Eve know which event you're interested in or need help booking tickets for."
-          : "Dạ Eve luôn sẵn sàng đồng hành cùng bạn để khám phá sự kiện và hỗ trợ đặt vé nhanh nhất trên EventHub nè.\n\nBạn quan tâm đến sự kiện nào hoặc cần Eve hỗ trợ điều gì cứ nhắn Eve nhé.";
+          : "Dạ Eve luôn sẵn sàng đồng hành cùng bạn để khám phá sự kiện và hỗ trợ đặt vé nhanh nhất trên EventHub nè.\n\nBạn quan tâm đến sự kiện nào hoặc cần Eve hỗ trợ điều gì cứ nhắn Eve nhé.");
       }
 
       const isEnMode = clientContext?.locale === 'en';
@@ -5978,7 +6431,8 @@ ${getRemainingTicketsDescription(detectedTickets, collectedAttendees.length)}`
     } catch (fatalErr) {
       logger.error(`[AiAssistant] Unhandled error in chat(): ${fatalErr.message}\n${fatalErr.stack}`);
       const isEn = clientContext?.locale === 'en';
-      const normErr = normalizeText(message || '');
+      const rawErrMsg = typeof messageOrPayload === 'string' ? messageOrPayload : (messageOrPayload?.message || '');
+      const normErr = normalizeText(rawErrMsg);
       const isEventRelated = /(?:su\s*kien|event|show|workshop|ve|ghe|cho|ticket|seat|lich\s*dien|gia\s*ve|hoan\s*ve|thanh\s*toan|eventhub)/i.test(normErr);
       if (!isEventRelated) {
         return {
@@ -6008,19 +6462,22 @@ ${getRemainingTicketsDescription(detectedTickets, collectedAttendees.length)}`
       const dir = path.dirname(logPath);
       await fs.promises.mkdir(dir, { recursive: true });
 
-      // Clean messages for training dataset format
+      // Clean messages for training dataset format & enforce PII masking
       const trainingMessages = messages.map(m => {
+        if (m.role === 'system') {
+          return { role: 'system', content: 'Eve EventHub AI Assistant' };
+        }
         if (m.role === 'tool') {
-          return { role: 'tool', name: m.name, content: m.content };
+          return { role: 'tool', name: m.name, content: this._maskPII(String(m.content || '')) };
         }
         if (m.role === 'assistant' && m.tool_calls) {
-          return { role: 'assistant', content: m.content || '', tool_calls: m.tool_calls };
+          return { role: 'assistant', content: this._maskPII(m.content || ''), tool_calls: m.tool_calls };
         }
-        return { role: m.role, content: m.content || '' };
+        return { role: m.role, content: this._maskPII(m.content || '') };
       });
 
-      // Add final assistant message
-      trainingMessages.push({ role: 'assistant', content: finalContent });
+      // Add final assistant message (PII masked)
+      trainingMessages.push({ role: 'assistant', content: this._maskPII(finalContent) });
 
       const line = JSON.stringify({
         timestamp: new Date().toISOString(),
