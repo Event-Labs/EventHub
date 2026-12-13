@@ -6,6 +6,16 @@ const { sanitizeInput } = require('../../infrastructure/ai/promptSanitizer');
 
 class AiAssistantController {
   chat = async (req, res, next) => {
+    const requestStartMs = Date.now();
+    const minTypingDelayMs = 2000;
+    const abortController = new AbortController();
+    const onClientDisconnect = () => {
+      if (!res.writableEnded) {
+        logger.info('[AiAssistantController] Client closed/cancelled chat request — aborting active AI generation.');
+        abortController.abort();
+      }
+    };
+    res.on('close', onClientDisconnect);
     try {
       const userId = req.user?.sub || null;
       let { message, history, sessionId, title, eventId, eventSlug, context } = req.body;
@@ -23,13 +33,30 @@ class AiAssistantController {
         );
       }
 
+      const sanitizedHistory = Array.isArray(history)
+        ? history
+            .filter((m) => m && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant'))
+            .map((m) => ({
+              role: m.role,
+              content: sanitizeInput(
+                typeof m.content === 'string' ? m.content : '',
+                m.role === 'assistant' ? 16000 : 2000
+              ),
+            }))
+        : [];
+
       const clientContext = {
         eventId: eventId || context?.eventId || null,
         eventSlug: eventSlug || context?.eventSlug || null,
-        ...(typeof context === 'object' ? context : {})
+        ...(typeof context === 'object' ? context : {}),
+        signal: abortController.signal,
       };
 
-      const result = await aiAssistantService.chat(userId, sanitizedMessage, history, clientContext);
+      const result = await aiAssistantService.chat(userId, sanitizedMessage, sanitizedHistory, clientContext);
+
+      if (abortController.signal.aborted || result?.aborted || res.writableEnded) {
+        return;
+      }
 
       // Auto-persist conversation to database if user is authenticated and sessionId is provided
       if (userId && sessionId) {
@@ -62,8 +89,28 @@ class AiAssistantController {
         }
       }
 
+      if (process.env.NODE_ENV !== 'test') {
+        const elapsedMs = Date.now() - requestStartMs;
+        if (elapsedMs < minTypingDelayMs) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, minTypingDelayMs - elapsedMs);
+            abortController.signal.addEventListener('abort', () => {
+              clearTimeout(t);
+              resolve();
+            }, { once: true });
+          });
+        }
+      }
+
+      if (abortController.signal.aborted || res.writableEnded) {
+        return;
+      }
+
       res.status(200).json(ApiResponse.success(result, 'Chat processed'));
     } catch (err) {
+      if (abortController.signal.aborted || err.name === 'AbortError' || err.code === 'SCAN_CANCELLED' || res.writableEnded) {
+        return;
+      }
       logger.error(`[AiAssistantController] Unhandled chat error: ${err.message}\n${err.stack}`);
       res.status(200).json(
         ApiResponse.success(
@@ -74,6 +121,8 @@ class AiAssistantController {
           'Chat processed with graceful fallback',
         ),
       );
+    } finally {
+      res.off('close', onClientDisconnect);
     }
   };
 

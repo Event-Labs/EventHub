@@ -596,7 +596,7 @@ describe('EventHub AI Chatbot Comprehensive Test Suite', () => {
         title: 'Không gian Trải nghiệm Porsche tại Đà Nẵng',
         slug: 'khong-gian-trai-nghiem-porsche-tai-a-nang-mrucqut0',
         min_price: 50000,
-        sessions: [{ id: 'sess-porsche-1', start_time: '2026-07-22T00:50:00Z' }],
+        sessions: [{ id: 'sess-porsche-1', start_time: '2028-07-22T00:50:00Z' }],
         ticket_types: [{ id: 'tt-1', name: 'Khu vực 1', price: 50000, is_seated: true }]
       };
 

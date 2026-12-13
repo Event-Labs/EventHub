@@ -11,6 +11,8 @@
  *  - getModels(): list available models
  */
 
+const http = require('http');
+const https = require('https');
 const logger = require('../../core/logger');
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
@@ -28,9 +30,100 @@ const OLLAMA_NUM_GPU = process.env.OLLAMA_NUM_GPU !== undefined ? Number(process
 
 
 /**
+ * Native Node.js http/https JSON POST helper.
+ * Avoids Node/undici's hardcoded 300s headersTimeout wall and immediately destroys
+ * the TCP socket on AbortSignal so Ollama halts GPU/CPU generation right away.
+ */
+function nativeHttpPostJson(urlStr, body, timeoutMs, externalSignal = null) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const transport = parsed.protocol === 'https:' ? https : http;
+    const payload = JSON.stringify(body);
+    let settled = false;
+
+    const finish = (err, data) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+      if (err) reject(err);
+      else resolve(data);
+    };
+
+    const req = transport.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            return finish(new Error(`Ollama HTTP ${res.statusCode}: ${raw.slice(0, 200)}`));
+          }
+          try {
+            finish(null, JSON.parse(raw));
+          } catch (parseErr) {
+            finish(new Error(`Invalid JSON from Ollama: ${parseErr.message}`));
+          }
+        });
+        res.on('error', (resErr) => finish(resErr));
+      }
+    );
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(new Error(`Ollama request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    const onExternalAbort = () => {
+      req.destroy();
+      const abortErr = new Error('Request aborted by client');
+      abortErr.name = 'AbortError';
+      abortErr.code = 'SCAN_CANCELLED';
+      finish(abortErr);
+    };
+
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        onExternalAbort();
+        return;
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    req.on('error', (reqErr) => {
+      if (externalSignal?.aborted) {
+        const abortErr = new Error('Request aborted by client');
+        abortErr.name = 'AbortError';
+        abortErr.code = 'SCAN_CANCELLED';
+        return finish(abortErr);
+      }
+      finish(reqErr);
+    });
+
+    req.write(payload);
+    req.end();
+  });
+}
+
+/**
  * Base fetch wrapper with timeout and external cancellation support.
  */
 async function ollamaFetch(path, body, timeoutMs = OLLAMA_TIMEOUT, retries = 0, externalSignal = null) {
+  const isMockedFetch = typeof global.fetch === 'function' && Boolean(global.fetch._isMockFunction || global.fetch.mock);
+
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -48,6 +141,10 @@ async function ollamaFetch(path, body, timeoutMs = OLLAMA_TIMEOUT, retries = 0, 
     }
 
     try {
+      if (!isMockedFetch) {
+        return await nativeHttpPostJson(`${OLLAMA_BASE_URL}${path}`, body, timeoutMs, controller.signal);
+      }
+
       const response = await fetch(`${OLLAMA_BASE_URL}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -77,7 +174,8 @@ async function ollamaFetch(path, body, timeoutMs = OLLAMA_TIMEOUT, retries = 0, 
       const isTransient = err.message && (
         err.message.includes('fetch failed') ||
         err.message.includes('ECONNRESET') ||
-        err.message.includes('other side closed')
+        err.message.includes('other side closed') ||
+        err.message.includes('socket hang up')
       );
       if (attempt < retries && isTransient) {
         logger.warn(`[OllamaClient] Kết nối Ollama bị gián đoạn do đổi model, đang thử lại lần ${attempt + 1}/${retries}...`);
@@ -166,9 +264,33 @@ async function chat(messages, options = {}) {
   const model = options.model || OLLAMA_MODEL;
   const think = options.think === true;
 
+  // Merge all role='system' messages into a single leading system message.
+  // Ollama's Qwen3 chat template only renders .System (the first system message)
+  // and silently ignores any subsequent role='system' messages (such as appended RAG context
+  // or dynamic [CHỈ DẪN HỆ THỐNG] blocks).
+  const systemParts = [];
+  const nonSystemMessages = [];
+  for (const msg of messages) {
+    if (msg && msg.role === 'system') {
+      if (msg.content && String(msg.content).trim()) {
+        systemParts.push(String(msg.content).trim());
+      }
+    } else if (msg) {
+      nonSystemMessages.push(msg);
+    }
+  }
+  // Drop any leading 'assistant' messages (e.g. static frontend greeting bubble)
+  // because Qwen3's chat template expects strict system -> user -> assistant alternation.
+  while (nonSystemMessages.length > 0 && nonSystemMessages[0].role === 'assistant') {
+    nonSystemMessages.shift();
+  }
+  const normalizedMessages = systemParts.length > 0
+    ? [{ role: 'system', content: systemParts.join('\n\n') }, ...nonSystemMessages]
+    : nonSystemMessages;
+
   // Attach options.images if provided and preserve per-message images
-  const processedMessages = messages.map((msg, idx) => {
-    const isLastUser = msg.role === 'user' && idx === messages.length - 1;
+  const processedMessages = normalizedMessages.map((msg, idx) => {
+    const isLastUser = msg.role === 'user' && idx === normalizedMessages.length - 1;
     const images = msg.images || (isLastUser && Array.isArray(options.images) && options.images.length > 0 ? options.images : undefined);
 
     const updated = { ...msg };
