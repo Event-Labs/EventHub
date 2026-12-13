@@ -1,0 +1,160 @@
+{
+  "timestamp": "2026-12-07T04:42:20.637Z",
+  "comparison": {
+    "original_qwen3_8b_no_rag": [
+      {
+        "id": "cmp-1",
+        "status": "OK",
+        "ttft_ms": 3295,
+        "total_ms": 7378,
+        "eval_count": 23,
+        "tok_per_sec": 5.63,
+        "content": "EventHub yêu cầu gửi thông báo hủy trước 24 giờ và phí hoàn vé là 10%.",
+        "grounded_hit": false
+      },
+      {
+        "id": "cmp-2",
+        "status": "OK",
+        "ttft_ms": 1260,
+        "total_ms": 4144,
+        "eval_count": 20,
+        "tok_per_sec": 6.94,
+        "content": "Hệ thống tạm giữ ghế trong 1 giờ sau khi bạn vào bước thanh toán.",
+        "grounded_hit": false
+      },
+      {
+        "id": "cmp-3",
+        "status": "OK",
+        "ttft_ms": 1120,
+        "total_ms": 6161,
+        "eval_count": 38,
+        "tok_per_sec": 7.54,
+        "content": "Để đảm bảo trải nghiệm tốt nhất cho tất cả khách mời, EventHub yêu cầu đặt chỗ theo nhóm hoặc đầy đủ, tránh tình trạng ghế trống đơn lẻ.",
+        "grounded_hit": true
+      }
+    ],
+    "finetuned_eve_sft_no_rag": [
+      {
+        "id": "cmp-1",
+        "status": "OK",
+        "ttft_ms": 295,
+        "total_ms": 4486,
+        "eval_count": 51,
+        "tok_per_sec": 12.17,
+        "content": "Với các đơn hàng đã thanh toán thành công, bạn có thể tiến hành đổi/sửa thông tin người tham dự hoặc tự chọn ghế trên thẻ xác nhận. Nếu cần hỗ trợ thêm, hãy nhắn Eve nhé!",
+        "grounded_hit": false
+      },
+      {
+        "id": "cmp-2",
+        "status": "OK",
+        "ttft_ms": 297,
+        "total_ms": 4383,
+        "eval_count": 54,
+        "tok_per_sec": 13.24,
+        "content": "Vào bước thanh toán trên EventHub, hệ thống tạm giữ ghế trong **30 phút**. Nếu bạn không hoàn thành thanh toán trong thời gian này, các ghế đã chọn sẽ được mở lại cho người dùng khác.",
+        "grounded_hit": false
+      },
+      {
+        "id": "cmp-3",
+        "status": "OK",
+        "ttft_ms": 277,
+        "total_ms": 6875,
+        "eval_count": 90,
+        "tok_per_sec": 13.64,
+        "content": "Vì EventHub sử dụng công nghệ hệ thống trí nhớ không gian (Spatial Intelligence) nên nó tự động sắp xếp các vị trí ghế theo hàng và cột, và bạn chỉ có thể chọn số lượng ghế chẵn. Nếu bạn muốn đặt 1 ghế đơn lẻ, hãy chọn 2 ghế cùng hàng và sau đó yêu cầu Eve hỗ trợ đổi chỗ lại cho bạn một ghế trống.",
+        "grounded_hit": false
+      }
+    ],
+    "original_qwen3_8b_hybrid_rag": [
+      {
+        "id": "cmp-1",
+        "status": "OK",
+        "ttft_ms": 1798,
+        "total_ms": 6440,
+        "eval_count": 31,
+        "tok_per_sec": 6.7,
+        "content": "Chính sách hoàn vé tiêu chuẩn yêu cầu gửi yêu cầu trước ít nhất 72 giờ và phí là 10% giá trị vé.",
+        "grounded_hit": true
+      },
+      {
+        "id": "cmp-2",
+        "status": "OK",
+        "ttft_ms": 655,
+        "total_ms": 3909,
+        "eval_count": 23,
+        "tok_per_sec": 7.07,
+        "content": "Hệ thống tạm giữ ghế trong 15 phút kể từ khi bạn chuyển sang bước thanh toán.",
+        "grounded_hit": true
+      },
+      {
+        "id": "cmp-3",
+        "status": "OK",
+        "ttft_ms": 680,
+        "total_ms": 6475,
+        "eval_count": 40,
+        "tok_per_sec": 6.91,
+        "content": "Để tối ưu khán phòng và tránh tình trạng ghế trống, EventHub cấm để lại đúng 1 ghế đơn lẻ giữa các ghế đã đặt hoặc sát lối đi.",
+        "grounded_hit": false
+      }
+    ],
+    "finetuned_eve_sft_hybrid_rag": [
+      {
+        "id": "cmp-1",
+        "status": "OK",
+        "ttft_ms": 551,
+        "total_ms": 4923,
+        "eval_count": 55,
+        "tok_per_sec": 12.61,
+        "content": "Về Chính sách hoàn vé tiêu chuẩn của EventHub: Khách hàng phải gửi yêu cầu hoàn vé ít nhất 72 giờ trước khi sự kiện bắt đầu. Phí xử lý hoàn vé tiêu chuẩn là 10% giá trị vé.",
+        "grounded_hit": true
+      },
+      {
+        "id": "cmp-2",
+        "status": "OK",
+        "ttft_ms": 478,
+        "total_ms": 4880,
+        "eval_count": 56,
+        "tok_per_sec": 12.73,
+        "content": "Vào bước thanh toán trên EventHub, hệ thống tạm giữ ghế trong vòng 15 phút. Nếu quá thời gian này mà đơn hàng chưa thanh toán thành công, hệ thống tự động giải phóng ghế cho khán giả khác.",
+        "grounded_hit": true
+      },
+      {
+        "id": "cmp-3",
+        "status": "OK",
+        "ttft_ms": 328,
+        "total_ms": 5154,
+        "eval_count": 59,
+        "tok_per_sec": 12.23,
+        "content": "Vì EventHub áp dụng quy tắc \"Chống để trống 1 ghế đơn độc\" (Disallow Single Seat Left) nhằm tối ưu khán phòng, giúp các cặp đôi và nhóm bạn có thể ngồi liền kề nhau một cách dễ dàng hơn.",
+        "grounded_hit": true
+      }
+    ]
+  },
+  "tool_calling": [
+    {
+      "model": "qwen3:8b",
+      "called_tool": "searchEvents",
+      "latency_ms": 3425
+    },
+    {
+      "model": "eve-qwen3-sft",
+      "called_tool": "searchEvents",
+      "latency_ms": 3133
+    }
+  ],
+  "concurrency_2x_eve_qwen3_sft_ms": 7240,
+  "concurrency_results": [
+    {
+      "status": "OK",
+      "ttft_ms": 3866,
+      "total_ms": 7240,
+      "tok_per_sec": 13.33
+    },
+    {
+      "status": "OK",
+      "ttft_ms": 152,
+      "total_ms": 3459,
+      "tok_per_sec": 13.3
+    }
+  ]
+}

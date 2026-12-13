@@ -1,0 +1,12 @@
+# Reproducible GPU Training Dependencies for Qwen3 QLoRA SFT
+# Note: Qwen3 architecture ('qwen3') requires transformers >= 4.51.0
+torch>=2.4.0
+transformers>=4.51.0
+peft>=0.14.0
+trl>=0.12.0
+bitsandbytes>=0.45.0
+accelerate>=1.0.0
+datasets>=3.0.0
+safetensors>=0.4.5
+sentencepiece>=0.2.0
+scipy>=1.12.0
