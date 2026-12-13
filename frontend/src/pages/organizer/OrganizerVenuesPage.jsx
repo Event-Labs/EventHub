@@ -49,8 +49,9 @@ function buildAddressQuery(form) {
     .join(', ')
 }
 
-export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
+export function VenueFormModal({ open, editVenue, initialValues = null, onClose, onSaved }) {
   const toast = useToast()
+  const isEditMode = Boolean(editVenue?.id)
   const mapRef = useRef(null)
   const mapInstance = useRef(null)
   const markerInstance = useRef(null)
@@ -86,18 +87,19 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
 
   useEffect(() => {
     if (!open) return
+    const source = editVenue || initialValues
     setForm(
-      editVenue
+      source
         ? {
-          name: editVenue.name || '',
-          address_line: editVenue.address_line || '',
-          city: editVenue.city || '',
-          district: editVenue.district || '',
-          ward: editVenue.ward || '',
-          country: editVenue.country || 'Vietnam',
-          latitude: editVenue.latitude,
-          longitude: editVenue.longitude,
-          description: editVenue.description || '',
+          name: source.name || '',
+          address_line: source.address_line || '',
+          city: source.city || '',
+          district: source.district || '',
+          ward: source.ward || '',
+          country: source.country || 'Vietnam',
+          latitude: source.latitude ?? null,
+          longitude: source.longitude ?? null,
+          description: source.description || '',
         }
         : { ...EMPTY_FORM },
     )
@@ -105,13 +107,16 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
     setShowSuggestions(false)
     setError('')
     skipSearch.current = true
-  }, [open, editVenue])
+  }, [open, editVenue, initialValues])
+
+  const initialLat = editVenue?.latitude ?? initialValues?.latitude
+  const initialLng = editVenue?.longitude ?? initialValues?.longitude
 
   useEffect(() => {
     if (!open || !mapRef.current) return
 
-    const lat = Number(editVenue?.latitude ?? DEFAULT_CENTER.lat)
-    const lng = Number(editVenue?.longitude ?? DEFAULT_CENTER.lng)
+    const lat = Number(initialLat ?? DEFAULT_CENTER.lat)
+    const lng = Number(initialLng ?? DEFAULT_CENTER.lng)
 
     const map = L.map(mapRef.current, { zoomControl: true }).setView([lat, lng], 16)
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -161,7 +166,7 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
       mapInstance.current = null
       markerInstance.current = null
     }
-  }, [open, editVenue?.id, applyGeocode])
+  }, [open, editVenue?.id, initialLat, initialLng, applyGeocode])
 
   useEffect(() => {
     if (!open || form.latitude == null || form.longitude == null) return
@@ -285,7 +290,7 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
       }
 
       let savedVenue = null
-      if (editVenue?.id) {
+      if (isEditMode) {
         savedVenue = await updateVenue(editVenue.id, payload)
       } else {
         savedVenue = await createVenue(payload)
@@ -310,7 +315,7 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
       <div className="flex max-h-[90vh] w-full max-w-[800px] flex-col overflow-hidden rounded-2xl bg-[#0b1329] border border-white/15 shadow-2xl shadow-black/90 text-white">
         <div className="flex items-center justify-between border-b border-white/10 bg-[#111c3a] px-6 py-4">
           <h2 className="text-xl font-black text-white">
-            {editVenue ? 'Sửa địa điểm' : 'Thêm địa điểm'}
+            {isEditMode ? 'Sửa địa điểm' : 'Thêm địa điểm'}
           </h2>
           <button
             type="button"
@@ -433,7 +438,7 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
               Hủy
             </button>
             <button type="submit" disabled={saving} className="org-btn-primary">
-              {saving ? 'Đang lưu...' : editVenue ? 'Lưu thay đổi' : 'Tạo địa điểm'}
+              {saving ? 'Đang lưu...' : isEditMode ? 'Lưu thay đổi' : 'Tạo địa điểm'}
             </button>
           </div>
         </form>
@@ -890,7 +895,7 @@ export function OrganizerVenuesPage() {
         editVenue={editVenue}
         onClose={() => setModalOpen(false)}
         onSaved={() => {
-          const message = editVenue ? 'Đã cập nhật địa điểm.' : 'Đã tạo địa điểm mới.'
+          const message = editVenue?.id ? 'Đã cập nhật địa điểm.' : 'Đã tạo địa điểm mới.'
           toast.success(message)
           loadVenues()
           try {
