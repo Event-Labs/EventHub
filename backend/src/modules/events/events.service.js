@@ -349,7 +349,7 @@ class EventsService {
     const isUpdate = Boolean(existingHold?.hasActiveHold);
 
     // 1. Behavioral Risk Scoring & anti-hoarding check (distinguishes new hold vs safe hold update)
-    await riskScoringService.recordHoldCreation(userId, payload.event_id, {
+    const riskResult = await riskScoringService.recordHoldCreation(userId, payload.event_id, {
       ...reqMeta,
       isUpdate,
     });
@@ -372,6 +372,10 @@ class EventsService {
       userId,
       eventId: payload.event_id,
       action: isUpdate ? SecurityActions.UPDATE_HOLD : SecurityActions.CREATE_HOLD,
+      riskScore: riskResult?.riskScore || 0,
+      ipAddress: reqMeta.ip || null,
+      userAgent: reqMeta.userAgent || null,
+      deviceId: reqMeta.deviceId || null,
       details: {
         holdId: result.hold_id,
         seatCount: result.seats?.length || 0,

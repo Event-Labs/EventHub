@@ -1,5 +1,6 @@
 const ApiResponse = require('../../core/response/ApiResponse');
 const adminDevicesService = require('./devices.service');
+const iotLiveHub = require('../iot/iotLiveHub');
 const {
   deviceIdParamSchema,
   eventIdParamSchema,
@@ -7,6 +8,7 @@ const {
   deviceHistoryQuerySchema,
   approveDeviceSchema,
   updateDeviceSchema,
+  deviceCommandSchema,
 } = require('./devices.validation');
 
 class AdminDevicesController {
@@ -134,6 +136,49 @@ class AdminDevicesController {
       res.status(200).json(ApiResponse.success(data, 'Đã xóa thiết bị check-in'));
     } catch (err) {
       next(err);
+    }
+  };
+
+  liveStatus = async (req, res, next) => {
+    try {
+      const { id } = deviceIdParamSchema.parse(req.params);
+      await adminDevicesService.getDeviceDetail(id);
+      const data = await iotLiveHub.getClusterDeviceLiveStatus(id);
+      res.status(200).json(ApiResponse.success(data, 'Lấy trạng thái trực tiếp thiết bị thành công'));
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  sendCommand = async (req, res, next) => {
+    try {
+      const { id } = deviceIdParamSchema.parse(req.params);
+      const { command, payload, wait_ack_ms } = deviceCommandSchema.parse(req.body || {});
+      await adminDevicesService.getDeviceDetail(id);
+      const defaultWait = ['STREAM_START', 'STREAM_KEEPALIVE', 'STREAM_STOP', 'TEST_ALL'].includes(command)
+        ? 0
+        : 4000;
+      const data = await iotLiveHub.dispatchDeviceCommand(
+        id,
+        command,
+        payload,
+        wait_ack_ms !== undefined ? wait_ack_ms : defaultWait,
+      );
+      res.status(200).json(ApiResponse.success(data, 'Đã xử lý lệnh điều khiển thiết bị'));
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  streamVideo = async (req, res, next) => {
+    try {
+      const { id } = deviceIdParamSchema.parse(req.params);
+      await adminDevicesService.getDeviceDetail(id);
+      await iotLiveHub.pipeStreamToAdmin(id, req, res);
+    } catch (err) {
+      if (!res.headersSent) {
+        next(err);
+      }
     }
   };
 }

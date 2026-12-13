@@ -46,6 +46,10 @@ const envSchema = z.object({
     PLATFORM_PAYOS_API_KEY: z.string().optional(),
     PLATFORM_PAYOS_CHECKSUM_KEY: z.string().optional(),
 
+    CLOUDFLARE_TURNSTILE_SITE_KEY: z.string().optional(),
+    CLOUDFLARE_TURNSTILE_SECRET_KEY: z.string().optional(),
+    TURNSTILE_ALLOWED_HOSTNAMES: z.string().optional(),
+
     BCRYPT_SALT_ROUNDS: z.string().transform(Number).default('10'),
     EMAIL_VERIFY_EXPIRES_IN: z.string().transform(Number).default('86400'),
     PASSWORD_RESET_EXPIRES_IN: z.string().transform(Number).default('3600'),

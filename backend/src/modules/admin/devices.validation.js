@@ -43,6 +43,38 @@ const updateDeviceSchema = z.object({
   { message: 'Vui lòng cung cấp ít nhất một thông tin cần cập nhật' },
 );
 
+const deviceCommandSchema = z.object({
+  command: z.enum([
+    'PIN_ROI',
+    'TEST_LED_GREEN',
+    'TEST_LED_RED',
+    'TEST_FLASH',
+    'TEST_BUZZER',
+    'TEST_SERVO',
+    'TEST_IR',
+    'TEST_OLED',
+    'TEST_ALL',
+    'STREAM_START',
+    'STREAM_KEEPALIVE',
+    'STREAM_STOP',
+  ]),
+  payload: z
+    .object({
+      enabled: z.boolean().optional(),
+      cx: z.coerce.number().int().min(0).max(1000).optional(),
+      cy: z.coerce.number().int().min(0).max(1000).optional(),
+      state: z.coerce.number().int().min(0).max(1).optional(),
+      duty: z.coerce.number().int().min(0).max(255).optional(),
+      duration: z.coerce.number().int().min(30).max(3000).optional(),
+      angle: z.coerce.number().int().min(0).max(180).optional(),
+      passed: z.coerce.number().int().min(0).max(20).optional(),
+      total: z.coerce.number().int().min(1).max(20).optional(),
+    })
+    .optional()
+    .default({}),
+  wait_ack_ms: z.coerce.number().int().min(0).max(8000).optional(),
+});
+
 module.exports = {
   deviceIdParamSchema,
   eventIdParamSchema,
@@ -50,5 +82,6 @@ module.exports = {
   deviceHistoryQuerySchema,
   approveDeviceSchema,
   updateDeviceSchema,
+  deviceCommandSchema,
 };
 

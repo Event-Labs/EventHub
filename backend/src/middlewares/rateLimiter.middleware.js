@@ -110,7 +110,7 @@ function createDistributedRateLimiter({
         try {
             const userId = req.user?.sub || req.user?.id || null;
             const ip = getClientIp(req);
-            const effectiveMax = typeof max === 'function' ? max(req) : max;
+            const effectiveMax = typeof max === 'function' ? await max(req) : max;
 
             const customKey = typeof keyGenerator === 'function' ? keyGenerator(req) : '';
             const windowSeconds = Math.ceil(windowMs / 1000);
@@ -165,12 +165,23 @@ function createDistributedRateLimiter({
 const holdSeatsRateLimiter = createDistributedRateLimiter({
     action: 'hold_seats',
     windowMs: 60000,
-    // 3 for new hold creations, but 10 for safe seat updates (when switching seats in active session)
-    max: (req) => {
-        if (req.body?.is_update || req.headers['x-is-hold-update'] === 'true') {
-            return 10;
+    // Backend-verified hold update check: NEVER trust client-supplied is_update or x-is-hold-update flags
+    max: async (req) => {
+        const newHoldMax = parseInt(process.env.RATE_LIMIT_CREATE_HOLD_MAX || '3', 10);
+        const updateHoldMax = parseInt(process.env.RATE_LIMIT_UPDATE_HOLD_MAX || '10', 10);
+        const userId = req.user?.sub || req.user?.id;
+        const eventId = req.body?.event_id || req.body?.eventId || req.params?.eventId;
+        if (!userId || !eventId) {
+            return newHoldMax;
         }
-        return parseInt(process.env.RATE_LIMIT_CREATE_HOLD_MAX || '3', 10);
+        try {
+            const eventsRepository = require('../modules/events/events.repository');
+            const existingHold = await eventsRepository.findActiveHoldByUserAndEvent(userId, eventId);
+            if (existingHold?.hasActiveHold) {
+                return updateHoldMax;
+            }
+        } catch (_) {}
+        return newHoldMax;
     },
     message: 'Bạn đã thực hiện giữ vé quá 3 lần trong 1 phút. Vui lòng đợi trong giây lát.',
 });

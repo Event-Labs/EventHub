@@ -2,12 +2,14 @@ import { Eye, Lock, Mail, Phone, User } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { authService } from '@/services/auth.service.js'
+import { http } from '@/services/http.js'
 import { AuthLogo, AuthShell, Field } from './LoginPage.jsx'
 import { GoogleLogin } from '@react-oauth/google'
 import { clearAuthSession, getAuthToken, getPostLoginPath, getStoredUser, setAuthSession } from '@/lib/auth.js'
 import { getApiMessage } from '@/lib/messages.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
+import { TurnstileWidget } from '@/components/TurnstileWidget.jsx'
 
 export function RegisterPage() {
     const { isEnglish, language } = useLanguage()
@@ -24,6 +26,27 @@ export function RegisterPage() {
     const [error, setError] = useState('')
     const [success, setSuccess] = useState(false)
     const [loading, setLoading] = useState(false)
+    const [captchaToken, setCaptchaToken] = useState(null)
+    const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
+    const [showCaptcha, setShowCaptcha] = useState(() => Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY))
+    const [captchaResetKey, setCaptchaResetKey] = useState(0)
+
+    useEffect(() => {
+        let active = true
+        http.get('/auth/captcha-config')
+            .then((res) => {
+                if (!active) return
+                const cfg = res.data?.data
+                if (cfg?.secretConfigured) {
+                    setShowCaptcha(true)
+                }
+                if (cfg?.siteKey) {
+                    setCaptchaSiteKey(cfg.siteKey)
+                }
+            })
+            .catch(() => {})
+        return () => { active = false }
+    }, [])
 
     useEffect(() => {
         const token = getAuthToken()
@@ -55,6 +78,13 @@ export function RegisterPage() {
             return
         }
 
+        if (showCaptcha && !captchaToken) {
+            const message = 'Vui lòng hoàn tất xác thực Cloudflare Turnstile.'
+            setError(message)
+            toast.error(message)
+            return
+        }
+
         setLoading(true)
         try {
             // BE validation: full_name (required), email, password, phone (optional)
@@ -63,11 +93,20 @@ export function RegisterPage() {
                 email: form.email,
                 password: form.password,
                 phone: form.phone || undefined,
+                ...(captchaToken ? { captcha_token: captchaToken } : {}),
             })
             setSuccess(true)
             toast.success('Đăng ký thành công. Vui lòng kiểm tra email để xác thực tài khoản.')
         } catch (err) {
             const apiError = err.response?.data
+            if (apiError?.errorCode === 'CAPTCHA_REQUIRED' || apiError?.data?.requireCaptcha) {
+                if (apiError?.data?.turnstileSiteKey) {
+                    setCaptchaSiteKey(apiError.data.turnstileSiteKey)
+                }
+                setShowCaptcha(true)
+                setCaptchaToken(null)
+                setCaptchaResetKey((k) => k + 1)
+            }
             let message
             // Handle Zod validation errors (array of issues)
             if (apiError?.errors && Array.isArray(apiError.errors)) {
@@ -84,6 +123,13 @@ export function RegisterPage() {
 
     const handleGoogleSuccess = async (credentialResponse) => {
         setError('')
+        if (showCaptcha && !captchaToken) {
+            const message = 'Vui lòng hoàn tất xác thực Cloudflare Turnstile.'
+            setError(message)
+            toast.error(message)
+            return
+        }
+
         setLoading(true)
         try {
             const res = await authService.googleLogin(credentialResponse.credential)
@@ -215,9 +261,22 @@ export function RegisterPage() {
                         />
                     </div>
 
+                    {showCaptcha && (
+                        <div className="pt-1">
+                            <TurnstileWidget
+                                siteKey={captchaSiteKey}
+                                action="register"
+                                resetKey={captchaResetKey}
+                                onVerify={(token) => setCaptchaToken(token)}
+                                onExpire={() => setCaptchaToken(null)}
+                                onError={() => setCaptchaToken(null)}
+                            />
+                        </div>
+                    )}
+
                     <button
                         type="submit"
-                        disabled={loading}
+                        disabled={loading || (showCaptcha && !captchaToken)}
                         className="btn-gold-primary w-full py-3.5 text-[15px] font-bold shadow-md transition-all hover:brightness-110 active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         style={{ background: 'linear-gradient(135deg, #C99A47, #E6C17A)', color: '#0D1B2A' }}
                     >

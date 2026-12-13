@@ -23,6 +23,7 @@ const { startNotificationScheduler } = require('./modules/notifications/notifica
 const { startAutoReviewScheduler } = require('./modules/admin/autoReview.scheduler');
 const { startEventLifecycleScheduler } = require('./modules/events/eventLifecycle.scheduler');
 const { startTicketHoldExpirationWorker, stopTicketHoldExpirationWorker } = require('./modules/events/ticketHoldExpiration.worker');
+const { startPaymentReconciliationWorker, stopPaymentReconciliationWorker } = require('./modules/payments/paymentReconciliation.worker');
 const admissionWorker = require('./modules/waiting-room/waitingRoom.worker');
 
 const startServer = async () => {
@@ -42,6 +43,7 @@ const startServer = async () => {
             startAutoReviewScheduler();
             startEventLifecycleScheduler();
             startTicketHoldExpirationWorker();
+            startPaymentReconciliationWorker();
             admissionWorker.start();
         });
 
@@ -50,6 +52,7 @@ const startServer = async () => {
             logger.info('Shutting down gracefully...');
             admissionWorker.stop();
             stopTicketHoldExpirationWorker();
+            stopPaymentReconciliationWorker();
             server.close(async () => {
                 await pool.end();
                 logger.info('Closed all database connections');

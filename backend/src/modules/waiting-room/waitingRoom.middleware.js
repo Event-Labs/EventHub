@@ -19,9 +19,10 @@ const requireBookingToken = async (req, res, next) => {
       return next();
     }
 
+    await waitingRoomService.recordEventTraffic(eventId);
+
     const config = await waitingRoomService.getEventConfig(eventId);
     if (!config || !config.enabled) {
-      // Waiting room is not enabled for this event -> Pass through safely
       return next();
     }
 
@@ -40,20 +41,43 @@ const requireBookingToken = async (req, res, next) => {
       );
     }
 
+    const expectedSessionId = req.headers['x-queue-session-id'] || req.body?.queue_session_id || null;
+    const userId = req.user?.sub || req.user?.id || null;
+
     const validation = await waitingRoomService.validateBookingToken(
       token,
       eventId,
-      req.user?.sub
+      userId,
+      expectedSessionId
     );
 
     if (!validation.valid) {
       logger.warn(
         `[WaitingRoomMiddleware] Rejected booking token for event ${eventId}. Reason: ${validation.reason}`
       );
+      const statusCode = validation.statusCode || 401;
+      const errorCode =
+        validation.reason === 'SERVICE_UNAVAILABLE'
+          ? 'SERVICE_UNAVAILABLE'
+          : validation.reason === 'TOKEN_EVENT_MISMATCH' || validation.reason === 'TOKEN_USER_MISMATCH'
+          ? 'WAITING_ROOM_TOKEN_FORBIDDEN'
+          : validation.reason === 'TOKEN_SESSION_MISMATCH'
+          ? 'WAITING_ROOM_SESSION_CONFLICT'
+          : 'WAITING_ROOM_TOKEN_EXPIRED';
+
       throw new AppError(
         'Phiên đặt vé trong phòng chờ của bạn đã hết hạn hoặc không hợp lệ. Vui lòng quay lại xếp hàng.',
+        statusCode,
+        errorCode
+      );
+    }
+
+    // Strict check: if token is bound to a user_id, request MUST be authenticated as that user
+    if (validation.payload?.user_id && (!userId || String(validation.payload.user_id) !== String(userId))) {
+      throw new AppError(
+        'Token phòng chờ không thuộc về tài khoản đang đăng nhập.',
         403,
-        'WAITING_ROOM_TOKEN_EXPIRED'
+        'WAITING_ROOM_TOKEN_FORBIDDEN'
       );
     }
 
@@ -67,4 +91,3 @@ const requireBookingToken = async (req, res, next) => {
 module.exports = {
   requireBookingToken,
 };
-

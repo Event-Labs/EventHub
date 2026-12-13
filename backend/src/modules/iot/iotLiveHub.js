@@ -1,0 +1,547 @@
+const crypto = require('crypto');
+const env = require('../../config/env');
+const { parseServerNodes } = require('../admin/serverHealth.service');
+
+const INTERNAL_IOT_TIMEOUT_MS = 2500;
+const STREAM_LEASE_MS = 20_000;
+const FRAME_STALE_MS = 10_000;
+
+const commandClients = new Map(); // deviceId -> Set<res>
+const pendingAcks = new Map(); // cmdId -> { resolve, timer }
+const streamFrames = new Map(); // deviceId -> { buffer, updatedAt }
+const streamSubscribers = new Map(); // deviceId -> Set<res>
+const deviceLiveStates = new Map(); // deviceId -> { pin_roi, stream_active, stream_until, last_ack, updatedAt }
+
+function getOrCreateState(deviceId) {
+  let st = deviceLiveStates.get(deviceId);
+  if (!st) {
+    st = {
+      pin_roi: { enabled: false, cx: 500, cy: 500 },
+      stream_active: false,
+      stream_until: 0,
+      last_ack: null,
+      updatedAt: null,
+    };
+    deviceLiveStates.set(deviceId, st);
+  }
+  return st;
+}
+
+function getInternalKey() {
+  return (process.env.INTERNAL_METRICS_KEY ?? env.INTERNAL_METRICS_KEY ?? '').trim();
+}
+
+function getPeerNodes() {
+  const rawNodes = process.env.SERVER_NODES ?? env.SERVER_NODES ?? '';
+  return parseServerNodes(rawNodes).filter((n) => !n.configError && n.url);
+}
+
+function hasLocalCommandClient(deviceId) {
+  const set = commandClients.get(deviceId);
+  return Boolean(set && set.size > 0);
+}
+
+function hasRecentLocalStreamFrame(deviceId) {
+  const entry = streamFrames.get(deviceId);
+  if (!entry || !entry.buffer) return false;
+  return Date.now() - entry.updatedAt <= FRAME_STALE_MS;
+}
+
+function getLocalDeviceLiveStatus(deviceId) {
+  const st = getOrCreateState(deviceId);
+  const now = Date.now();
+  const viewerCount = streamSubscribers.get(deviceId)?.size || 0;
+  const streamActive = viewerCount > 0 || (st.stream_active && st.stream_until > now);
+
+  return {
+    device_id: deviceId,
+    command_connected: hasLocalCommandClient(deviceId),
+    stream_has_frame: hasRecentLocalStreamFrame(deviceId),
+    stream_active: streamActive,
+    viewer_count: viewerCount,
+    pin_roi: st.pin_roi,
+    last_ack: st.last_ack,
+    updated_at: st.updatedAt,
+  };
+}
+
+function writeSseEvent(res, eventName, data) {
+  if (!res || res.writableEnded || res.destroyed) return false;
+  try {
+    res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function registerCommandStream(deviceId, req, res) {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  let clients = commandClients.get(deviceId);
+  if (!clients) {
+    clients = new Set();
+    commandClients.set(deviceId, clients);
+  }
+  clients.add(res);
+
+  const st = getOrCreateState(deviceId);
+  res.write(': connected\n\n');
+  writeSseEvent(res, 'hello', {
+    device_id: deviceId,
+    pin_roi: st.pin_roi,
+    stream_active: st.stream_active && st.stream_until > Date.now(),
+  });
+
+  const keepAliveTimer = setInterval(() => {
+    if (res.writableEnded || res.destroyed) {
+      clearInterval(keepAliveTimer);
+      return;
+    }
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAliveTimer);
+    }
+  }, 15_000);
+  if (typeof keepAliveTimer.unref === 'function') {
+    keepAliveTimer.unref();
+  }
+
+  const cleanup = () => {
+    clearInterval(keepAliveTimer);
+    const set = commandClients.get(deviceId);
+    if (set) {
+      set.delete(res);
+      if (set.size === 0) {
+        commandClients.delete(deviceId);
+      }
+    }
+  };
+
+  req.on('close', cleanup);
+  req.on('error', cleanup);
+}
+
+function pushCommandLocal(deviceId, commandObj) {
+  const clients = commandClients.get(deviceId);
+  if (!clients || clients.size === 0) return 0;
+
+  let delivered = 0;
+  for (const res of Array.from(clients)) {
+    if (writeSseEvent(res, 'command', commandObj)) {
+      delivered += 1;
+    } else {
+      clients.delete(res);
+    }
+  }
+  if (clients.size === 0) {
+    commandClients.delete(deviceId);
+  }
+
+  if (delivered > 0) {
+    const st = getOrCreateState(deviceId);
+    if (commandObj.command === 'STREAM_START' || commandObj.command === 'STREAM_KEEPALIVE') {
+      st.stream_active = true;
+      st.stream_until = Date.now() + STREAM_LEASE_MS;
+    } else if (commandObj.command === 'STREAM_STOP') {
+      st.stream_active = false;
+      st.stream_until = 0;
+    }
+  }
+
+  return delivered;
+}
+
+function waitForCommandAck(cmdId, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingAcks.delete(cmdId);
+      resolve(null);
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    pendingAcks.set(cmdId, { resolve, timer });
+  });
+}
+
+function resolveCommandAck(deviceId, cmdId, ackPayload) {
+  const st = getOrCreateState(deviceId);
+  const nowIso = new Date().toISOString();
+  st.updatedAt = nowIso;
+  st.last_ack = {
+    cmd_id: cmdId,
+    ...ackPayload,
+    at: nowIso,
+  };
+
+  if (ackPayload?.command === 'PIN_ROI' && ackPayload?.success && ackPayload?.data) {
+    const { enabled, cx, cy } = ackPayload.data;
+    st.pin_roi = {
+      enabled: Boolean(enabled),
+      cx: Number.isFinite(Number(cx)) ? Number(cx) : st.pin_roi.cx,
+      cy: Number.isFinite(Number(cy)) ? Number(cy) : st.pin_roi.cy,
+    };
+  } else if (ackPayload?.command === 'STREAM_START' && ackPayload?.success) {
+    st.stream_active = true;
+    st.stream_until = Date.now() + STREAM_LEASE_MS;
+  } else if (ackPayload?.command === 'STREAM_STOP' && ackPayload?.success) {
+    st.stream_active = false;
+    st.stream_until = 0;
+  }
+
+  const entry = pendingAcks.get(cmdId);
+  if (entry) {
+    clearTimeout(entry.timer);
+    pendingAcks.delete(cmdId);
+    entry.resolve(ackPayload);
+    return true;
+  }
+  return false;
+}
+
+async function dispatchCommandLocalWithAck(deviceId, commandObj, waitAckMs = 4000) {
+  const waitPromise = waitAckMs > 0 ? waitForCommandAck(commandObj.cmd_id, waitAckMs) : null;
+  const deliveredCount = pushCommandLocal(deviceId, commandObj);
+  if (deliveredCount === 0) {
+    const pending = pendingAcks.get(commandObj.cmd_id);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingAcks.delete(commandObj.cmd_id);
+    }
+    return {
+      delivered: false,
+      ack: null,
+      state: getLocalDeviceLiveStatus(deviceId),
+    };
+  }
+
+  const ack = waitPromise ? await waitPromise : null;
+  return {
+    delivered: true,
+    ack,
+    state: getLocalDeviceLiveStatus(deviceId),
+  };
+}
+
+async function raceFirstMatch(items, worker, predicate) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  return new Promise((resolve) => {
+    let remaining = items.length;
+    let settled = false;
+
+    for (const item of items) {
+      Promise.resolve()
+        .then(() => worker(item))
+        .then((val) => {
+          if (!settled && val && predicate(val)) {
+            settled = true;
+            resolve(val);
+            return;
+          }
+          remaining -= 1;
+          if (!settled && remaining === 0) {
+            resolve(null);
+          }
+        })
+        .catch(() => {
+          remaining -= 1;
+          if (!settled && remaining === 0) {
+            resolve(null);
+          }
+        });
+    }
+  });
+}
+
+async function dispatchDeviceCommand(deviceId, command, payload = {}, waitAckMs = 4000) {
+  const cmdObj = {
+    cmd_id: crypto.randomUUID(),
+    command,
+    ...payload,
+    issued_at: Date.now(),
+  };
+
+  if (hasLocalCommandClient(deviceId)) {
+    return dispatchCommandLocalWithAck(deviceId, cmdObj, waitAckMs);
+  }
+
+  const internalKey = getInternalKey();
+  const peers = getPeerNodes();
+  if (!internalKey || peers.length === 0) {
+    return {
+      delivered: false,
+      ack: null,
+      state: getLocalDeviceLiveStatus(deviceId),
+    };
+  }
+
+  const timeoutMs = Math.max(INTERNAL_IOT_TIMEOUT_MS, waitAckMs + 1500);
+  const matched = await raceFirstMatch(
+    peers,
+    async (node) => {
+      const response = await fetch(`${node.url}/internal/iot/devices/${deviceId}/command`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': internalKey,
+        },
+        body: JSON.stringify({ commandObj: cmdObj, waitAckMs }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!response.ok) return null;
+      return response.json();
+    },
+    (val) => Boolean(val?.delivered),
+  );
+
+  if (matched) {
+    if (matched.state?.pin_roi) {
+      getOrCreateState(deviceId).pin_roi = matched.state.pin_roi;
+    }
+    return matched;
+  }
+
+  return {
+    delivered: false,
+    ack: null,
+    state: getLocalDeviceLiveStatus(deviceId),
+  };
+}
+
+async function getClusterDeviceLiveStatus(deviceId) {
+  const local = getLocalDeviceLiveStatus(deviceId);
+  if (local.command_connected || local.stream_has_frame) {
+    return local;
+  }
+
+  const internalKey = getInternalKey();
+  const peers = getPeerNodes();
+  if (!internalKey || peers.length === 0) {
+    return local;
+  }
+
+  const matched = await raceFirstMatch(
+    peers,
+    async (node) => {
+      const response = await fetch(`${node.url}/internal/iot/devices/${deviceId}/status`, {
+        method: 'GET',
+        headers: {
+          'x-internal-key': internalKey,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(INTERNAL_IOT_TIMEOUT_MS),
+      });
+      if (!response.ok) return null;
+      return response.json();
+    },
+    (val) => Boolean(val && (val.command_connected || val.stream_has_frame)),
+  );
+
+  return matched || local;
+}
+
+async function findPeerHoldingDevice(deviceId) {
+  const internalKey = getInternalKey();
+  const peers = getPeerNodes();
+  if (!internalKey || peers.length === 0) return null;
+
+  return raceFirstMatch(
+    peers,
+    async (node) => {
+      const response = await fetch(`${node.url}/internal/iot/devices/${deviceId}/status`, {
+        method: 'GET',
+        headers: {
+          'x-internal-key': internalKey,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(INTERNAL_IOT_TIMEOUT_MS),
+      });
+      if (!response.ok) return null;
+      const status = await response.json();
+      if (status?.command_connected || status?.stream_has_frame) {
+        return node;
+      }
+      return null;
+    },
+    Boolean,
+  );
+}
+
+function writeMjpegFrame(res, jpegBuffer) {
+  if (!res || res.writableEnded || res.destroyed || !Buffer.isBuffer(jpegBuffer)) {
+    return false;
+  }
+  try {
+    res.write(
+      `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpegBuffer.length}\r\n\r\n`
+    );
+    res.write(jpegBuffer);
+    res.write('\r\n');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ingestStreamFrame(deviceId, jpegBuffer) {
+  if (!Buffer.isBuffer(jpegBuffer) || jpegBuffer.length < 4) {
+    return { viewerCount: 0, active: false };
+  }
+
+  streamFrames.set(deviceId, {
+    buffer: jpegBuffer,
+    updatedAt: Date.now(),
+  });
+
+  const subs = streamSubscribers.get(deviceId);
+  let viewerCount = 0;
+  if (subs && subs.size > 0) {
+    for (const res of Array.from(subs)) {
+      if (writeMjpegFrame(res, jpegBuffer)) {
+        viewerCount += 1;
+      } else {
+        subs.delete(res);
+      }
+    }
+    if (subs.size === 0) {
+      streamSubscribers.delete(deviceId);
+    }
+  }
+
+  const st = getOrCreateState(deviceId);
+  const active = viewerCount > 0 || (st.stream_active && st.stream_until > Date.now());
+  return { viewerCount, active };
+}
+
+function subscribeLocalMjpegStream(deviceId, req, res) {
+  res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=frame');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  let subs = streamSubscribers.get(deviceId);
+  if (!subs) {
+    subs = new Set();
+    streamSubscribers.set(deviceId, subs);
+  }
+  subs.add(res);
+
+  const st = getOrCreateState(deviceId);
+  const wasActive = st.stream_active && st.stream_until > Date.now();
+  st.stream_active = true;
+  st.stream_until = Date.now() + STREAM_LEASE_MS;
+
+  if (!wasActive && hasLocalCommandClient(deviceId)) {
+    pushCommandLocal(deviceId, {
+      cmd_id: crypto.randomUUID(),
+      command: 'STREAM_START',
+      issued_at: Date.now(),
+    });
+  }
+
+  const latest = streamFrames.get(deviceId);
+  if (latest?.buffer && Date.now() - latest.updatedAt <= FRAME_STALE_MS) {
+    writeMjpegFrame(res, latest.buffer);
+  }
+
+  const cleanup = () => {
+    const set = streamSubscribers.get(deviceId);
+    if (set) {
+      set.delete(res);
+      if (set.size === 0) {
+        streamSubscribers.delete(deviceId);
+        st.stream_active = false;
+        st.stream_until = 0;
+        if (hasLocalCommandClient(deviceId)) {
+          pushCommandLocal(deviceId, {
+            cmd_id: crypto.randomUUID(),
+            command: 'STREAM_STOP',
+            issued_at: Date.now(),
+          });
+        }
+      }
+    }
+  };
+
+  req.on('close', cleanup);
+  req.on('error', cleanup);
+}
+
+async function pipeStreamToAdmin(deviceId, req, res) {
+  if (hasLocalCommandClient(deviceId) || hasRecentLocalStreamFrame(deviceId)) {
+    subscribeLocalMjpegStream(deviceId, req, res);
+    return;
+  }
+
+  const peer = await findPeerHoldingDevice(deviceId);
+  if (!peer) {
+    subscribeLocalMjpegStream(deviceId, req, res);
+    return;
+  }
+
+  const internalKey = getInternalKey();
+  const controller = new AbortController();
+  req.on('close', () => controller.abort());
+
+  try {
+    const upstream = await fetch(`${peer.url}/internal/iot/devices/${deviceId}/stream`, {
+      method: 'GET',
+      headers: {
+        'x-internal-key': internalKey,
+      },
+      signal: controller.signal,
+    });
+
+    if (!upstream.ok || !upstream.body) {
+      if (!res.headersSent) {
+        res.status(502).end();
+      }
+      return;
+    }
+
+    res.setHeader(
+      'Content-Type',
+      upstream.headers.get('content-type') || 'multipart/x-mixed-replace; boundary=frame'
+    );
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+
+    const reader = upstream.body.getReader();
+    while (true) {
+      // eslint-disable-next-line no-await-in-loop
+      const { done, value } = await reader.read();
+      if (done || res.writableEnded || res.destroyed) break;
+      res.write(Buffer.from(value));
+    }
+  } catch {
+    if (!res.writableEnded && !res.destroyed) {
+      res.end();
+    }
+  }
+}
+
+module.exports = {
+  registerCommandStream,
+  pushCommandLocal,
+  resolveCommandAck,
+  dispatchCommandLocalWithAck,
+  dispatchDeviceCommand,
+  getLocalDeviceLiveStatus,
+  getClusterDeviceLiveStatus,
+  ingestStreamFrame,
+  subscribeLocalMjpegStream,
+  pipeStreamToAdmin,
+};
+
