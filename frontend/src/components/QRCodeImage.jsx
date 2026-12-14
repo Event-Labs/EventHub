@@ -9,6 +9,8 @@ import QRCode from 'qrcode'
 export function QRCodeImage({
   text,
   size = 224,
+  margin = 1,
+  errorCorrectionLevel = 'M',
   className = 'size-52',
   alt = 'Mã QR thanh toán',
 }) {
@@ -33,7 +35,8 @@ export function QRCodeImage({
 
     QRCode.toDataURL(text, {
       width: size * 2, // 2x for sharp retina displays
-      margin: 1,
+      margin,
+      errorCorrectionLevel,
       color: {
         dark: '#000000',
         light: '#ffffff',
@@ -56,7 +59,7 @@ export function QRCodeImage({
     return () => {
       isMounted = false
     }
-  }, [text, size])
+  }, [text, size, margin, errorCorrectionLevel])
 
   if (!text) return null
 

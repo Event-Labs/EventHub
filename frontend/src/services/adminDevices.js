@@ -71,6 +71,13 @@ export async function sendAdminDeviceCommand(deviceId, payload) {
   return response.data.data
 }
 
+export async function confirmAdminDeviceTicket(deviceId, ticketCode) {
+  const response = await http.post(`/admin/devices/${deviceId}/confirm-ticket`, {
+    ticket_code: ticketCode,
+  })
+  return response.data.data
+}
+
 export function getAdminDeviceStreamUrl(deviceId, cacheBust = '') {
   const baseURL = String(http.defaults.baseURL || 'http://localhost:3000/api').replace(/\/$/, '')
   const token = getAuthToken() || ''
@@ -78,5 +85,13 @@ export function getAdminDeviceStreamUrl(deviceId, cacheBust = '') {
   if (token) params.set('token', token)
   if (cacheBust) params.set('t', String(cacheBust))
   return `${baseURL}/admin/devices/${deviceId}/stream?${params.toString()}`
+}
+
+export function getAdminDeviceLiveEventsUrl(deviceId) {
+  const baseURL = String(http.defaults.baseURL || 'http://localhost:3000/api').replace(/\/$/, '')
+  const token = getAuthToken() || ''
+  const params = new URLSearchParams()
+  if (token) params.set('token', token)
+  return `${baseURL}/admin/devices/${deviceId}/stream-events?${params.toString()}`
 }
 

@@ -136,11 +136,8 @@ function formatSeatLabel(seat, isEn = false) {
 }
 
 function qrUrl(ticket) {
-  const payload = JSON.stringify({
-    type: 'EVENTHUB_TICKET',
-    ticket_code: ticket.ticket_code || ticket.qr_code || ticket.id,
-  });
-  return `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=2&data=${encodeURIComponent(payload)}`;
+  const payload = String(ticket.ticket_code || ticket.qr_code || ticket.id || '').trim().toUpperCase();
+  return `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=2&ecc=L&data=${encodeURIComponent(payload)}`;
 }
 
 function logoUrl() {

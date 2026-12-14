@@ -1,6 +1,7 @@
 const ApiResponse = require('../../core/response/ApiResponse');
 const adminDevicesService = require('./devices.service');
 const iotLiveHub = require('../iot/iotLiveHub');
+const iotService = require('../iot/iot.service');
 const {
   deviceIdParamSchema,
   eventIdParamSchema,
@@ -9,6 +10,7 @@ const {
   approveDeviceSchema,
   updateDeviceSchema,
   deviceCommandSchema,
+  confirmDeviceTicketSchema,
 } = require('./devices.validation');
 
 class AdminDevicesController {
@@ -155,9 +157,11 @@ class AdminDevicesController {
       const { id } = deviceIdParamSchema.parse(req.params);
       const { command, payload, wait_ack_ms } = deviceCommandSchema.parse(req.body || {});
       await adminDevicesService.getDeviceDetail(id);
-      const defaultWait = ['STREAM_START', 'STREAM_KEEPALIVE', 'STREAM_STOP', 'TEST_ALL'].includes(command)
+      const defaultWait = ['STREAM_START', 'STREAM_KEEPALIVE', 'STREAM_STOP', 'SYNC_CONFIG', 'TEST_ALL'].includes(command)
         ? 0
-        : 4000;
+        : command === 'WIFI_SCAN'
+          ? 7000
+          : 4500;
       const data = await iotLiveHub.dispatchDeviceCommand(
         id,
         command,
@@ -179,6 +183,37 @@ class AdminDevicesController {
       if (!res.headersSent) {
         next(err);
       }
+    }
+  };
+
+  streamLiveEvents = async (req, res, next) => {
+    try {
+      const { id } = deviceIdParamSchema.parse(req.params);
+      await adminDevicesService.getDeviceDetail(id);
+      await iotLiveHub.pipeLiveEventsToAdmin(id, req, res);
+    } catch (err) {
+      if (!res.headersSent) {
+        next(err);
+      }
+    }
+  };
+
+  confirmTicket = async (req, res, next) => {
+    try {
+      const { id } = deviceIdParamSchema.parse(req.params);
+      const { ticket_code } = confirmDeviceTicketSchema.parse(req.body || {});
+      const device = await adminDevicesService.getDeviceDetail(id);
+      const { httpStatus, body } = await iotService.scanTicket(device, {
+        qr_code: ticket_code,
+        action: 'checkin',
+      });
+      res.status(httpStatus).json({
+        success: Boolean(body?.success),
+        message: body?.message || 'Đã xử lý check-in vé',
+        data: body,
+      });
+    } catch (err) {
+      next(err);
     }
   };
 }
