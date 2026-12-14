@@ -76,6 +76,8 @@ function writeSseEvent(res, eventName, data) {
 }
 
 function registerCommandStream(deviceId, req, res) {
+  req.socket?.setNoDelay?.(true);
+  res.socket?.setNoDelay?.(true);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -380,11 +382,12 @@ function writeMjpegFrame(res, jpegBuffer) {
     return false;
   }
   try {
-    res.write(
-      `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpegBuffer.length}\r\n\r\n`
+    const headerBuf = Buffer.from(
+      `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpegBuffer.length}\r\n\r\n`,
+      'ascii',
     );
-    res.write(jpegBuffer);
-    res.write('\r\n');
+    const tailBuf = Buffer.from('\r\n', 'ascii');
+    res.write(Buffer.concat([headerBuf, jpegBuffer, tailBuf]));
     return true;
   } catch {
     return false;
@@ -422,6 +425,8 @@ function ingestStreamFrame(deviceId, jpegBuffer) {
 }
 
 function subscribeLocalMjpegStream(deviceId, req, res) {
+  req.socket?.setNoDelay?.(true);
+  res.socket?.setNoDelay?.(true);
   res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=frame');
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -510,6 +515,7 @@ async function pipeStreamToAdmin(deviceId, req, res) {
       return;
     }
 
+    res.socket?.setNoDelay?.(true);
     res.setHeader(
       'Content-Type',
       upstream.headers.get('content-type') || 'multipart/x-mixed-replace; boundary=frame'

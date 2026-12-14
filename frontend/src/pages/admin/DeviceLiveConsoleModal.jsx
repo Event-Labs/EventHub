@@ -13,7 +13,6 @@ import {
   Radio,
   RotateCcw,
   ScanLine,
-  Sun,
   Video,
   VideoOff,
   Wifi,
@@ -69,9 +68,7 @@ function DeviceLiveConsoleContent({ device }) {
   const [pinCy, setPinCy] = useState(500)
 
   // Hardware test controls
-  const [flashDuty, setFlashDuty] = useState('128')
   const [buzzerMs, setBuzzerMs] = useState('150')
-  const [servoAngle, setServoAngle] = useState('90')
   const [irResult, setIrResult] = useState(null)
   const [busyCmd, setBusyCmd] = useState('')
   const [cmdLogs, setCmdLogs] = useState([])
@@ -249,33 +246,11 @@ function DeviceLiveConsoleContent({ device }) {
     return opts
   }, [deviceLastIp, isEnglish])
 
-  const flashOptions = useMemo(
-    () => [
-      { value: '0', label: isEnglish ? 'Off (0%)' : 'Tắt (0%)' },
-      { value: '64', label: isEnglish ? 'Low (25%)' : 'Nhẹ (25%)' },
-      { value: '128', label: isEnglish ? 'Medium (50%)' : 'Vừa (50%)' },
-      { value: '200', label: isEnglish ? 'High (80%)' : 'Sáng (80%)' },
-      { value: '255', label: isEnglish ? 'Max (100%)' : 'Tối đa (100%)' },
-    ],
-    [isEnglish],
-  )
-
   const buzzerOptions = useMemo(
     () => [
       { value: '80', label: isEnglish ? 'Short (80ms)' : 'Ngắn (80ms)' },
       { value: '150', label: isEnglish ? 'Standard (150ms)' : 'Chuẩn (150ms)' },
       { value: '400', label: isEnglish ? 'Long (400ms)' : 'Dài (400ms)' },
-    ],
-    [isEnglish],
-  )
-
-  const servoAngleOptions = useMemo(
-    () => [
-      { value: '0', label: isEnglish ? '0° (Closed)' : '0° (Đóng cổng)' },
-      { value: '45', label: '45°' },
-      { value: '90', label: isEnglish ? '90° (Open)' : '90° (Mở cổng)' },
-      { value: '135', label: '135°' },
-      { value: '180', label: '180°' },
     ],
     [isEnglish],
   )
@@ -641,34 +616,6 @@ function DeviceLiveConsoleContent({ device }) {
               </div>
             </div>
 
-            {/* Auxiliary Flash LED (PWM) */}
-            <div className="rounded-xl border border-white/10 bg-[#0d172e] p-3 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
-              <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-amber-300 [html.light_&]:text-amber-700">
-                <Sun className="size-3.5" />
-                <span>{isEnglish ? 'Flash Light PWM (GPIO 2)' : 'Đèn trợ sáng Flash (GPIO 2)'}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <CosmicSelect
-                  size="sm"
-                  value={flashDuty}
-                  onChange={setFlashDuty}
-                  options={flashOptions}
-                  className="flex-1"
-                  buttonClassName="w-full"
-                />
-                <button
-                  type="button"
-                  disabled={Boolean(busyCmd)}
-                  onClick={() =>
-                    executeCommand('TEST_FLASH', { duty: Number(flashDuty) }, `Đèn Flash (${flashDuty}/255)`)
-                  }
-                  className="admin-primary h-9 shrink-0 px-3.5 text-xs"
-                >
-                  {isEnglish ? 'Apply' : 'Áp dụng'}
-                </button>
-              </div>
-            </div>
-
             {/* Buzzer */}
             <div className="rounded-xl border border-white/10 bg-[#0d172e] p-3 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
               <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-cyan-300 [html.light_&]:text-cyan-700">
@@ -699,48 +646,47 @@ function DeviceLiveConsoleContent({ device }) {
 
             {/* Servo Gate */}
             <div className="rounded-xl border border-white/10 bg-[#0d172e] p-3 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-purple-300 [html.light_&]:text-purple-700">
                   <DoorOpen className="size-3.5" />
                   <span>{isEnglish ? 'Barrier Servo (GPIO 14)' : 'Servo cổng (GPIO 14)'}</span>
                 </div>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    disabled={Boolean(busyCmd)}
-                    onClick={() => executeCommand('TEST_SERVO', { angle: 90 }, 'Mở cổng (90°)')}
-                    className="admin-primary h-7 px-2.5 text-[11px]"
-                  >
-                    {isEnglish ? 'Open 90°' : 'Mở cổng'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(busyCmd)}
-                    onClick={() => executeCommand('TEST_SERVO', { angle: 0 }, 'Đóng cổng (0°)')}
-                    className="admin-secondary h-7 px-2.5 text-[11px]"
-                  >
-                    {isEnglish ? 'Close 0°' : 'Đóng'}
-                  </button>
-                </div>
+                <span className="font-mono text-[10px] text-slate-400">0° / 89°</span>
               </div>
-              <div className="flex items-center gap-2">
-                <CosmicSelect
-                  size="sm"
-                  value={servoAngle}
-                  onChange={setServoAngle}
-                  options={servoAngleOptions}
-                  className="flex-1"
-                  buttonClassName="w-full"
-                />
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   disabled={Boolean(busyCmd)}
                   onClick={() =>
-                    executeCommand('TEST_SERVO', { angle: Number(servoAngle) }, `Xoay Servo ${servoAngle}°`)
+                    executeCommand('TEST_SERVO', { action: 'open', angle: 89 }, isEnglish ? 'Open Gate (89°)' : 'Mở cổng')
                   }
-                  className="admin-secondary h-9 shrink-0 px-3.5 text-xs"
+                  className="admin-primary h-9 px-2 text-xs"
                 >
-                  {isEnglish ? 'Rotate' : 'Xoay góc'}
+                  {isEnglish ? 'Open Gate' : 'Mở cổng'}
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyCmd)}
+                  onClick={() =>
+                    executeCommand(
+                      'TEST_SERVO',
+                      { action: 'open_15s', angle: 89 },
+                      isEnglish ? 'Open Gate (15s)' : 'Mở cổng (15s)',
+                    )
+                  }
+                  className="admin-primary h-9 px-2 text-xs"
+                >
+                  {isEnglish ? 'Open (15s)' : 'Mở cổng (15s)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyCmd)}
+                  onClick={() =>
+                    executeCommand('TEST_SERVO', { action: 'close', angle: 0 }, isEnglish ? 'Close Gate (0°)' : 'Đóng cổng')
+                  }
+                  className="admin-secondary h-9 px-2 text-xs"
+                >
+                  {isEnglish ? 'Close' : 'Đóng'}
                 </button>
               </div>
             </div>
