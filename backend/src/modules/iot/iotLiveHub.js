@@ -842,12 +842,23 @@ async function pipeLiveEventsToAdmin(deviceId, req, res) {
   }
 }
 
+function getDefaultCommandWaitAckMs(command) {
+  if (['STREAM_START', 'STREAM_KEEPALIVE', 'STREAM_STOP', 'SYNC_CONFIG', 'TEST_ALL'].includes(command)) {
+    return 0;
+  }
+  if (command === 'WIFI_SCAN') {
+    return 7000;
+  }
+  return 4500;
+}
+
 module.exports = {
   registerCommandStream,
   pushCommandLocal,
   resolveCommandAck,
   dispatchCommandLocalWithAck,
   dispatchDeviceCommand,
+  getDefaultCommandWaitAckMs,
   getLocalDeviceLiveStatus,
   getClusterDeviceLiveStatus,
   parseQrBoxHeader,

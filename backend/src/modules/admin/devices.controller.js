@@ -157,11 +157,7 @@ class AdminDevicesController {
       const { id } = deviceIdParamSchema.parse(req.params);
       const { command, payload, wait_ack_ms } = deviceCommandSchema.parse(req.body || {});
       await adminDevicesService.getDeviceDetail(id);
-      const defaultWait = ['STREAM_START', 'STREAM_KEEPALIVE', 'STREAM_STOP', 'SYNC_CONFIG', 'TEST_ALL'].includes(command)
-        ? 0
-        : command === 'WIFI_SCAN'
-          ? 7000
-          : 4500;
+      const defaultWait = iotLiveHub.getDefaultCommandWaitAckMs(command);
       const data = await iotLiveHub.dispatchDeviceCommand(
         id,
         command,

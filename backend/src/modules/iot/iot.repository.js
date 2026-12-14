@@ -398,6 +398,7 @@ class IotRepository {
       assignedEventId = null,
       assignedGateId = null,
       assignedGate = null,
+      hideMac = false,
     } = {},
   ) {
     const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
@@ -464,7 +465,7 @@ class IotRepository {
             CASE
               WHEN l.source = 'STAFF' OR (l.device_id IS NULL AND l.staff_id IS NOT NULL)
                 THEN COALESCE(staff_u.full_name, staff_u.email, 'Staff')
-              ELSE COALESCE(dev.name, dev.mac_address)
+              ELSE ${hideMac ? "COALESCE(NULLIF(TRIM(dev.name), ''), 'Thiết bị IoT')" : 'COALESCE(dev.name, dev.mac_address)'}
             END AS actor_name,
             COALESCE(lg.name, l.gate_name, deg.name, dev.assigned_gate, log_es_gate.name, log_es.gate) AS gate_name,
             COALESCE(l.event_id, dev.assigned_event_id) AS event_id,
@@ -658,7 +659,7 @@ class IotRepository {
         l.id,
         l.device_id,
         'IOT'::text AS source,
-        COALESCE(dev.name, dev.mac_address) AS actor_name,
+        ${hideMac ? "COALESCE(NULLIF(TRIM(dev.name), ''), 'Thiết bị IoT')" : 'COALESCE(dev.name, dev.mac_address)'} AS actor_name,
         COALESCE(lg.name, l.gate_name, deg.name, dev.assigned_gate) AS gate_name,
         l.event_id,
         l.ticket_id,
@@ -727,6 +728,7 @@ class IotRepository {
       assignedEventId = null,
       assignedGateId = null,
       assignedGate = null,
+      hideMac = false,
     } = {},
   ) {
     const useSharedGate = Boolean(
