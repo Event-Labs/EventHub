@@ -1442,6 +1442,12 @@ export function AdminDevicesPage() {
         open={Boolean(liveConsoleDevice)}
         device={liveConsoleDevice}
         onClose={() => setLiveConsoleDevice(null)}
+        onDeviceUpdated={(updated) => {
+          if (updated) {
+            setLiveConsoleDevice((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev))
+          }
+          queryClient.invalidateQueries({ queryKey: ['admin-devices'] })
+        }}
       />
     </Page>
   )

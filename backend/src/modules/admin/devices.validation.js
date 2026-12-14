@@ -53,9 +53,12 @@ const deviceCommandSchema = z.object({
     'TEST_IR',
     'TEST_OLED',
     'TEST_ALL',
+    'SYNC_CONFIG',
     'STREAM_START',
     'STREAM_KEEPALIVE',
     'STREAM_STOP',
+    'SET_WIFI',
+    'WIFI_SCAN',
   ]),
   payload: z
     .object({
@@ -65,13 +68,27 @@ const deviceCommandSchema = z.object({
       state: z.coerce.number().int().min(0).max(1).optional(),
       duration: z.coerce.number().int().min(30).max(3000).optional(),
       action: z.enum(['open', 'open_15s', 'close']).optional(),
-      angle: z.coerce.number().int().min(0).max(89).optional(),
+      angle: z.coerce.number().int().min(0).max(85).optional(),
       passed: z.coerce.number().int().min(0).max(20).optional(),
       total: z.coerce.number().int().min(1).max(20).optional(),
+      ssid: z.string().trim().min(1, 'Vui lòng nhập tên Wi-Fi (SSID)').max(32).optional(),
+      password: z.string().max(64).optional(),
     })
     .optional()
     .default({}),
-  wait_ack_ms: z.coerce.number().int().min(0).max(8000).optional(),
+  wait_ack_ms: z.coerce.number().int().min(0).max(10000).optional(),
+}).superRefine((data, ctx) => {
+  if (data.command === 'SET_WIFI' && !data.payload?.ssid) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Vui lòng nhập tên mạng Wi-Fi (SSID)',
+      path: ['payload', 'ssid'],
+    });
+  }
+});
+
+const confirmDeviceTicketSchema = z.object({
+  ticket_code: z.string().trim().min(1, 'Vui lòng cung cấp mã vé').max(255),
 });
 
 module.exports = {
@@ -82,5 +99,6 @@ module.exports = {
   approveDeviceSchema,
   updateDeviceSchema,
   deviceCommandSchema,
+  confirmDeviceTicketSchema,
 };
 

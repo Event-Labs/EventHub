@@ -334,14 +334,11 @@ function formatForTicket(value) {
 }
 
 function buildQrPayload(ticket) {
-  return JSON.stringify({
-    type: 'EVENTHUB_TICKET',
-    ticket_code: ticket.ticket_code || ticket.qr_code || ticket.id,
-  });
+  return String(ticket.ticket_code || ticket.qr_code || ticket.id || '').trim().toUpperCase();
 }
 
 function qrImageUrl(ticket, size = 220) {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=2&data=${encodeURIComponent(buildQrPayload(ticket))}`;
+  return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=2&ecc=L&data=${encodeURIComponent(buildQrPayload(ticket))}`;
 }
 
 function buildDownloadSvg(ticket) {
@@ -363,12 +360,25 @@ function buildDeviceTicketDetails(ticket, device = null) {
       : null);
 
   const details = {};
+  if (ticket.status) details.ticket_status = ticket.status;
   if (ticket.event_title) details.event_name = ticket.event_title;
+  if (ticket.event_slug) details.event_code = ticket.event_slug;
+  if (ticket.session_name) details.session_name = ticket.session_name;
+  if (ticket.session_start_time) details.session_start_time = ticket.session_start_time;
+  if (ticket.session_end_time) details.session_end_time = ticket.session_end_time;
+  if (ticket.order_code) details.order_code = ticket.order_code;
+  if (ticket.order_status) details.order_status = ticket.order_status;
   if (buyerName) details.buyer_name = buyerName;
   if (buyerEmail) details.buyer_email = buyerEmail;
   if (buyerPhone) details.buyer_phone = buyerPhone;
   if (ticket.ticket_type_name) details.ticket_type_name = ticket.ticket_type_name;
+  if (ticket.ticket_type_price !== undefined && ticket.ticket_type_price !== null) {
+    details.ticket_price = Number(ticket.ticket_type_price);
+  }
   if (seatLabel) details.seat_label = seatLabel;
+  if (ticket.checked_in_gate || device?.assigned_gate) {
+    details.gate_name = ticket.checked_in_gate || device?.assigned_gate;
+  }
   if (ticket.checked_in_at) details.checked_in_at = ticket.checked_in_at;
   if (checkedInBy) details.checked_in_by = checkedInBy;
   return details;

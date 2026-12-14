@@ -105,14 +105,11 @@ function countdownParts(target, now) {
 }
 
 function qrPayload(ticket) {
-  return JSON.stringify({
-    type: 'EVENTHUB_TICKET',
-    ticket_code: ticket.ticket_code || ticket.qr_code || ticket.id,
-  })
+  return String(ticket.ticket_code || ticket.qr_code || ticket.id || '').trim().toUpperCase()
 }
 
 function qrImageSrc(ticket) {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=14&data=${encodeURIComponent(qrPayload(ticket))}`
+  return `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=14&ecc=L&data=${encodeURIComponent(qrPayload(ticket))}`
 }
 
 function escapeXml(value) {
@@ -418,7 +415,7 @@ export function TicketDetailPage() {
                 {isEntryEligible ? (
                   <>
                     <div className="mx-auto w-fit rounded-[24px] bg-white p-5 shadow-[0_0_40px_rgba(255,255,255,0.1)] relative z-10">
-                      <QRCodeImage text={qrPayload(ticket)} alt="QR check-in" size={208} className="size-52 rounded-lg" />
+                      <QRCodeImage text={qrPayload(ticket)} alt="QR check-in" size={208} margin={2} errorCorrectionLevel="L" className="size-52 rounded-lg" />
                     </div>
                     <p className="mt-6 text-center font-mono text-lg font-black tracking-[0.2em] text-white drop-shadow-md relative z-10">{ticket.ticket_code}</p>
                   </>

@@ -162,6 +162,31 @@ app.post('/internal/iot/devices/:id/command', requireInternalKey, async (req, re
 app.get('/internal/iot/devices/:id/stream', requireInternalKey, (req, res) => {
     iotLiveHub.subscribeLocalMjpegStream(req.params.id, req, res);
 });
+app.get('/internal/iot/devices/:id/live-events', requireInternalKey, (req, res) => {
+    iotLiveHub.subscribeLocalLiveEvents(req.params.id, req, res);
+});
+app.post('/internal/iot/devices/:id/scan-event', requireInternalKey, (req, res) => {
+    const entry = iotLiveHub.applyScanEventLocal(req.params.id, req.body || {});
+    return res.status(200).json({ success: Boolean(entry), entry });
+});
+app.post('/internal/iot/devices/:id/qr-box', requireInternalKey, (req, res) => {
+    const box = iotLiveHub.applyQrBoxLocal(req.params.id, req.body || null);
+    return res.status(200).json({ success: true, qr_box: box });
+});
+app.post(
+    '/internal/iot/devices/:id/frame',
+    requireInternalKey,
+    express.raw({ type: ['image/jpeg', 'application/octet-stream'], limit: '512kb' }),
+    (req, res) => {
+        const frameBuf = Buffer.isBuffer(req.body) ? req.body : null;
+        if (!frameBuf || frameBuf.length < 4) {
+            return res.status(400).json({ success: false, message: 'Invalid JPEG frame' });
+        }
+        const qrBox = iotLiveHub.parseQrBoxHeader(req.get('X-Qr-Box'));
+        const result = iotLiveHub.ingestStreamFrame(req.params.id, frameBuf, qrBox, true);
+        return res.status(200).json({ success: true, ...result });
+    },
+);
 
 // Health check
 app.get('/health', (req, res) => {
