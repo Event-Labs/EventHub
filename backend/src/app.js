@@ -45,6 +45,7 @@ const reschedulingRoutes = require('./modules/rescheduling/rescheduling.routes')
 const paymentRoutes = require('./modules/payments/payments.routes');
 const ticketRoutes = require('./modules/tickets/tickets.routes');
 const staffTicketRoutes = require('./modules/tickets/staffTickets.routes');
+const staffDevicesRoutes = require('./modules/staffDevices/staffDevices.routes');
 const eventRoutes = require('./modules/events/events.routes');
 const waitingRoomRoutes = require('./modules/waiting-room/waitingRoom.routes');
 const notificationRoutes = require('./modules/notifications/notifications.routes');
@@ -116,6 +117,7 @@ app.use('/api/refunds', refundRoutes);
 app.use('/api/reschedules', reschedulingRoutes);
 app.use('/api/tickets', ticketRoutes);
 app.use('/api/staff/tickets', staffTicketRoutes);
+app.use('/api/staff/devices', staffDevicesRoutes);
 app.use('/api/events/:eventId/queue', waitingRoomRoutes);
 app.use('/api/events', eventRoutes);
 app.use('/api/notifications', notificationRoutes);

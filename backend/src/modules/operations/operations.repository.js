@@ -1460,7 +1460,7 @@ class OperationsRepository {
           tt.name AS ticket_type_name,
           COALESCE(t.checkin_method, 'MANUAL') AS method,
           t.checked_in_at,
-          COALESCE(checker.full_name, dev.name, dev.mac_address) AS checked_in_by_name,
+          COALESCE(checker.full_name, NULLIF(TRIM(dev.name), ''), 'Thiết bị IoT') AS checked_in_by_name,
           CASE WHEN t.checked_in_device_id IS NOT NULL THEN 'IOT' ELSE 'STAFF' END AS checkin_source,
           COALESCE(checked_gate.name, t.checked_in_gate, dev_gate.name, dev.assigned_gate, checker_gate.name, checker_es.gate) AS checked_in_gate,
           e.id AS event_id,
@@ -1559,8 +1559,7 @@ class OperationsRepository {
         SELECT json_agg(
           json_build_object(
             'id', d.id,
-            'name', COALESCE(d.name, d.mac_address),
-            'mac_address', d.mac_address,
+            'name', COALESCE(NULLIF(TRIM(d.name), ''), 'Thiết bị ESP32'),
             'status', d.status,
             'assigned_gate_id', d.assigned_gate_id,
             'assigned_gate', COALESCE(deg.name, d.assigned_gate),
@@ -1708,7 +1707,7 @@ class OperationsRepository {
           CASE
             WHEN l.source = 'STAFF' OR (l.device_id IS NULL AND l.staff_id IS NOT NULL)
               THEN COALESCE(staff_u.full_name, staff_u.email, 'Nhân viên')
-            ELSE COALESCE(dev.name, dev.mac_address, 'Thiết bị IoT')
+            ELSE COALESCE(NULLIF(TRIM(dev.name), ''), 'Thiết bị IoT')
           END AS actor_name,
           (l.staff_id = $1 AND l.device_id IS NULL) AS is_self,
           COALESCE(l.gate_id, dev.assigned_gate_id, log_es.gate_id) AS gate_id,

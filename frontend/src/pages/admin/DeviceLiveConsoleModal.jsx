@@ -49,6 +49,16 @@ import {
 } from '@/services/adminDevices.js'
 import { getApiMessage } from '@/lib/messages.js'
 
+const ADMIN_DEVICE_API_ADAPTER = {
+  fetchLiveStatus: fetchAdminDeviceLiveStatus,
+  sendCommand: sendAdminDeviceCommand,
+  fetchHistory: fetchAdminDeviceHistory,
+  updateDevice: updateAdminDevice,
+  confirmTicket: confirmAdminDeviceTicket,
+  getStreamUrl: getAdminDeviceStreamUrl,
+  getLiveEventsUrl: getAdminDeviceLiveEventsUrl,
+}
+
 function formatTime(date) {
   if (!date) return '—'
   const d = date instanceof Date ? date : new Date(date)
@@ -118,17 +128,23 @@ function getScanVisualState(scan, isEnglish) {
   }
 }
 
-function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated }) {
+function DeviceLiveConsoleContent({
+  device,
+  initialTab = 'scan',
+  onDeviceUpdated,
+  apiAdapter = ADMIN_DEVICE_API_ADAPTER,
+  hideMac = false,
+}) {
   const { isEnglish } = useLanguage()
 
   const deviceId = device.id
   const deviceLastIp = device.last_ip || ''
-  const deviceName = device.name || device.mac_address || 'ESP32 Station'
-  const deviceMac = device.mac_address || '—'
+  const deviceName = device.name || (hideMac ? 'ESP32 Station' : device.mac_address) || 'ESP32 Station'
+  const deviceMac = hideMac ? null : (device.mac_address || '—')
   const deviceFw = device.firmware_version || '—'
   const deviceRssi = device.last_rssi ?? null
-  const deviceEventName = device.event_name || device.event_code || ''
-  const deviceGateName = device.gate_name || ''
+  const deviceEventName = device.event_title || device.event_name || device.event_code || ''
+  const deviceGateName = device.assigned_gate || device.gate_name || ''
 
   const [activeTab, setActiveTab] = useState(initialTab) // 'scan' | 'config'
   const [liveStatus, setLiveStatus] = useState(null)
@@ -245,12 +261,12 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
     streamActiveRef.current = true
 
     const syncLiveStatus = () => {
-      fetchAdminDeviceLiveStatus(deviceId)
+      apiAdapter.fetchLiveStatus(deviceId)
         .then((data) => {
           if (cancelled || !data) return
           setLiveStatus(data)
           if (data.pin_roi?.enabled) {
-            sendAdminDeviceCommand(deviceId, {
+            apiAdapter.sendCommand(deviceId, {
               command: 'PIN_ROI',
               payload: { enabled: false, cx: 500, cy: 500 },
               wait_ack_ms: 0,
@@ -276,7 +292,7 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
     syncLiveStatus()
 
     // Seed recent scan history from database when console opens
-    fetchAdminDeviceHistory(deviceId, { page: 1, limit: 5 })
+    apiAdapter.fetchHistory(deviceId, { page: 1, limit: 5 })
       .then((hist) => {
         if (cancelled || !Array.isArray(hist?.items) || hist.items.length === 0) return
         const mapped = hist.items.map((it) => ({
@@ -307,11 +323,11 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
       .catch(() => {})
 
     if (streamMode === 'relay') {
-      sendAdminDeviceCommand(deviceId, { command: 'STREAM_START', wait_ack_ms: 0 }).catch(() => {})
+      apiAdapter.sendCommand(deviceId, { command: 'STREAM_START', wait_ack_ms: 0 }).catch(() => {})
     }
 
     let sseHealthy = false
-    const evtSource = new EventSource(getAdminDeviceLiveEventsUrl(deviceId))
+    const evtSource = new EventSource(apiAdapter.getLiveEventsUrl(deviceId))
     evtSource.addEventListener('snapshot', (ev) => {
       if (cancelled) return
       sseHealthy = true
@@ -373,7 +389,7 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
 
     const keepAliveTimer = setInterval(() => {
       if (streamMode === 'relay' && streamActiveRef.current) {
-        sendAdminDeviceCommand(deviceId, { command: 'STREAM_KEEPALIVE', wait_ack_ms: 0 }).catch(() => {})
+        apiAdapter.sendCommand(deviceId, { command: 'STREAM_KEEPALIVE', wait_ack_ms: 0 }).catch(() => {})
       }
       syncLiveStatus()
     }, 10_000)
@@ -421,15 +437,15 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
       evtSource.close()
       if (streamActiveRef.current) {
         streamActiveRef.current = false
-        sendAdminDeviceCommand(deviceId, { command: 'STREAM_STOP', wait_ack_ms: 0 }).catch(() => {})
+        apiAdapter.sendCommand(deviceId, { command: 'STREAM_STOP', wait_ack_ms: 0 }).catch(() => {})
       }
     }
-  }, [deviceId, streamMode, deviceLastIp])
+  }, [deviceId, streamMode, deviceLastIp, apiAdapter])
 
   const executeCommand = async (command, payload = {}, label = command) => {
     setBusyCmd(command)
     try {
-      const res = await sendAdminDeviceCommand(deviceId, { command, payload })
+      const res = await apiAdapter.sendCommand(deviceId, { command, payload })
       if (res?.state) {
         setLiveStatus(res.state)
       }
@@ -471,7 +487,7 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
     setWifiScanning(true)
     setWifiFeedback(null)
     try {
-      const res = await sendAdminDeviceCommand(deviceId, { command: 'WIFI_SCAN', wait_ack_ms: 7500 })
+      const res = await apiAdapter.sendCommand(deviceId, { command: 'WIFI_SCAN', wait_ack_ms: 7500 })
       const data = res?.ack?.data
       if (!res?.delivered) {
         setWifiFeedback({
@@ -520,7 +536,7 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
     setWifiSaving(true)
     setWifiFeedback(null)
     try {
-      const res = await sendAdminDeviceCommand(deviceId, {
+      const res = await apiAdapter.sendCommand(deviceId, {
         command: 'SET_WIFI',
         payload: { ssid: trimmedSsid, password: wifiPassword },
         wait_ack_ms: 5000,
@@ -557,7 +573,7 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
     setStreamRetryCount(0)
     setStreamNonce(Date.now())
     if (streamMode === 'relay') {
-      sendAdminDeviceCommand(deviceId, { command: 'STREAM_START', wait_ack_ms: 0 }).catch(() => {})
+      apiAdapter.sendCommand(deviceId, { command: 'STREAM_START', wait_ack_ms: 0 }).catch(() => {})
     }
   }
 
@@ -565,7 +581,7 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
     if (!lastScan?.ticket_code || confirmingTicket) return
     setConfirmingTicket(true)
     try {
-      const result = await confirmAdminDeviceTicket(deviceId, lastScan.ticket_code)
+      const result = await apiAdapter.confirmTicket(deviceId, lastScan.ticket_code)
       if (result) {
         setLastScan((prev) => ({
           ...prev,
@@ -573,7 +589,7 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
           scanned_at: new Date().toISOString(),
         }))
         if (result.success) {
-          sendAdminDeviceCommand(deviceId, { command: 'TEST_SERVO', payload: { action: 'open_15s', angle: 85 }, wait_ack_ms: 0 }).catch(() => {})
+          apiAdapter.sendCommand(deviceId, { command: 'TEST_SERVO', payload: { action: 'open_15s', angle: 85 }, wait_ack_ms: 0 }).catch(() => {})
         }
       }
     } catch (err) {
@@ -591,10 +607,10 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
     const nextVal = !autoConfirm
     setSavingAutoConfirm(true)
     try {
-      const updated = await updateAdminDevice(deviceId, { auto_confirm: nextVal })
+      const updated = await apiAdapter.updateDevice(deviceId, { auto_confirm: nextVal })
       setAutoConfirm(nextVal)
       onDeviceUpdated?.(updated)
-      sendAdminDeviceCommand(deviceId, { command: 'SYNC_CONFIG', wait_ack_ms: 0 }).catch(() => {})
+      apiAdapter.sendCommand(deviceId, { command: 'SYNC_CONFIG', wait_ack_ms: 0 }).catch(() => {})
     } catch {
       // Non-blocking error
     } finally {
@@ -616,8 +632,8 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
     if (streamMode === 'lan' && deviceLastIp) {
       return `http://${deviceLastIp}:81/stream?t=${streamNonce}`
     }
-    return getAdminDeviceStreamUrl(deviceId, streamNonce)
-  }, [deviceId, streamMode, deviceLastIp, streamNonce])
+    return apiAdapter.getStreamUrl(deviceId, streamNonce)
+  }, [deviceId, streamMode, deviceLastIp, streamNonce, apiAdapter])
 
   const streamModeOptions = useMemo(() => {
     const opts = [
@@ -779,7 +795,7 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
                           setStreamRetryCount((c) => c + 1)
                           setStreamError(false)
                           setStreamNonce(Date.now())
-                          sendAdminDeviceCommand(deviceId, { command: 'STREAM_START', wait_ack_ms: 0 }).catch(() => {})
+                          apiAdapter.sendCommand(deviceId, { command: 'STREAM_START', wait_ack_ms: 0 }).catch(() => {})
                         }, 1500)
                         return
                       }
@@ -1312,10 +1328,19 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
                 <span>{isEnglish ? 'Hardware Identity' : 'Thông tin phần cứng thiết bị'}</span>
               </div>
               <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="rounded-lg border border-white/5 bg-[#0d172e] p-2.5 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
-                  <p className="text-[11px] text-slate-400">MAC Address</p>
-                  <p className="mt-0.5 font-mono font-bold text-white [html.light_&]:text-[#0D1B2A]">{deviceMac}</p>
-                </div>
+                {!hideMac && deviceMac ? (
+                  <div className="rounded-lg border border-white/5 bg-[#0d172e] p-2.5 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
+                    <p className="text-[11px] text-slate-400">MAC Address</p>
+                    <p className="mt-0.5 font-mono font-bold text-white [html.light_&]:text-[#0D1B2A]">{deviceMac}</p>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-white/5 bg-[#0d172e] p-2.5 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
+                    <p className="text-[11px] text-slate-400">{isEnglish ? 'Assigned Gate' : 'Cổng phụ trách'}</p>
+                    <p className="mt-0.5 truncate font-bold text-white [html.light_&]:text-[#0D1B2A]">
+                      {deviceGateName || '—'}
+                    </p>
+                  </div>
+                )}
                 <div className="rounded-lg border border-white/5 bg-[#0d172e] p-2.5 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
                   <p className="text-[11px] text-slate-400">LAN IP / RSSI</p>
                   <p className="mt-0.5 font-mono font-bold text-white [html.light_&]:text-[#0D1B2A]">
@@ -1610,7 +1635,15 @@ function DeviceLiveConsoleContent({ device, initialTab = 'scan', onDeviceUpdated
   )
 }
 
-export function DeviceLiveConsoleModal({ open, device, initialTab = 'scan', onClose, onDeviceUpdated }) {
+export function DeviceLiveConsoleModal({
+  open,
+  device,
+  initialTab = 'scan',
+  onClose,
+  onDeviceUpdated,
+  apiAdapter = ADMIN_DEVICE_API_ADAPTER,
+  hideMac = false,
+}) {
   const { isEnglish } = useLanguage()
 
   return (
@@ -1639,6 +1672,8 @@ export function DeviceLiveConsoleModal({ open, device, initialTab = 'scan', onCl
           device={device}
           initialTab={initialTab}
           onDeviceUpdated={onDeviceUpdated}
+          apiAdapter={apiAdapter}
+          hideMac={hideMac}
         />
       ) : null}
     </Modal>

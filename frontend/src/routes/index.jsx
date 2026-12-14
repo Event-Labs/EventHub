@@ -94,6 +94,7 @@ const CameraDeniedPage = lazyNamed(() => import('@/pages/staff/StaffQrCheckInPag
 const ManualCheckInPage = lazyNamed(() => import('@/pages/staff/StaffQrCheckInPage.jsx'), 'ManualCheckInPage')
 const TicketResultPage = lazyNamed(() => import('@/pages/staff/StaffResultsPage.jsx'), 'TicketResultPage')
 const StaffCheckInCountPage = lazyNamed(() => import('@/pages/staff/StaffCheckInCountPage.jsx'), 'StaffCheckInCountPage')
+const StaffDevicesPage = lazyNamed(() => import('@/pages/staff/StaffDevicesPage.jsx'), 'StaffDevicesPage')
 
 export const router = createBrowserRouter([
   {
@@ -323,6 +324,10 @@ export const router = createBrowserRouter([
       {
         path: 'qr-check-in',
         element: <StaffQrCheckInPage />,
+      },
+      {
+        path: 'devices',
+        element: <StaffDevicesPage />,
       },
       {
         path: 'qr-check-in/camera-denied',
