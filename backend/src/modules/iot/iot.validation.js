@@ -13,6 +13,7 @@ const pairingStatusQuerySchema = z.object({
 const heartbeatSchema = z.object({
   rssi: z.coerce.number().int().min(-127).max(20).optional().nullable(),
   ip: z.string().trim().max(64).optional().nullable(),
+  wifi_ssid: z.string().trim().max(64).optional().nullable(),
   free_heap: z.coerce.number().int().min(0).optional().nullable(),
   uptime_sec: z.coerce.number().int().min(0).optional().nullable(),
   firmware_version: z.string().trim().max(64).optional().nullable(),
