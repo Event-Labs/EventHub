@@ -1,4 +1,4 @@
-{s cii
+{
   "compilerOptions": {
     "baseUrl": ".",
     "paths": {
