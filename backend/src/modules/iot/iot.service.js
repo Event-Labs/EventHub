@@ -288,6 +288,11 @@ class IotService {
       uptimeSec: payload.uptime_sec,
       firmwareVersion: payload.firmware_version,
     };
+    iotLiveHub.updateDeviceTelemetry?.(device.id, {
+      wifi_ssid: payload.wifi_ssid,
+      ip: telemetry.ip,
+      rssi: telemetry.rssi,
+    });
 
     const hasOverride = typeof payload.auto_confirm_override === 'boolean';
     if (!hasOverride) {

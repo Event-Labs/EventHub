@@ -37,6 +37,7 @@ import {
 import { Modal } from '@/components/Modal.jsx'
 import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 import { Badge } from '@/components/StatusBadge.jsx'
+import { OledMirrorScreen } from '@/components/OledMirrorScreen.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import {
   confirmAdminDeviceTicket,
@@ -184,6 +185,7 @@ function DeviceLiveConsoleContent({
   // Hardware test controls
   const [buzzerMs, setBuzzerMs] = useState('150')
   const [irResult, setIrResult] = useState(null)
+  const [oledTestFlash, setOledTestFlash] = useState(null)
   const [busyCmd, setBusyCmd] = useState('')
   const [cmdLogs, setCmdLogs] = useState([])
 
@@ -472,6 +474,16 @@ function DeviceLiveConsoleContent({
           : (isEnglish ? 'Dispatched to device' : 'Đã gửi lệnh xuống thiết bị'))
 
       appendLog(label, true, okMsg)
+      if (command === 'TEST_OLED' || command === 'TEST_ALL') {
+        const passed = Number(payload?.passed ?? 5)
+        const total = Number(payload?.total ?? 5)
+        setOledTestFlash({
+          ok: passed >= total,
+          code: 'TEST PASS',
+          subMsg: passed >= total ? 'PHAN CUNG OK' : `${passed}/${total} DAT`,
+          at: Date.now(),
+        })
+      }
       return res
     } catch (err) {
       const errMsg = getApiMessage(err, isEnglish ? 'Command failed' : 'Gửi lệnh thất bại')
@@ -728,7 +740,7 @@ function DeviceLiveConsoleContent({
       {activeTab === 'scan' && (
         <div className="grid gap-5 lg:grid-cols-[1.22fr_1fr]">
           {/* LEFT: STREAM VIEWPORT WITH AUTO QR TRACKING BOX */}
-          <div className="space-y-3">
+          <div className="min-w-0 space-y-3">
             {/* Stream Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#121c38] p-2.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -902,17 +914,33 @@ function DeviceLiveConsoleContent({
                 {isEnglish ? 'Auto QR Detection Active' : 'Chế độ tự động nhận diện QR'}
               </span>
             </div>
+
+            {/* Pixel-exact SSD1306 128x64 OLED Hardware Mirror */}
+            <OledMirrorScreen
+              wifiConnected={Boolean(isCommandOnline || device.is_online)}
+              wifiSsid={wifiCurrentSsid || liveStatus?.wifi_ssid || ''}
+              ip={liveStatus?.last_ip || deviceLastIp}
+              rssi={liveStatus?.last_rssi ?? deviceRssi}
+              autoConfirm={autoConfirm}
+              deviceStatus={device.status || 'ACTIVE'}
+              hasEvent={Boolean(device.assigned_event_id || deviceEventName)}
+              eventCode={device.event_slug || device.event_code || ''}
+              lastScan={lastScan}
+              recentScans={recentScans}
+              oledTestFlash={oledTestFlash}
+              isEnglish={isEnglish}
+            />
           </div>
 
           {/* RIGHT: LIVE SCANNED TICKET INFORMATION PANEL (BESIDE STREAM) */}
-          <div className="flex flex-col gap-3.5">
+          <div className="min-w-0 flex flex-col gap-3.5">
             {/* Assigned Event / Gate Context Bar */}
             <div className="rounded-xl border border-white/10 bg-[#121c38] px-3.5 py-2.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-bold uppercase tracking-wider text-slate-400">
+                <span className="shrink-0 font-bold uppercase tracking-wider text-slate-400">
                   {isEnglish ? 'Station Assignment' : 'Sự kiện & Cổng phụ trách'}
                 </span>
-                <span className="font-mono text-[11px] text-slate-400">{deviceName}</span>
+                <span className="truncate font-mono text-[11px] text-slate-400">{deviceName}</span>
               </div>
               <p className="mt-1 truncate text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">
                 {deviceEventName || (isEnglish ? 'No event assigned yet' : 'Chưa gán sự kiện trên Admin')}
@@ -926,7 +954,7 @@ function DeviceLiveConsoleContent({
 
             {/* Hero Live Scanned Ticket Card */}
             <div className={`rounded-2xl border p-4 transition-colors ${heroVisual.borderCls}`}>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-black uppercase tracking-widest text-slate-400">
                   {isEnglish ? 'Latest Scanned Ticket' : 'Thông tin vé vừa quét'}
                 </span>
@@ -941,19 +969,14 @@ function DeviceLiveConsoleContent({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-xs text-slate-400">{isEnglish ? 'Ticket Code' : 'Mã vé'}</p>
-                        {lastScan.ticket_status && (
-                          <Badge tone={lastScan.ticket_status === 'VALID' ? 'green' : lastScan.ticket_status === 'USED' ? 'amber' : 'red'}>
-                            DB: {lastScan.ticket_status}
-                          </Badge>
-                        )}
                       </div>
                       <p className="mt-0.5 truncate font-mono text-lg font-black text-white [html.light_&]:text-[#0D1B2A]">
                         {lastScan.ticket_code || '—'}
                       </p>
                       {lastScan.order_code && (
-                        <p className="mt-0.5 flex items-center gap-1 font-mono text-[11px] text-slate-400">
-                          <Receipt className="size-3" />
-                          <span>{isEnglish ? `Order: ${lastScan.order_code}` : `Đơn hàng: ${lastScan.order_code}`}</span>
+                        <p className="mt-0.5 flex items-center gap-1 truncate font-mono text-[11px] text-slate-400">
+                          <Receipt className="size-3 shrink-0" />
+                          <span className="truncate">{isEnglish ? `Order: ${lastScan.order_code}` : `Đơn hàng: ${lastScan.order_code}`}</span>
                         </p>
                       )}
                     </div>
@@ -1157,7 +1180,7 @@ function DeviceLiveConsoleContent({
       {activeTab === 'config' && (
         <div className="grid gap-5 lg:grid-cols-[1fr_1.15fr]">
           {/* LEFT: DEVICE SETTINGS & QR PIN COORDINATES */}
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             {/* Auto Check-in Mode Card */}
             <div className="rounded-xl border border-white/10 bg-[#121c38] p-4 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
               <div className="flex items-start justify-between gap-3">
@@ -1362,7 +1385,7 @@ function DeviceLiveConsoleContent({
           </div>
 
           {/* RIGHT: HARDWARE SELF-TEST & EXECUTION LOG */}
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             {/* Quick Full Self-Test */}
             <div className="rounded-xl border border-white/10 bg-[#121c38] p-4 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1480,21 +1503,21 @@ function DeviceLiveConsoleContent({
                 </div>
               </div>
 
-              {/* Servo Gate (0° / 89°) */}
+              {/* Servo Gate 360° (0° ↔ 85°) */}
               <div className="rounded-xl border border-white/10 bg-[#0d172e] p-3 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-purple-300 [html.light_&]:text-purple-700">
                     <DoorOpen className="size-3.5" />
-                    <span>{isEnglish ? 'Barrier Servo (GPIO 14)' : 'Servo cổng (GPIO 14)'}</span>
+                    <span>{isEnglish ? 'Barrier Servo 360° (GPIO 39)' : 'Servo 360° cổng (GPIO 39)'}</span>
                   </div>
-                  <span className="font-mono text-[10px] text-slate-400">0° / 85°</span>
+                  <span className="font-mono text-[10px] text-slate-400">0° ↔ 85° (360°)</span>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     disabled={Boolean(busyCmd)}
                     onClick={() =>
-                      executeCommand('TEST_SERVO', { action: 'open', angle: 85 }, isEnglish ? 'Open Gate (85°)' : 'Mở cổng')
+                      executeCommand('TEST_SERVO', { action: 'open', angle: 85 }, isEnglish ? 'Open Gate (85°)' : 'Mở cổng (85°)')
                     }
                     className="admin-primary h-9 px-2 text-xs"
                   >
@@ -1507,18 +1530,18 @@ function DeviceLiveConsoleContent({
                       executeCommand(
                         'TEST_SERVO',
                         { action: 'open_15s', angle: 85 },
-                        isEnglish ? 'Open Gate (15s)' : 'Mở cổng (15s)',
+                        isEnglish ? 'Test Gate Open (Auto IR)' : 'Test mở cổng (Theo IR)',
                       )
                     }
                     className="admin-primary h-9 px-2 text-xs"
                   >
-                    {isEnglish ? 'Open (15s)' : 'Mở cổng (15s)'}
+                    {isEnglish ? 'Test (IR)' : 'Test mở (IR)'}
                   </button>
                   <button
                     type="button"
                     disabled={Boolean(busyCmd)}
                     onClick={() =>
-                      executeCommand('TEST_SERVO', { action: 'close', angle: 0 }, isEnglish ? 'Close Gate (0°)' : 'Đóng cổng')
+                      executeCommand('TEST_SERVO', { action: 'close', angle: 0 }, isEnglish ? 'Close Gate (0°)' : 'Đóng cổng (0°)')
                     }
                     className="admin-secondary h-9 px-2 text-xs"
                   >

@@ -25,11 +25,28 @@ function getOrCreateState(deviceId) {
       stream_active: false,
       stream_until: 0,
       last_ack: null,
+      wifi_ssid: null,
+      last_ip: null,
+      last_rssi: null,
       updatedAt: null,
     };
     deviceLiveStates.set(deviceId, st);
   }
   return st;
+}
+
+function updateDeviceTelemetry(deviceId, telemetry = {}) {
+  if (!deviceId) return;
+  const st = getOrCreateState(deviceId);
+  if (telemetry.wifi_ssid !== undefined && telemetry.wifi_ssid !== null && String(telemetry.wifi_ssid).trim()) {
+    st.wifi_ssid = String(telemetry.wifi_ssid).trim();
+  }
+  if (telemetry.ip !== undefined && telemetry.ip !== null && String(telemetry.ip).trim()) {
+    st.last_ip = String(telemetry.ip).trim();
+  }
+  if (telemetry.rssi !== undefined && telemetry.rssi !== null && Number.isFinite(Number(telemetry.rssi))) {
+    st.last_rssi = Number(telemetry.rssi);
+  }
 }
 
 function getInternalKey() {
@@ -70,6 +87,9 @@ function getLocalDeviceLiveStatus(deviceId) {
     last_scan: st.last_scan,
     recent_scans: st.recent_scans,
     last_ack: st.last_ack,
+    wifi_ssid: st.wifi_ssid || null,
+    last_ip: st.last_ip || null,
+    last_rssi: st.last_rssi,
     updated_at: st.updatedAt,
   };
 }
@@ -356,7 +376,15 @@ async function getClusterDeviceLiveStatus(deviceId) {
     (val) => Boolean(val && (val.command_connected || val.stream_has_frame)),
   );
 
-  return matched || local;
+  if (matched) {
+    return {
+      ...matched,
+      wifi_ssid: matched.wifi_ssid || local.wifi_ssid || null,
+      last_ip: matched.last_ip || local.last_ip || null,
+      last_rssi: matched.last_rssi ?? local.last_rssi ?? null,
+    };
+  }
+  return local;
 }
 
 async function findPeerHoldingDevice(deviceId) {
@@ -859,6 +887,7 @@ module.exports = {
   dispatchCommandLocalWithAck,
   dispatchDeviceCommand,
   getDefaultCommandWaitAckMs,
+  updateDeviceTelemetry,
   getLocalDeviceLiveStatus,
   getClusterDeviceLiveStatus,
   parseQrBoxHeader,

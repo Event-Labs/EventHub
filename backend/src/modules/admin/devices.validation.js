@@ -67,7 +67,7 @@ const deviceCommandSchema = z.object({
       cy: z.coerce.number().int().min(0).max(1000).optional(),
       state: z.coerce.number().int().min(0).max(1).optional(),
       duration: z.coerce.number().int().min(30).max(3000).optional(),
-      action: z.enum(['open', 'open_15s', 'close']).optional(),
+      action: z.enum(['open', 'open_15s', 'close', 'stop']).optional(),
       angle: z.coerce.number().int().min(0).max(85).optional(),
       passed: z.coerce.number().int().min(0).max(20).optional(),
       total: z.coerce.number().int().min(1).max(20).optional(),
