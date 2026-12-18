@@ -118,6 +118,7 @@ async function cancelPaymentLink({ channel, providerOrderCode, cancellationReaso
 }
 
 module.exports = {
+  createSignature,
   createPaymentLink,
   getPaymentLinkInformation,
   cancelPaymentLink,
