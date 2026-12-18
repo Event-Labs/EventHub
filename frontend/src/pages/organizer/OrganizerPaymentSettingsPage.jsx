@@ -6,8 +6,8 @@ import {
   ArrowRight,
   ArrowUpRight,
   Banknote,
+  Check,
   CheckCircle2,
-  Circle,
   Coins,
   Copy,
   CreditCard,
@@ -30,6 +30,9 @@ import payosBankScreenshot from '@/assets/payos-bank.webp'
 import payosChannelListScreenshot from '@/assets/payos-channel-list.webp'
 import payosCreateChannelScreenshot from '@/assets/payos-create-channel.webp'
 import payosKeysScreenshot from '@/assets/payos-keys.webp'
+import payosPayoutStep1Screenshot from '@/assets/payos-payout-step1.png'
+import payosPayoutStep3Screenshot from '@/assets/payos-payout-step3.png'
+import payosPayoutStep4Screenshot from '@/assets/payos-payout-step4.png'
 import { http as api } from '@/services/http.js'
 import { getApiMessage } from '@/lib/messages.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
@@ -39,8 +42,6 @@ const STEP_TITLES = [
   'Chọn PayOS',
   'Thông tin ngân hàng',
   'Kết nối PayOS',
-  'Kiểm tra kết nối',
-  'Hoàn thành',
 ]
 
 const BANK_OPTIONS = ['MB Bank', 'Vietcombank', 'BIDV', 'VietinBank', 'Techcombank', 'ACB', 'TPBank']
@@ -83,10 +84,9 @@ const PAYOS_PAYOUT_GUIDE_STEPS = [
     stepNumber: 1,
     title: 'Kích hoạt dịch vụ Kênh chi (Payouts)',
     detail: 'Đăng nhập my.payos.vn bằng tài khoản của Ban tổ chức. Vào menu Thiết lập > chọn Hồ sơ, tìm mục Thay đổi dịch vụ, tick chọn Kênh chi (Payouts) và bấm Hoàn tất.',
-    actionLabel: 'Mở trang my.payos.vn',
-    actionUrl: 'https://my.payos.vn',
     note: 'Tài khoản payOS cần hoàn tất xác thực danh tính tổ chức/doanh nghiệp để được duyệt dịch vụ Chi hộ.',
     badge: 'Bước quan trọng nhất',
+    image: payosPayoutStep1Screenshot,
   },
   {
     stepNumber: 2,
@@ -103,6 +103,7 @@ const PAYOS_PAYOUT_GUIDE_STEPS = [
     detail: 'Trong mục Kênh chi trên PayOS, thiết lập hạn mức chi. Sau đó nhập địa chỉ IP của máy chủ EventHub vào danh sách IP Whitelist theo chuẩn an toàn bắt buộc của PayOS.',
     note: 'payOS sẽ từ chối lệnh chi tiền nếu địa chỉ IP của server gọi API không nằm trong danh sách IP Whitelist.',
     badge: 'Bảo mật IP Server',
+    image: payosPayoutStep3Screenshot,
   },
   {
     stepNumber: 4,
@@ -110,6 +111,7 @@ const PAYOS_PAYOUT_GUIDE_STEPS = [
     detail: 'Sau khi kênh chi kích hoạt thành công, copy Client ID, API Key và Checksum Key của Kênh chi và dán vào form bên cạnh, sau đó nhấn "Kiểm tra kết nối Kênh chi".',
     note: 'Bộ 3 khóa này được cấp riêng cho Kênh chi trên PayOS để đảm bảo tính an toàn và phân quyền độc lập.',
     badge: 'Kết nối API',
+    image: payosPayoutStep4Screenshot,
   },
 ]
 
@@ -129,7 +131,6 @@ export function OrganizerPaymentSettingsPage() {
   const [step, setStep] = useState(1)
   const [isEditing, setIsEditing] = useState(false)
   const [testState, setTestState] = useState({ status: 'idle', message: '' })
-  const [progressIndex, setProgressIndex] = useState(0)
   const [guideImageIndex, setGuideImageIndex] = useState(0)
 
   // Active tab: 'inbound' | 'payout'
@@ -159,20 +160,11 @@ export function OrganizerPaymentSettingsPage() {
     checksum_key: '',
   })
   const [error, setError] = useState(location.state?.error || null)
-  const [connectionTouched, setConnectionTouched] = useState(false)
   const returnTo = location.state?.returnTo
 
   useEffect(() => {
     fetchChannel()
   }, [])
-
-  useEffect(() => {
-    if (step !== 4 || testState.status !== 'loading') return
-    const timer = setInterval(() => {
-      setProgressIndex((prev) => (prev < 3 ? prev + 1 : prev))
-    }, 900)
-    return () => clearInterval(timer)
-  }, [step, testState.status])
 
   const fetchChannel = async () => {
     try {
@@ -204,7 +196,6 @@ export function OrganizerPaymentSettingsPage() {
         }
 
         if (incoming.status === 'ACTIVE') {
-          setStep(5)
           setIsEditing(false)
         }
       }
@@ -234,10 +225,6 @@ export function OrganizerPaymentSettingsPage() {
     formData.checksum_key.trim() ||
     formData.client_id.trim() !== (channel?.client_id || '')
 
-  const canAdvanceFromStep3 =
-    Boolean(formData.client_id.trim()) &&
-    ((hasStoredCredentials && !hasNewCredentialInput) || Boolean(formData.api_key.trim() && formData.checksum_key.trim()))
-
   const safeChannelMeta = useMemo(
     () => ({
       merchantId: channel?.client_id ? maskValue(channel.client_id, 6) : 'PAYOS_••••••',
@@ -264,33 +251,67 @@ export function OrganizerPaymentSettingsPage() {
   const runConnectionTest = async () => {
     setError(null)
     setTesting(true)
-    setStep(4)
-    setProgressIndex(0)
     setTestState({ status: 'loading', message: '' })
     try {
-      if (!hasStoredCredentials || hasNewCredentialInput) {
-        if (!formData.client_id.trim() || !formData.api_key.trim() || !formData.checksum_key.trim()) {
-          throw new Error('Vui lòng cung cấp Client ID, API Key và Checksum Key.')
-        }
-      }
-
       const rawAcc = bankInfo.accountNumber ? bankInfo.accountNumber.trim() : ''
       const cleanAcc = rawAcc.replace(/[\s.\-_]/g, '')
 
+      const missingBank = []
+      if (!bankInfo.bank.trim()) missingBank.push('Ngân hàng')
+      if (!cleanAcc && !channel?.bank_account_masked) missingBank.push('Số tài khoản')
+      if (!bankInfo.accountHolder.trim()) missingBank.push('Tên chủ tài khoản')
+      if (missingBank.length > 0) {
+        throw new Error(`Thiếu thông tin ở Bước 2: ${missingBank.join(', ')}. Vui lòng quay lại Bước 2 để bổ sung.`)
+      }
+
+      const clientId = formData.client_id.trim()
+      const apiKey = formData.api_key.trim()
+      const checksumKey = formData.checksum_key.trim()
+
+      if (!clientId) {
+        throw new Error('Vui lòng nhập Client ID.')
+      }
+
+      if (!hasStoredCredentials) {
+        const missingKeys = []
+        if (!apiKey) missingKeys.push('API Key')
+        if (!checksumKey) missingKeys.push('Checksum Key')
+        if (missingKeys.length > 0) {
+          throw new Error(`Vui lòng nhập đầy đủ ${missingKeys.join(' và ')} trước khi kiểm tra kết nối.`)
+        }
+      } else if (hasNewCredentialInput) {
+        if (!apiKey && !checksumKey) {
+          throw new Error('Khi thay đổi Client ID, vui lòng nhập lại đầy đủ API Key và Checksum Key.')
+        }
+        if (!apiKey) {
+          throw new Error('Vui lòng nhập thêm API Key (API Key và Checksum Key phải được nhập cùng nhau).')
+        }
+        if (!checksumKey) {
+          throw new Error('Vui lòng nhập thêm Checksum Key (API Key và Checksum Key phải được nhập cùng nhau).')
+        }
+      }
+
+      const secretPattern = /^[\w-]{16,200}$/
+      if (apiKey && !secretPattern.test(apiKey)) {
+        throw new Error('API Key không hợp lệ (cần từ 16 đến 200 ký tự chữ, số, dấu "-" hoặc "_").')
+      }
+      if (checksumKey && !secretPattern.test(checksumKey)) {
+        throw new Error('Checksum Key không hợp lệ (cần từ 16 đến 200 ký tự chữ, số, dấu "-" hoặc "_").')
+      }
+
       const payload = {
-        client_id: formData.client_id.trim(),
+        client_id: clientId,
         bank_name: bankInfo.bank.trim(),
         bank_account_number: cleanAcc,
         bank_account_holder: bankInfo.accountHolder.trim(),
       }
 
-      if (formData.api_key.trim() && formData.checksum_key.trim()) {
-        payload.api_key = formData.api_key.trim()
-        payload.checksum_key = formData.checksum_key.trim()
+      if (apiKey && checksumKey) {
+        payload.api_key = apiKey
+        payload.checksum_key = checksumKey
       }
 
-      await api.post('/organizer/payments/channel', payload)
-      const res = await api.post('/organizer/payments/channel/test')
+      const res = await api.post('/organizer/payments/channel/test', payload)
       setChannel(res.data?.data)
       setFormData((prev) => ({ ...prev, api_key: '', checksum_key: '' }))
       setIsEditing(false)
@@ -314,8 +335,6 @@ export function OrganizerPaymentSettingsPage() {
   const handleEditSettings = () => {
     setError(null)
     setTestState({ status: 'idle', message: '' })
-    setProgressIndex(0)
-    setConnectionTouched(false)
     setFormData({ client_id: channel?.client_id || '', api_key: '', checksum_key: '' })
     setStep(1)
     setIsEditing(true)
@@ -378,11 +397,6 @@ export function OrganizerPaymentSettingsPage() {
 
   const isActive = channel?.status === 'ACTIVE'
   const showSavedSettings = isActive && !isEditing
-  const checks = [
-    'Đang xác thực thông tin PayOS...',
-    'Đang kiểm tra kênh thanh toán...',
-    'Đang xác nhận cấu hình ngân hàng...',
-  ]
 
   return (
     <OrganizerPage
@@ -422,9 +436,16 @@ export function OrganizerPaymentSettingsPage() {
         {/* ========================================================================= */}
         {activeTab === 'inbound' && (
           <div className="rounded-2xl border border-border-soft/30 bg-surface/80 p-6 shadow-[0_4px_24px_rgba(0,0,0,0.18)] backdrop-blur-sm [html.light_&]:bg-white [html.light_&]:border-slate-200 [html.light_&]:shadow-lg">
-            {!showSavedSettings && <StepNav step={step} />}
+            {!showSavedSettings && (
+              <>
+                <StepNav
+                  step={step}
+                  onSelectStep={(targetStep) => {
+                    if (!testing && targetStep < step) setStep(targetStep)
+                  }}
+                />
 
-            {step === 1 && (
+                {step === 1 && (
               <div className="space-y-6">
                 <div>
                   <h2 className="text-2xl font-bold text-content [html.light_&]:text-[#0D1B2A]">Chọn PayOS</h2>
@@ -514,9 +535,9 @@ export function OrganizerPaymentSettingsPage() {
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-tertiary/20 bg-tertiary/10 p-4 text-sm text-subtle [html.light_&]:bg-amber-50 [html.light_&]:border-amber-200 [html.light_&]:text-amber-900">
-                  Tên chủ tài khoản nên trùng với thông tin đã xác thực trên payOS để việc đối soát diễn ra thuận lợi.
-                </div>
+                <p className="text-sm italic text-subtle [html.light_&]:text-slate-600">
+                  * Lưu ý: Tên chủ tài khoản nên trùng với thông tin đã xác thực trên payOS để việc đối soát diễn ra thuận lợi.
+                </p>
 
                 <WizardFooter
                   onBack={() => setStep(1)}
@@ -568,14 +589,14 @@ export function OrganizerPaymentSettingsPage() {
                               type="button"
                               onClick={() => setGuideImageIndex(index)}
                               className={`w-full rounded-xl border p-3 text-left transition cursor-pointer ${isSelected
-                                ? 'border-tertiary bg-tertiary/10 [html.light_&]:border-[#C99A47] [html.light_&]:bg-amber-500/10 [html.light_&]:shadow-sm'
-                                : 'border-border-soft/25 bg-surface/40 hover:border-tertiary/40 [html.light_&]:border-slate-200 [html.light_&]:bg-white [html.light_&]:hover:border-[#C99A47]/50'
+                                ? 'border-primary/60 bg-primary/10 shadow-sm [html.light_&]:border-[#C99A47] [html.light_&]:bg-amber-500/10'
+                                : 'border-border-soft/25 bg-surface/50 hover:border-primary/30 [html.light_&]:bg-white [html.light_&]:border-slate-200 [html.light_&]:hover:border-[#C99A47]/40'
                                 }`}
                             >
                               <span className="flex gap-3">
                                 <span className={`grid size-7 shrink-0 place-items-center rounded-full text-xs font-bold ${isSelected
-                                  ? 'bg-tertiary text-white [html.light_&]:bg-gradient-to-r [html.light_&]:from-[#C99A47] [html.light_&]:to-[#E6C17A] [html.light_&]:text-[#0D1B2A]'
-                                  : 'bg-tertiary/60 text-white [html.light_&]:bg-slate-200 [html.light_&]:text-slate-700'
+                                  ? 'bg-primary text-slate-950 [html.light_&]:bg-gradient-to-r [html.light_&]:from-[#C99A47] [html.light_&]:to-[#E6C17A] [html.light_&]:text-[#0D1B2A]'
+                                  : 'bg-border-soft/50 text-content [html.light_&]:bg-slate-200 [html.light_&]:text-slate-700'
                                 }`}>
                                   {index + 1}
                                 </span>
@@ -610,8 +631,8 @@ export function OrganizerPaymentSettingsPage() {
                       badge={channel?.client_id ? 'Đã lưu' : null}
                       placeholder={hasStoredCredentials ? 'Đã lưu (nhập nếu muốn đổi)' : 'Dán Client ID'}
                       onChange={(value) => {
-                        setConnectionTouched(true)
                         setFormData((prev) => ({ ...prev, client_id: value }))
+                        if (testState.status === 'error') setTestState({ status: 'idle', message: '' })
                       }}
                     />
                     <CredentialField
@@ -622,8 +643,8 @@ export function OrganizerPaymentSettingsPage() {
                       badge={channel?.has_api_key ? 'Đã lưu' : null}
                       placeholder={channel?.has_api_key ? 'Đã lưu (nhập nếu muốn đổi)' : 'Dán API Key'}
                       onChange={(value) => {
-                        setConnectionTouched(true)
                         setFormData((prev) => ({ ...prev, api_key: value }))
+                        if (testState.status === 'error') setTestState({ status: 'idle', message: '' })
                       }}
                     />
                     <CredentialField
@@ -634,111 +655,56 @@ export function OrganizerPaymentSettingsPage() {
                       badge={channel?.has_checksum_key ? 'Đã lưu' : null}
                       placeholder={channel?.has_checksum_key ? 'Đã lưu (nhập nếu muốn đổi)' : 'Dán Checksum Key'}
                       onChange={(value) => {
-                        setConnectionTouched(true)
                         setFormData((prev) => ({ ...prev, checksum_key: value }))
+                        if (testState.status === 'error') setTestState({ status: 'idle', message: '' })
                       }}
                     />
 
-                    <div className="rounded-xl border border-warning/30 bg-warning/10 p-3 text-sm text-warning [html.light_&]:bg-amber-50 [html.light_&]:border-amber-300 [html.light_&]:text-amber-900">
-                      Không chia sẻ 3 key này cho người khác. EventHub chỉ dùng key để tạo và xác minh thanh toán cho sự kiện của bạn.
-                    </div>
+                    {testState.status === 'error' && testState.message ? (
+                      <p className="flex items-start gap-2 text-sm font-medium text-error [html.light_&]:text-rose-700">
+                        <AlertCircle className="mt-0.5 size-4 shrink-0" />
+                        <span>{testState.message}</span>
+                      </p>
+                    ) : (
+                      <p className="text-sm italic text-warning [html.light_&]:text-amber-700">
+                        * Lưu ý: Không chia sẻ 3 key này cho người khác. EventHub chỉ dùng key để tạo và xác minh thanh toán cho sự kiện của bạn.
+                      </p>
+                    )}
 
                     <button
                       type="button"
                       onClick={runConnectionTest}
-                      disabled={testing || !canAdvanceFromStep3}
+                      disabled={testing}
                       className="org-btn-primary w-full disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {testing ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
-                      Verify
+                      {testing ? 'Đang kiểm tra kết nối...' : 'Kiểm tra kết nối'}
                     </button>
-
-                    {connectionTouched && !canAdvanceFromStep3 && (
-                      <p className="text-xs font-semibold text-warning">
-                        Vui lòng điền đủ Client ID, API Key và Checksum Key trước khi kiểm tra kết nối.
-                      </p>
-                    )}
                   </section>
                 </div>
 
                 <WizardFooter onBack={() => setStep(2)} />
               </div>
             )}
-
-            {step === 4 && (
-              <div className="space-y-6">
-                <h2 className="text-2xl font-bold text-content [html.light_&]:text-[#0D1B2A]">Kiểm tra kết nối</h2>
-
-                {testState.status === 'loading' && (
-                  <div className="rounded-2xl border border-border-soft/30 bg-panel-soft p-5 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-200">
-                    <div className="mb-4 flex items-center gap-2 font-bold text-content [html.light_&]:text-[#0D1B2A]">
-                      <Loader2 className="size-4 animate-spin text-[#E6C17A]" />
-                      <p>Đang thử nghiệm kết nối...</p>
-                    </div>
-                    <ul className="space-y-2 text-sm text-subtle [html.light_&]:text-slate-600">
-                      {checks.map((text, index) => (
-                        <li key={text} className="flex items-center gap-2">
-                          {progressIndex >= index ? <CheckCircle2 className="size-4 text-success" /> : <Circle className="size-4 text-muted opacity-60 [html.light_&]:text-slate-400" />}
-                          {text}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {testState.status === 'success' && (
-                  <div className="space-y-4 rounded-2xl border border-success/30 bg-success/10 p-5 [html.light_&]:bg-emerald-50 [html.light_&]:border-emerald-200">
-                    <p className="flex items-center gap-2 text-sm font-semibold text-success [html.light_&]:text-emerald-800">
-                      <CheckCircle2 className="size-5" />
-                      Kênh thanh toán đã được kết nối thành công
-                    </p>
-                    <div className="grid gap-2 text-sm text-content [html.light_&]:text-[#0D1B2A]">
-                      <p><span className="font-semibold text-muted [html.light_&]:text-slate-500">Ngân hàng:</span> {bankInfo.bank || 'Chưa có dữ liệu'}</p>
-                      <p><span className="font-semibold text-muted [html.light_&]:text-slate-500">Số tài khoản:</span> {bankInfo.accountNumber ? `****${bankInfo.accountNumber.slice(-4)}` : 'Chưa có dữ liệu'}</p>
-                      <p><span className="font-semibold text-muted [html.light_&]:text-slate-500">Trạng thái:</span> Đang hoạt động</p>
-                    </div>
-                    <button type="button" onClick={() => setStep(5)} className="rounded-xl bg-success px-5 py-2.5 text-sm font-semibold text-slate-950 hover:opacity-90">
-                      Lưu và hoàn tất
-                    </button>
-                  </div>
-                )}
-
-                {testState.status === 'error' && (
-                  <div className="space-y-4 rounded-2xl border border-error/30 bg-error/10 p-5 [html.light_&]:bg-rose-50 [html.light_&]:border-rose-200">
-                    <p className="flex items-center gap-2 text-sm font-semibold text-error [html.light_&]:text-rose-700">
-                      <AlertCircle className="size-5" />
-                      Không thể kết nối
-                    </p>
-                    <p className="text-sm text-error [html.light_&]:text-rose-700">{testState.message}</p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError(null)
-                        if (testState.message?.toLowerCase().includes('ngân hàng')) {
-                          setStep(2)
-                        } else {
-                          setStep(3)
-                        }
-                      }}
-                      className="rounded-xl border border-error/35 bg-surface px-4 py-2 text-sm font-medium text-error hover:bg-error/10 [html.light_&]:bg-white [html.light_&]:border-rose-300 [html.light_&]:text-rose-700 [html.light_&]:hover:bg-rose-50 cursor-pointer"
-                    >
-                      Thử lại
-                    </button>
-                  </div>
-                )}
-              </div>
+              </>
             )}
 
-            {step === 5 && (
+            {showSavedSettings && (
               <div className="space-y-6">
                 <div>
                   <h2 className="text-2xl font-bold text-content [html.light_&]:text-[#0D1B2A]">Cấu hình Kênh thu</h2>
                   <p className="mt-2 text-sm text-subtle [html.light_&]:text-slate-600">Kênh thanh toán của bạn đã sẵn sàng để nhận tiền bán vé</p>
                 </div>
 
-                <div className="grid gap-4 md:grid-cols-3">
+                <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-3 md:gap-4 py-2">
                   <SummaryCard icon={CreditCard} title="Bán vé trả phí" text="Có thể xuất bản sự kiện có bán vé." />
+                  <div className="flex justify-center">
+                    <ArrowRight className="size-5 shrink-0 rotate-90 md:rotate-0 text-[#E6C17A] [html.light_&]:text-[#B45309]" />
+                  </div>
                   <SummaryCard icon={Banknote} title="Nhận doanh thu" text="Tiền được chuyển về ngân hàng đã cấu hình." />
+                  <div className="flex justify-center">
+                    <ArrowRight className="size-5 shrink-0 rotate-90 md:rotate-0 text-[#E6C17A] [html.light_&]:text-[#B45309]" />
+                  </div>
                   <SummaryCard icon={WalletCards} title="Theo dõi giao dịch" text="Giao dịch được ghi nhận trong hệ thống." />
                 </div>
 
@@ -754,12 +720,10 @@ export function OrganizerPaymentSettingsPage() {
                 </div>
 
                 <div className="flex flex-wrap gap-3">
-                  {showSavedSettings && (
-                    <button type="button" onClick={handleEditSettings} className="org-btn-primary">
-                      <CreditCard className="size-4" />
-                      Cập nhật Kênh thu
-                    </button>
-                  )}
+                  <button type="button" onClick={handleEditSettings} className="org-btn-primary">
+                    <CreditCard className="size-4" />
+                    Cập nhật Kênh thu
+                  </button>
                   <button type="button" onClick={() => navigate(returnTo || '/organizer/events')} className="org-btn-secondary">
                     {returnTo ? 'Quay lại sự kiện' : 'Đi tới Quản lý sự kiện'}
                   </button>
@@ -832,7 +796,13 @@ export function OrganizerPaymentSettingsPage() {
                                 <p className="mt-1.5 text-sm leading-relaxed text-subtle [html.light_&]:text-slate-600">{stepItem.detail}</p>
 
                                 {isSelected && (
-                                  <div className="mt-3 space-y-2 border-t border-border-soft/20 pt-3 [html.light_&]:border-slate-200">
+                                  <>
+                                    {stepItem.image && (
+                                      <span className="mt-3 block overflow-hidden rounded-lg border border-border-soft/30 bg-surface [html.light_&]:bg-white [html.light_&]:border-slate-200">
+                                        <img src={stepItem.image} alt={stepItem.title} className="w-full object-contain" />
+                                      </span>
+                                    )}
+                                    <div className="mt-3 space-y-2 border-t border-border-soft/20 pt-3 [html.light_&]:border-slate-200">
                                     <div className="flex items-start gap-2 rounded-lg bg-surface/80 p-3 text-xs text-subtle [html.light_&]:bg-white [html.light_&]:border [html.light_&]:border-slate-200 [html.light_&]:text-slate-600">
                                       <Info className="mt-0.5 size-4 shrink-0 text-[#E6C17A]" />
                                       <span>{stepItem.note}</span>
@@ -882,7 +852,8 @@ export function OrganizerPaymentSettingsPage() {
                                         <ExternalLink className="size-3" />
                                       </button>
                                     )}
-                                  </div>
+                                    </div>
+                                  </>
                                 )}
                               </div>
                             </div>
@@ -899,22 +870,6 @@ export function OrganizerPaymentSettingsPage() {
                     <h3 className="text-base font-bold text-content [html.light_&]:text-[#0D1B2A]">
                       Nhập 3 key Kênh chi từ payOS
                     </h3>
-                  </div>
-
-                  {/* Key Separation & Distinction Card */}
-                  <div className="rounded-xl border border-border-soft/30 bg-panel-soft/60 p-3 text-xs space-y-1.5 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-200">
-                    <div className="flex items-center justify-between">
-                      <span className="text-subtle [html.light_&]:text-slate-500">Khóa Kênh thu (Nhận tiền):</span>
-                      <span className="font-mono text-content font-medium [html.light_&]:text-[#0D1B2A]">{safeChannelMeta.merchantId}</span>
-                    </div>
-                    <div className="flex items-center justify-between border-t border-border-soft/20 pt-1.5 [html.light_&]:border-slate-200">
-                      <span className="text-subtle [html.light_&]:text-slate-500">Khóa Kênh chi (Hoàn tiền):</span>
-                      <span className="font-mono text-primary font-bold [html.light_&]:text-[#B45309]">
-                        {hasStoredPayoutCredentials
-                          ? safePayoutMeta.merchantId
-                          : 'Chưa cấu hình'}
-                      </span>
-                    </div>
                   </div>
 
                   <div className="space-y-4">
@@ -962,7 +917,7 @@ export function OrganizerPaymentSettingsPage() {
                     ) : (
                       <>
                         <ShieldCheck className="size-4" />
-                        Kiểm tra kết nối Kênh chi (Verify)
+                        Kiểm tra kết nối Kênh chi
                       </>
                     )}
                   </button>
@@ -1005,26 +960,64 @@ export function OrganizerPaymentSettingsPage() {
   )
 }
 
-function StepNav({ step }) {
+function StepNav({ step, onSelectStep }) {
   return (
-    <div className="mb-6 grid gap-2 sm:grid-cols-5">
-      {STEP_TITLES.map((title, index) => {
-        const itemStep = index + 1
-        const active = itemStep === step
-        const completed = itemStep < step
-        let stepClass = 'border-border-soft/20 bg-panel-soft text-muted [html.light_&]:bg-slate-50 [html.light_&]:border-slate-200 [html.light_&]:text-slate-500'
-        if (active) {
-          stepClass = 'border-primary bg-tertiary/10 text-primary [html.light_&]:border-[#C99A47] [html.light_&]:bg-amber-500/15 [html.light_&]:text-[#92400E] font-bold [html.light_&]:shadow-sm'
-        } else if (completed) {
-          stepClass = 'border-tertiary/30 bg-tertiary/10 text-primary opacity-80 [html.light_&]:border-amber-200 [html.light_&]:bg-amber-50/80 [html.light_&]:text-[#B45309] [html.light_&]:opacity-100 font-semibold'
-        }
-        return (
-          <div key={title} className={`rounded-xl border px-3 py-3 text-xs transition ${stepClass}`}>
-            <p className="font-semibold">Step {itemStep}</p>
-            <p className="mt-0.5 leading-5">{title}</p>
-          </div>
-        )
-      })}
+    <div className="mb-8 px-1 sm:px-4 pt-1 pb-2">
+      <div className="relative flex items-start justify-between">
+        {/* Đường line nối các bước */}
+        <div className="absolute top-[16px] sm:top-[22px] left-8 sm:left-14 right-8 sm:right-14 -translate-y-1/2 h-[2px] bg-white/10 [html.light_&]:bg-slate-200 z-0 pointer-events-none">
+          <div
+            className="h-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] shadow-[0_0_8px_rgba(201,154,71,0.6)] transition-all duration-500"
+            style={{ width: `${Math.min(100, Math.max(0, ((step - 1) / (STEP_TITLES.length - 1)) * 100))}%` }}
+          />
+        </div>
+
+        {STEP_TITLES.map((title, index) => {
+          const stepNum = index + 1
+          const active = stepNum === step
+          const done = stepNum < step
+          return (
+            <button
+              key={title}
+              type="button"
+              disabled={!done}
+              onClick={() => {
+                if (done && onSelectStep) {
+                  onSelectStep(stepNum)
+                }
+              }}
+              className={`relative z-10 w-16 sm:w-28 flex flex-col items-center gap-1.5 sm:gap-2 transition ${done ? 'cursor-pointer group' : 'cursor-default'}`}
+            >
+              <div
+                className={`grid size-8 sm:size-11 place-items-center rounded-full text-xs sm:text-sm font-bold transition-all duration-300 ${
+                  active
+                    ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-slate-950 shadow-[0_0_20px_rgba(201,154,71,0.5)] scale-105 sm:scale-110'
+                    : done
+                      ? 'bg-[#0b132b] text-[#E6C17A] border border-[#E6C17A]/40 group-hover:scale-105 group-hover:bg-[#C99A47]/20 group-hover:border-[#E6C17A] [html.light_&]:bg-amber-50 [html.light_&]:text-[#B45309] [html.light_&]:border-[#C99A47]/60'
+                      : 'bg-[#0b132b] text-slate-500 border border-white/10 [html.light_&]:bg-slate-100 [html.light_&]:text-slate-400 [html.light_&]:border-slate-300'
+                }`}
+              >
+                {done ? (
+                  <Check className="size-4 sm:size-5 text-[#E6C17A] [html.light_&]:text-[#B45309]" />
+                ) : (
+                  stepNum
+                )}
+              </div>
+              <span
+                className={`text-[10px] sm:text-xs md:text-sm font-bold transition-colors text-center leading-tight ${
+                  active
+                    ? 'text-white drop-shadow-md [html.light_&]:text-[#0D1B2A]'
+                    : done
+                      ? 'text-[#E6C17A] group-hover:text-[#F3D8A5] [html.light_&]:text-[#B45309]'
+                      : 'text-slate-500 [html.light_&]:text-slate-400'
+                }`}
+              >
+                {title}
+              </span>
+            </button>
+          )
+        })}
+      </div>
     </div>
   )
 }
@@ -1095,8 +1088,8 @@ function CredentialField({ id, label, value, onChange, placeholder, type = 'text
 
 function SummaryCard({ icon: Icon, title, text }) {
   return (
-    <div className="rounded-xl border border-tertiary/20 bg-tertiary/10 p-4 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-200 [html.light_&]:shadow-sm">
-      <Icon className="mb-3 size-5 text-[#E6C17A]" />
+    <div className="flex flex-col items-center text-center px-2">
+      <Icon className="mb-2 size-5 text-[#E6C17A]" />
       <p className="font-semibold text-content [html.light_&]:text-[#0D1B2A]">{title}</p>
       <p className="mt-1 text-sm text-subtle [html.light_&]:text-slate-600">{text}</p>
     </div>
