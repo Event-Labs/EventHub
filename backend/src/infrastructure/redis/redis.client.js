@@ -640,12 +640,23 @@ function isQuotaOrConnectionError(err) {
   );
 }
 
+function reportRedisError(err) {
+  if (isQuotaOrConnectionError(err)) {
+    switchToFallback(err?.message || String(err));
+    return true;
+  }
+  return false;
+}
+
 if (!useMemoryFallback) {
   rawClient = createClient({
     url: process.env.REDIS_URL || 'redis://localhost:6379',
     password: process.env.REDIS_PASSWORD || undefined,
     socket: {
       reconnectStrategy: (retries) => {
+        if (useMemoryFallback || isQuotaExceeded) {
+          return new Error('Redis fallback active');
+        }
         if (retries > 30) {
           logger.error('[Redis] Max reconnection attempts reached (30).');
           return new Error('Max reconnection attempts reached');
@@ -715,12 +726,28 @@ const connectRedis = async () => {
     logDevRedisAlert(fallbackReason, isQuotaExceeded);
     return;
   }
+  let timeoutId = null;
   try {
-    await rawClient.connect();
-    // Probe with a lightweight PING to immediately detect Upstash 500k limit on startup
-    await rawClient.ping();
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('ETIMEDOUT: Redis initial connect timeout')), 3000);
+      if (typeof timeoutId.unref === 'function') {
+        timeoutId.unref();
+      }
+    });
+    await Promise.race([
+      (async () => {
+        await rawClient.connect();
+        // Probe with a lightweight PING to immediately detect Upstash 500k limit on startup
+        await rawClient.ping();
+      })(),
+      timeoutPromise,
+    ]);
   } catch (err) {
     switchToFallback(err.message);
+  } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
   }
 };
 
@@ -736,4 +763,6 @@ module.exports = {
   client,
   connectRedis,
   getRedisStatus,
+  isQuotaOrConnectionError,
+  reportRedisError,
 };

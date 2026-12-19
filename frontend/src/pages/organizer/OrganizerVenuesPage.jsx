@@ -49,8 +49,9 @@ function buildAddressQuery(form) {
     .join(', ')
 }
 
-export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
+export function VenueFormModal({ open, editVenue, initialValues = null, onClose, onSaved }) {
   const toast = useToast()
+  const isEditMode = Boolean(editVenue?.id)
   const mapRef = useRef(null)
   const mapInstance = useRef(null)
   const markerInstance = useRef(null)
@@ -86,18 +87,19 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
 
   useEffect(() => {
     if (!open) return
+    const source = editVenue || initialValues
     setForm(
-      editVenue
+      source
         ? {
-          name: editVenue.name || '',
-          address_line: editVenue.address_line || '',
-          city: editVenue.city || '',
-          district: editVenue.district || '',
-          ward: editVenue.ward || '',
-          country: editVenue.country || 'Vietnam',
-          latitude: editVenue.latitude,
-          longitude: editVenue.longitude,
-          description: editVenue.description || '',
+          name: source.name || '',
+          address_line: source.address_line || '',
+          city: source.city || '',
+          district: source.district || '',
+          ward: source.ward || '',
+          country: source.country || 'Vietnam',
+          latitude: source.latitude ?? null,
+          longitude: source.longitude ?? null,
+          description: source.description || '',
         }
         : { ...EMPTY_FORM },
     )
@@ -105,13 +107,16 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
     setShowSuggestions(false)
     setError('')
     skipSearch.current = true
-  }, [open, editVenue])
+  }, [open, editVenue, initialValues])
+
+  const initialLat = editVenue?.latitude ?? initialValues?.latitude
+  const initialLng = editVenue?.longitude ?? initialValues?.longitude
 
   useEffect(() => {
     if (!open || !mapRef.current) return
 
-    const lat = Number(editVenue?.latitude ?? DEFAULT_CENTER.lat)
-    const lng = Number(editVenue?.longitude ?? DEFAULT_CENTER.lng)
+    const lat = Number(initialLat ?? DEFAULT_CENTER.lat)
+    const lng = Number(initialLng ?? DEFAULT_CENTER.lng)
 
     const map = L.map(mapRef.current, { zoomControl: true }).setView([lat, lng], 16)
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -161,7 +166,7 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
       mapInstance.current = null
       markerInstance.current = null
     }
-  }, [open, editVenue?.id, applyGeocode])
+  }, [open, editVenue?.id, initialLat, initialLng, applyGeocode])
 
   useEffect(() => {
     if (!open || form.latitude == null || form.longitude == null) return
@@ -285,7 +290,7 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
       }
 
       let savedVenue = null
-      if (editVenue?.id) {
+      if (isEditMode) {
         savedVenue = await updateVenue(editVenue.id, payload)
       } else {
         savedVenue = await createVenue(payload)
@@ -310,7 +315,7 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
       <div className="flex max-h-[90vh] w-full max-w-[800px] flex-col overflow-hidden rounded-2xl bg-[#0b1329] border border-white/15 shadow-2xl shadow-black/90 text-white">
         <div className="flex items-center justify-between border-b border-white/10 bg-[#111c3a] px-6 py-4">
           <h2 className="text-xl font-black text-white">
-            {editVenue ? 'Sửa địa điểm' : 'Thêm địa điểm'}
+            {isEditMode ? 'Sửa địa điểm' : 'Thêm địa điểm'}
           </h2>
           <button
             type="button"
@@ -433,7 +438,7 @@ export function VenueFormModal({ open, editVenue, onClose, onSaved }) {
               Hủy
             </button>
             <button type="submit" disabled={saving} className="org-btn-primary">
-              {saving ? 'Đang lưu...' : editVenue ? 'Lưu thay đổi' : 'Tạo địa điểm'}
+              {saving ? 'Đang lưu...' : isEditMode ? 'Lưu thay đổi' : 'Tạo địa điểm'}
             </button>
           </div>
         </form>
@@ -507,22 +512,26 @@ function VenueDetailModal({ open, venue, onClose, onEdit }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-      <div className="flex max-h-[90vh] w-full max-w-[850px] flex-col overflow-hidden rounded-2xl bg-[#0b1329] border border-white/15 shadow-2xl shadow-black/90 text-white">
+      <div className="relative flex max-h-[90vh] w-full max-w-[920px] flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0b1329] text-white shadow-2xl shadow-black/90 [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white [html.light_&]:text-[#0D1B2A]">
+        <div className="h-[2px] w-full shrink-0 bg-gradient-to-r from-transparent via-[#E6C17A]/55 to-transparent" />
+
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 bg-[#111c3a] px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#C99A47]/15 text-[#E6C17A] border border-[#E6C17A]/35 shadow-[0_0_12px_rgba(201,154,71,0.25)]">
-              <MapPin className="size-5 text-[#E6C17A]" />
+        <div className="flex items-center justify-between gap-4 border-b border-white/10 bg-[#111c3a] px-6 py-4 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50/90">
+          <div className="flex min-w-0 items-center gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E6C17A]/35 bg-[#C99A47]/15 text-[#E6C17A] shadow-[0_0_14px_rgba(201,154,71,0.22)] [html.light_&]:border-[#C99A47]/40 [html.light_&]:bg-[#C99A47]/10 [html.light_&]:text-[#9A6B20]">
+              <MapPin className="size-5" />
             </div>
-            <div>
-              <h2 className="text-xl font-black text-white">{venue.name}</h2>
-              <p className="text-xs text-slate-300">Chi tiết địa điểm tổ chức</p>
+            <div className="min-w-0">
+              <h2 className="truncate text-lg sm:text-xl font-black text-white [html.light_&]:text-[#0D1B2A]" title={venue.name}>
+                {venue.name}
+              </h2>
+              <p className="text-xs text-slate-300 [html.light_&]:text-slate-600">Chi tiết địa điểm tổ chức</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-1.5 text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
+            className="shrink-0 rounded-xl p-2 text-slate-300 transition-colors hover:bg-white/10 hover:text-white [html.light_&]:text-slate-500 [html.light_&]:hover:bg-slate-200/70 [html.light_&]:hover:text-[#0D1B2A]"
             title="Đóng"
           >
             <X className="size-5" />
@@ -530,53 +539,74 @@ function VenueDetailModal({ open, venue, onClose, onEdit }) {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto p-5 space-y-4 custom-scrollbar">
           {/* Quick Stats Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="rounded-xl border border-border-soft/30 bg-panel-soft/40 p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white mb-1">
-                <Armchair className="size-4 text-[#E6C17A]" />
-                <span>Sức chứa tối đa</span>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="flex items-center gap-3.5 rounded-xl border border-white/10 bg-[#111b36]/80 px-4 py-3 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-[#E6C17A]/25 bg-[#C99A47]/15 text-[#E6C17A] [html.light_&]:border-[#C99A47]/35 [html.light_&]:text-[#9A6B20]">
+                <Armchair className="size-4" />
               </div>
-              <p className="text-xl font-extrabold text-content">{maxCap} <span className="text-xs font-normal text-subtle">ghế</span></p>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-400 [html.light_&]:text-slate-500">Sức chứa tối đa</p>
+                <p className="text-lg font-extrabold leading-tight text-white [html.light_&]:text-[#0D1B2A]">
+                  {maxCap} <span className="text-xs font-medium text-slate-400 [html.light_&]:text-slate-500">ghế</span>
+                </p>
+              </div>
             </div>
 
-            <div className="rounded-xl border border-border-soft/30 bg-panel-soft/40 p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white mb-1">
-                <Layers className="size-4 text-[#E6C17A]" />
-                <span>Số sơ đồ ghế</span>
+            <div className="flex items-center gap-3.5 rounded-xl border border-white/10 bg-[#111b36]/80 px-4 py-3 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-[#E6C17A]/25 bg-[#C99A47]/15 text-[#E6C17A] [html.light_&]:border-[#C99A47]/35 [html.light_&]:text-[#9A6B20]">
+                <Layers className="size-4" />
               </div>
-              <p className="text-xl font-extrabold text-content">{venue.seat_map_count || 0} <span className="text-xs font-normal text-subtle">sơ đồ</span></p>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-400 [html.light_&]:text-slate-500">Số sơ đồ ghế</p>
+                <p className="text-lg font-extrabold leading-tight text-white [html.light_&]:text-[#0D1B2A]">
+                  {venue.seat_map_count || 0} <span className="text-xs font-medium text-slate-400 [html.light_&]:text-slate-500">sơ đồ</span>
+                </p>
+              </div>
             </div>
 
-            <div className="rounded-xl border border-border-soft/30 bg-panel-soft/40 p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white mb-1">
-                <Building2 className="size-4 text-[#E6C17A]" />
-                <span>Khu vực</span>
+            <div className="flex items-center gap-3.5 rounded-xl border border-white/10 bg-[#111b36]/80 px-4 py-3 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-[#E6C17A]/25 bg-[#C99A47]/15 text-[#E6C17A] [html.light_&]:border-[#C99A47]/35 [html.light_&]:text-[#9A6B20]">
+                <Building2 className="size-4" />
               </div>
-              <p className="text-sm font-bold text-content truncate">{venue.city || venue.country || 'Việt Nam'}</p>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-400 [html.light_&]:text-slate-500">Khu vực</p>
+                <p className="truncate text-base font-extrabold leading-tight text-white [html.light_&]:text-[#0D1B2A]" title={venue.city || venue.country || 'Việt Nam'}>
+                  {venue.city || venue.country || 'Việt Nam'}
+                </p>
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Left Col: Info & Description */}
-            <div className="space-y-4">
+            <div className="lg:col-span-6 space-y-4">
               <div>
-                <h4 className="text-xs font-extrabold uppercase tracking-wider text-white mb-2">Địa chỉ & Tọa độ</h4>
-                <div className="rounded-xl border border-border-soft/30 bg-panel-soft/30 p-4 space-y-3">
+                <h4 className="mb-2 text-xs font-extrabold uppercase tracking-wider text-slate-200 [html.light_&]:text-[#0D1B2A]">
+                  Địa chỉ &amp; Tọa độ
+                </h4>
+                <div className="rounded-xl border border-white/10 bg-[#101a36]/75 p-4 space-y-3 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50/80">
                   <div>
-                    <span className="text-xs text-muted block mb-0.5">Địa chỉ đầy đủ</span>
-                    <p className="text-sm font-medium text-content">{fullAddress || 'Chưa cập nhật'}</p>
+                    <span className="mb-1 block text-xs text-slate-400 [html.light_&]:text-slate-500">Địa chỉ đầy đủ</span>
+                    <p className="text-sm font-medium leading-relaxed text-white [html.light_&]:text-[#0D1B2A]">
+                      {fullAddress || 'Chưa cập nhật'}
+                    </p>
                   </div>
 
                   {isValidCoordinate(venue.latitude) && isValidCoordinate(venue.longitude) && (
-                    <div className="flex items-center justify-between text-xs pt-2 border-t border-border-soft/20">
-                      <span className="text-muted">Tọa độ: <strong className="text-content">{venue.latitude}, {venue.longitude}</strong></span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3 text-xs [html.light_&]:border-slate-200">
+                      <span className="text-slate-400 [html.light_&]:text-slate-500">
+                        Tọa độ:{' '}
+                        <strong className="font-mono text-xs text-slate-200 [html.light_&]:text-[#0D1B2A]">
+                          {venue.latitude}, {venue.longitude}
+                        </strong>
+                      </span>
                       <a
                         href={googleMapsUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[#E6C17A] hover:underline font-semibold"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#E6C17A]/30 bg-[#C99A47]/15 px-2.5 py-1 text-[11px] font-semibold text-[#E6C17A] transition-colors hover:border-[#E6C17A]/60 hover:bg-[#C99A47]/25 [html.light_&]:border-[#C99A47]/40 [html.light_&]:text-[#9A6B20]"
                       >
                         Google Maps <ExternalLink className="size-3" />
                       </a>
@@ -586,36 +616,57 @@ function VenueDetailModal({ open, venue, onClose, onEdit }) {
               </div>
 
               <div>
-                <h4 className="text-xs font-extrabold uppercase tracking-wider text-white mb-2">Mô tả</h4>
-                <div className="rounded-xl border border-border-soft/30 bg-panel-soft/30 p-4 min-h-[80px]">
-                  <p className="text-sm text-subtle leading-relaxed whitespace-pre-wrap">
-                    {venue.description || 'Chưa có mô tả chi tiết cho địa điểm này.'}
-                  </p>
+                <h4 className="mb-2 text-xs font-extrabold uppercase tracking-wider text-slate-200 [html.light_&]:text-[#0D1B2A]">
+                  Mô tả
+                </h4>
+                <div className="rounded-xl border border-white/10 bg-[#101a36]/75 p-3.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50/80">
+                  {venue.description ? (
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200 [html.light_&]:text-slate-700">
+                      {venue.description}
+                    </p>
+                  ) : (
+                    <p className="text-sm italic text-slate-400 [html.light_&]:text-slate-500">
+                      Chưa có mô tả chi tiết cho địa điểm này.
+                    </p>
+                  )}
                 </div>
               </div>
 
               {/* Seat maps listing inside modal */}
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-white">Sơ đồ ghế thuộc địa điểm</h4>
+                <div className="mb-2 flex items-center justify-between">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-200 [html.light_&]:text-[#0D1B2A]">
+                    Sơ đồ ghế thuộc địa điểm
+                  </h4>
                   <Link
                     to={`/organizer/venues/${venue.id}/seat-maps`}
-                    className="text-xs text-[#E6C17A] hover:underline font-semibold"
+                    className="text-xs font-semibold text-[#E6C17A] hover:underline [html.light_&]:text-[#9A6B20]"
                   >
                     Quản lý tất cả
                   </Link>
                 </div>
-                <div className="rounded-xl border border-border-soft/30 bg-panel-soft/30 p-3">
+                <div className="rounded-xl border border-white/10 bg-[#101a36]/75 p-3 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50/80">
                   {loadingSeatMaps ? (
-                    <p className="text-xs text-muted text-center py-3">Đang tải danh sách sơ đồ...</p>
+                    <p className="py-3 text-center text-xs text-slate-400 [html.light_&]:text-slate-500">
+                      Đang tải danh sách sơ đồ...
+                    </p>
                   ) : !seatMaps.length ? (
-                    <p className="text-xs text-muted text-center py-3">Chưa có sơ đồ ghế nào cho địa điểm này.</p>
+                    <p className="py-3 text-center text-xs text-slate-400 [html.light_&]:text-slate-500">
+                      Chưa có sơ đồ ghế nào cho địa điểm này.
+                    </p>
                   ) : (
-                    <ul className="space-y-2 max-h-36 overflow-y-auto pr-1">
+                    <ul className="max-h-40 space-y-2 overflow-y-auto pr-1">
                       {seatMaps.map((sm) => (
-                        <li key={sm.id} className="flex items-center justify-between rounded-lg bg-surface p-2.5 text-xs border border-border-soft/20">
-                          <span className="font-semibold text-white truncate max-w-[200px]" title={sm.name}>{sm.name}</span>
-                          <span className="text-slate-300 font-medium shrink-0 ml-2">{sm.total_seats || sm.seat_count || 0} ghế</span>
+                        <li
+                          key={sm.id}
+                          className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0b1329]/85 px-3 py-2.5 text-xs transition-colors hover:border-[#E6C17A]/40 [html.light_&]:border-slate-200 [html.light_&]:bg-white"
+                        >
+                          <span className="max-w-[220px] truncate font-semibold text-white [html.light_&]:text-[#0D1B2A]" title={sm.name}>
+                            {sm.name}
+                          </span>
+                          <span className="ml-2 shrink-0 rounded-full border border-[#E6C17A]/25 bg-[#C99A47]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#E6C17A] [html.light_&]:border-[#C99A47]/35 [html.light_&]:text-[#9A6B20]">
+                            {sm.total_seats || sm.seat_count || 0} ghế
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -625,13 +676,17 @@ function VenueDetailModal({ open, venue, onClose, onEdit }) {
             </div>
 
             {/* Right Col: Map view */}
-            <div className="flex flex-col">
-              <h4 className="text-xs font-extrabold uppercase tracking-wider text-white mb-2">Vị trí trên bản đồ</h4>
-              <div className="flex-1 min-h-[280px] rounded-xl border border-border-soft/30 overflow-hidden relative">
-                <div ref={mapRef} className="z-0 h-full w-full min-h-[280px]" />
+            <div className="lg:col-span-6 flex flex-col">
+              <h4 className="mb-2 text-xs font-extrabold uppercase tracking-wider text-slate-200 [html.light_&]:text-[#0D1B2A]">
+                Vị trí trên bản đồ
+              </h4>
+              <div className="relative flex-1 min-h-[300px] lg:min-h-[340px] overflow-hidden rounded-xl border border-white/15 shadow-inner [html.light_&]:border-slate-200">
+                <div ref={mapRef} className="z-0 h-full w-full min-h-[300px] lg:min-h-[340px]" />
                 {!isValidCoordinate(venue.latitude) && (
-                  <div className="absolute inset-0 bg-surface/80 backdrop-blur-xs flex items-center justify-center p-4 text-center z-10">
-                    <p className="text-xs text-muted">Địa điểm này chưa có tọa độ chính xác trên bản đồ.</p>
+                  <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0b1329]/80 p-4 text-center backdrop-blur-xs [html.light_&]:bg-white/85">
+                    <p className="text-xs text-slate-300 [html.light_&]:text-slate-600">
+                      Địa điểm này chưa có tọa độ chính xác trên bản đồ.
+                    </p>
                   </div>
                 )}
               </div>
@@ -640,7 +695,7 @@ function VenueDetailModal({ open, venue, onClose, onEdit }) {
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-border-soft/20 px-6 py-4 bg-panel-soft/30">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 bg-[#0f1933] px-6 py-3.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50/90">
           <Link
             to={`/organizer/venues/${venue.id}/seat-maps`}
             className="org-btn-secondary text-xs"
@@ -651,6 +706,13 @@ function VenueDetailModal({ open, venue, onClose, onEdit }) {
           <div className="flex items-center gap-3">
             <button
               type="button"
+              onClick={onClose}
+              className="org-btn-secondary text-xs"
+            >
+              Đóng
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 onClose()
                 onEdit(venue)
@@ -659,13 +721,6 @@ function VenueDetailModal({ open, venue, onClose, onEdit }) {
             >
               <Pencil className="size-3.5" />
               Chỉnh sửa
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="org-btn-secondary text-xs"
-            >
-              Đóng
             </button>
           </div>
         </div>
@@ -890,7 +945,7 @@ export function OrganizerVenuesPage() {
         editVenue={editVenue}
         onClose={() => setModalOpen(false)}
         onSaved={() => {
-          const message = editVenue ? 'Đã cập nhật địa điểm.' : 'Đã tạo địa điểm mới.'
+          const message = editVenue?.id ? 'Đã cập nhật địa điểm.' : 'Đã tạo địa điểm mới.'
           toast.success(message)
           loadVenues()
           try {

@@ -153,6 +153,24 @@ export function AiDocumentExtractorModal({
     )
   }, [currentVenueId, currentVenueName, venues])
 
+  const quickCreateVenueInitialValues = useMemo(
+    () => ({
+      name: extractedResult?.data?.venue_name || '',
+      address_line: extractedResult?.data?.address_line || '',
+      city: extractedResult?.data?.province || '',
+      district: extractedResult?.data?.district || '',
+      ward: extractedResult?.data?.ward || '',
+      country: 'Vietnam',
+    }),
+    [
+      extractedResult?.data?.venue_name,
+      extractedResult?.data?.address_line,
+      extractedResult?.data?.province,
+      extractedResult?.data?.district,
+      extractedResult?.data?.ward,
+    ],
+  )
+
   if (!isOpen) return null
 
   const handleFileChange = (e) => {
@@ -1406,14 +1424,8 @@ export function AiDocumentExtractorModal({
       {isVenueModalOpen && (
         <VenueFormModal
           open={isVenueModalOpen}
-          editVenue={{
-            name: extractedResult?.data?.venue_name || '',
-            address_line: extractedResult?.data?.address_line || '',
-            city: extractedResult?.data?.province || '',
-            district: extractedResult?.data?.district || '',
-            ward: extractedResult?.data?.ward || '',
-            country: 'Vietnam',
-          }}
+          editVenue={null}
+          initialValues={quickCreateVenueInitialValues}
           onClose={() => setIsVenueModalOpen(false)}
           onSaved={handleVenueSaved}
         />

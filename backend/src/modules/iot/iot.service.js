@@ -1,5 +1,6 @@
 const iotRepository = require('./iot.repository');
 const ticketsService = require('../tickets/tickets.service');
+const iotLiveHub = require('./iotLiveHub');
 const notificationsService = require('../notifications/notifications.service');
 const logger = require('../../core/logger');
 const {
@@ -287,6 +288,11 @@ class IotService {
       uptimeSec: payload.uptime_sec,
       firmwareVersion: payload.firmware_version,
     };
+    iotLiveHub.updateDeviceTelemetry?.(device.id, {
+      wifi_ssid: payload.wifi_ssid,
+      ip: telemetry.ip,
+      rssi: telemetry.rssi,
+    });
 
     const hasOverride = typeof payload.auto_confirm_override === 'boolean';
     if (!hasOverride) {
@@ -381,6 +387,36 @@ class IotService {
       } catch (_err) {
         // Không làm hỏng phản hồi quét vé nếu ghi lịch sử gặp lỗi tạm thời
       }
+    }
+
+    if (device?.id && typeof iotLiveHub.recordScanEvent === 'function') {
+      iotLiveHub
+        .recordScanEvent(device.id, {
+          ticket_code: body.ticket_code || null,
+          ticket_status: body.ticket_status || null,
+          buyer_name: body.buyer_name || _logMeta?.attendeeName || null,
+          buyer_email: body.buyer_email || null,
+          buyer_phone: body.buyer_phone || null,
+          ticket_type_name: body.ticket_type_name || null,
+          ticket_price: body.ticket_price ?? null,
+          seat_label: body.seat_label || null,
+          order_code: body.order_code || null,
+          order_status: body.order_status || null,
+          event_name: body.event_name || device.event_name || null,
+          event_code: body.event_code || device.event_code || null,
+          session_name: body.session_name || null,
+          session_start_time: body.session_start_time || null,
+          session_end_time: body.session_end_time || null,
+          gate_name: body.gate_name || device.assigned_gate || null,
+          action: payload.action || 'auto',
+          result: body.result || 'UNKNOWN',
+          success: Boolean(body.success),
+          message: body.message || null,
+          checked_in_at: body.checked_in_at || null,
+          checked_in_by: body.checked_in_by || null,
+          scanned_at: new Date().toISOString(),
+        })
+        .catch(() => {});
     }
 
     return {

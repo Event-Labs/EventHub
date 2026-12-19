@@ -107,7 +107,10 @@ class IotController {
     if (!frameBuf || frameBuf.length < 4) {
       return res.status(400).json({ success: false, message: 'Invalid JPEG frame' });
     }
-    const { viewerCount, active } = iotLiveHub.ingestStreamFrame(req.device.id, frameBuf);
+
+    const qrBox = iotLiveHub.parseQrBoxHeader(req.get('X-Qr-Box'));
+
+    const { viewerCount, active } = iotLiveHub.ingestStreamFrame(req.device.id, frameBuf, qrBox);
     return res.status(200).json({
       success: true,
       clients: viewerCount,

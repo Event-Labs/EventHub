@@ -22,7 +22,7 @@ class OrganizerPaymentsController {
 
   async testConnection(req, res, next) {
     try {
-      const channel = await organizerPaymentsService.testConnection(req.user.sub);
+      const channel = await organizerPaymentsService.testConnection(req.user.sub, req.body);
       res.json(ApiResponse.success(channel, 'Kết nối thành công. Kênh đã ACTIVE.'));
     } catch (error) {
       next(error);

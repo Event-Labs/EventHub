@@ -21,9 +21,17 @@ const requireBookingToken = async (req, res, next) => {
 
     await waitingRoomService.recordEventTraffic(eventId);
 
-    const config = await waitingRoomService.getEventConfig(eventId);
+    let config = await waitingRoomService.getEventConfig(eventId);
     if (!config || !config.enabled) {
-      return next();
+      if (config?.auto_trigger?.auto_enabled) {
+        const evalRes = await waitingRoomService.maybeEvaluateAutoTriggerOnRequest(eventId, config);
+        if (evalRes?.enabled) {
+          config = await waitingRoomService.getEventConfig(eventId);
+        }
+      }
+      if (!config || !config.enabled) {
+        return next();
+      }
     }
 
     const token =

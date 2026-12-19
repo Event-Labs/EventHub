@@ -45,6 +45,7 @@ const reschedulingRoutes = require('./modules/rescheduling/rescheduling.routes')
 const paymentRoutes = require('./modules/payments/payments.routes');
 const ticketRoutes = require('./modules/tickets/tickets.routes');
 const staffTicketRoutes = require('./modules/tickets/staffTickets.routes');
+const staffDevicesRoutes = require('./modules/staffDevices/staffDevices.routes');
 const eventRoutes = require('./modules/events/events.routes');
 const waitingRoomRoutes = require('./modules/waiting-room/waitingRoom.routes');
 const notificationRoutes = require('./modules/notifications/notifications.routes');
@@ -116,6 +117,7 @@ app.use('/api/refunds', refundRoutes);
 app.use('/api/reschedules', reschedulingRoutes);
 app.use('/api/tickets', ticketRoutes);
 app.use('/api/staff/tickets', staffTicketRoutes);
+app.use('/api/staff/devices', staffDevicesRoutes);
 app.use('/api/events/:eventId/queue', waitingRoomRoutes);
 app.use('/api/events', eventRoutes);
 app.use('/api/notifications', notificationRoutes);
@@ -162,6 +164,31 @@ app.post('/internal/iot/devices/:id/command', requireInternalKey, async (req, re
 app.get('/internal/iot/devices/:id/stream', requireInternalKey, (req, res) => {
     iotLiveHub.subscribeLocalMjpegStream(req.params.id, req, res);
 });
+app.get('/internal/iot/devices/:id/live-events', requireInternalKey, (req, res) => {
+    iotLiveHub.subscribeLocalLiveEvents(req.params.id, req, res);
+});
+app.post('/internal/iot/devices/:id/scan-event', requireInternalKey, (req, res) => {
+    const entry = iotLiveHub.applyScanEventLocal(req.params.id, req.body || {});
+    return res.status(200).json({ success: Boolean(entry), entry });
+});
+app.post('/internal/iot/devices/:id/qr-box', requireInternalKey, (req, res) => {
+    const box = iotLiveHub.applyQrBoxLocal(req.params.id, req.body || null);
+    return res.status(200).json({ success: true, qr_box: box });
+});
+app.post(
+    '/internal/iot/devices/:id/frame',
+    requireInternalKey,
+    express.raw({ type: ['image/jpeg', 'application/octet-stream'], limit: '512kb' }),
+    (req, res) => {
+        const frameBuf = Buffer.isBuffer(req.body) ? req.body : null;
+        if (!frameBuf || frameBuf.length < 4) {
+            return res.status(400).json({ success: false, message: 'Invalid JPEG frame' });
+        }
+        const qrBox = iotLiveHub.parseQrBoxHeader(req.get('X-Qr-Box'));
+        const result = iotLiveHub.ingestStreamFrame(req.params.id, frameBuf, qrBox, true);
+        return res.status(200).json({ success: true, ...result });
+    },
+);
 
 // Health check
 app.get('/health', (req, res) => {

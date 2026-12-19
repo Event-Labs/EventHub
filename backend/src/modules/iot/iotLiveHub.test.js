@@ -227,6 +227,44 @@ describe('IoT Live Command Stream & MJPEG Relay Hub', () => {
     subscriberReq.emit('close');
   });
 
+  it('broadcasts live QR box coordinates and scanned ticket info to Admin SSE live-events', async () => {
+    const deviceId = '55555555-5555-4555-8555-555555555555';
+    const evClient = createMockSseClient();
+
+    iotLiveHub.subscribeLocalLiveEvents(deviceId, evClient.req, evClient.res);
+    expect(evClient.headers['content-type']).toContain('text/event-stream');
+
+    const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+    iotLiveHub.ingestStreamFrame(deviceId, fakeJpeg, {
+      ok: true,
+      pts: [200, 200, 420, 200, 420, 420, 200, 420],
+    });
+
+    await iotLiveHub.recordScanEvent(deviceId, {
+      ticket_code: 'TK-998877',
+      buyer_name: 'Nguyen Van A',
+      ticket_type_name: 'VIP',
+      seat_label: 'A12',
+      result: 'OK',
+      success: true,
+      message: 'Check-in thanh cong',
+    });
+
+    const sseOutput = evClient.chunks.join('');
+    expect(sseOutput).toContain('event: snapshot');
+    expect(sseOutput).toContain('event: qr_box');
+    expect(sseOutput).toContain('"pts":[200,200,420,200,420,420,200,420]');
+    expect(sseOutput).toContain('event: scan');
+    expect(sseOutput).toContain('"ticket_code":"TK-998877"');
+    expect(sseOutput).toContain('"buyer_name":"Nguyen Van A"');
+
+    const status = iotLiveHub.getLocalDeviceLiveStatus(deviceId);
+    expect(status.qr_box).toMatchObject({ ok: true, pts: [200, 200, 420, 200, 420, 420, 200, 420] });
+    expect(status.last_scan).toMatchObject({ ticket_code: 'TK-998877', seat_label: 'A12' });
+
+    evClient.req.emit('close');
+  });
+
   it('enforces Admin RBAC on live-status and executes hardware test command via HTTP API', async () => {
     const deviceId = '44444444-4444-4444-8444-444444444444';
     adminDevicesService.getDeviceDetail.mockResolvedValue({ id: deviceId, status: 'ACTIVE' });
@@ -303,6 +341,83 @@ describe('IoT Live Command Stream & MJPEG Relay Hub', () => {
         headers: { 'x-internal-key': 'wrong' },
       });
       expect(internalDenied.status).toBe(403);
+
+      // Internal frame relay endpoint delivers JPEG frame & X-Qr-Box to local MJPEG subscriber
+      const mjpegSub = createMockSseClient();
+      const mjpegChunks = [];
+      mjpegSub.res.write = (buf) => {
+        mjpegChunks.push(Buffer.isBuffer(buf) ? buf.toString('latin1') : String(buf));
+        return true;
+      };
+      iotLiveHub.subscribeLocalMjpegStream(deviceId, mjpegSub.req, mjpegSub.res);
+
+      const jpegStub = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+      const frameRelayRes = await fetch(`${server.url}/internal/iot/devices/${deviceId}/frame`, {
+        method: 'POST',
+        headers: {
+          'x-internal-key': 'secret-1',
+          'Content-Type': 'application/octet-stream',
+          'x-qr-box': '1,100,100,300,100,300,300,100,300',
+        },
+        body: jpegStub,
+      });
+      expect(frameRelayRes.status).toBe(200);
+      const relayJson = await frameRelayRes.json();
+      expect(relayJson.success).toBe(true);
+      expect(relayJson.viewerCount).toBeGreaterThanOrEqual(1);
+      expect(mjpegChunks.join('')).toContain('--frame\r\nContent-Type: image/jpeg');
+      expect(iotLiveHub.getLocalDeviceLiveStatus(deviceId).qr_box).toMatchObject({
+        ok: true,
+        pts: [100, 100, 300, 100, 300, 300, 100, 300],
+      });
+      mjpegSub.req.emit('close');
+
+      // SET_WIFI requires non-empty ssid and succeeds when provided
+      const badWifiRes = await fetch(`${server.url}/api/admin/devices/${deviceId}/command`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          command: 'SET_WIFI',
+          payload: { ssid: '', password: '123' },
+        }),
+      });
+      expect(badWifiRes.status).toBe(400);
+
+      const sseWifiClient = createMockSseClient();
+      iotLiveHub.registerCommandStream(deviceId, sseWifiClient.req, sseWifiClient.res);
+      const origWifiWrite = sseWifiClient.res.write.bind(sseWifiClient.res);
+      sseWifiClient.res.write = (chunk) => {
+        const ok = origWifiWrite(chunk);
+        const cmdObj = parseLastSseCommand([typeof chunk === 'string' ? chunk : chunk.toString('utf8')]);
+        if (cmdObj?.cmd_id && cmdObj.command === 'SET_WIFI') {
+          iotLiveHub.resolveCommandAck(deviceId, cmdObj.cmd_id, {
+            success: true,
+            command: 'SET_WIFI',
+            message: 'Da luu Wi-Fi',
+            data: { ssid: cmdObj.ssid, reconnecting: true },
+          });
+        }
+        return ok;
+      };
+      const goodWifiRes = await fetch(`${server.url}/api/admin/devices/${deviceId}/command`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          command: 'SET_WIFI',
+          payload: { ssid: 'EventHub-VIP', password: 'secret-password' },
+        }),
+      });
+      expect(goodWifiRes.status).toBe(200);
+      const wifiBody = await goodWifiRes.json();
+      expect(wifiBody.data.delivered).toBe(true);
+      expect(wifiBody.data.ack.data).toMatchObject({ ssid: 'EventHub-VIP', reconnecting: true });
+      sseWifiClient.req.emit('close');
     } finally {
       await closeHttpServer(server.server);
     }
