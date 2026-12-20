@@ -42,8 +42,8 @@ function buildWhere(upper) {
       };
     case 'PENDING_REVIEW':
       return {
-        listClause:  `e.deleted_at IS NULL AND (e.status = 'PENDING_REVIEW' OR e.pending_revision IS NOT NULL) AND (e.cancel_request IS NULL OR e.cancel_request->>'status' != 'PENDING') AND COALESCE(e.display_state, 'VISIBLE') != 'SUSPENDED_BY_ADMIN'`,
-        countClause: `e.deleted_at IS NULL AND (e.status = 'PENDING_REVIEW' OR e.pending_revision IS NOT NULL) AND (e.cancel_request IS NULL OR e.cancel_request->>'status' != 'PENDING') AND COALESCE(e.display_state, 'VISIBLE') != 'SUSPENDED_BY_ADMIN'`,
+        listClause:  `e.deleted_at IS NULL AND (e.status = 'PENDING_REVIEW' OR e.pending_revision IS NOT NULL OR EXISTS (SELECT 1 FROM event_reschedule_requests rr WHERE rr.event_id = e.id AND rr.status = 'PENDING_REVIEW')) AND (e.cancel_request IS NULL OR e.cancel_request->>'status' != 'PENDING') AND COALESCE(e.display_state, 'VISIBLE') != 'SUSPENDED_BY_ADMIN'`,
+        countClause: `e.deleted_at IS NULL AND (e.status = 'PENDING_REVIEW' OR e.pending_revision IS NOT NULL OR EXISTS (SELECT 1 FROM event_reschedule_requests rr WHERE rr.event_id = e.id AND rr.status = 'PENDING_REVIEW')) AND (e.cancel_request IS NULL OR e.cancel_request->>'status' != 'PENDING') AND COALESCE(e.display_state, 'VISIBLE') != 'SUSPENDED_BY_ADMIN'`,
         listArgs:  [],
         countArgs: [],
       };
@@ -52,6 +52,13 @@ function buildWhere(upper) {
       return {
         listClause:  `e.deleted_at IS NULL AND (e.cancel_request IS NOT NULL AND e.cancel_request->>'status' = 'PENDING')`,
         countClause: `e.deleted_at IS NULL AND (e.cancel_request IS NOT NULL AND e.cancel_request->>'status' = 'PENDING')`,
+        listArgs:  [],
+        countArgs: [],
+      };
+    case 'RESCHEDULE_REQUESTS':
+      return {
+        listClause:  `e.deleted_at IS NULL AND EXISTS (SELECT 1 FROM event_reschedule_requests rr WHERE rr.event_id = e.id AND rr.status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS'))`,
+        countClause: `e.deleted_at IS NULL AND EXISTS (SELECT 1 FROM event_reschedule_requests rr WHERE rr.event_id = e.id AND rr.status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS'))`,
         listArgs:  [],
         countArgs: [],
       };
@@ -128,6 +135,21 @@ class EventsListAdminRepository {
         e.approval_status,
         e.pending_revision,
         e.cancel_request,
+        (
+          SELECT json_build_object(
+            'id', rr.id,
+            'scope', rr.scope,
+            'status', rr.status,
+            'affected_sessions_count', rr.affected_sessions_count,
+            'affected_tickets_count', rr.affected_tickets_count,
+            'created_at', rr.created_at
+          )
+          FROM event_reschedule_requests rr
+          WHERE rr.event_id = e.id
+            AND rr.status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
+          ORDER BY rr.created_at DESC
+          LIMIT 1
+        ) AS active_reschedule_request,
         c.name AS category_name,
         COALESCE(o.organization_name, ou.full_name) AS organizer_name,
         ou.email AS organizer_email,
@@ -140,7 +162,8 @@ class EventsListAdminRepository {
         GREATEST(
           e.created_at,
           COALESCE(NULLIF(e.cancel_request->>'requested_at', '')::timestamptz, e.created_at),
-          COALESCE(NULLIF(e.pending_revision->>'submitted_at', '')::timestamptz, e.created_at)
+          COALESCE(NULLIF(e.pending_revision->>'submitted_at', '')::timestamptz, e.created_at),
+          COALESCE((SELECT MAX(rr.created_at) FROM event_reschedule_requests rr WHERE rr.event_id = e.id), e.created_at)
         ) AS request_date
       FROM events e
       JOIN organizers o ON o.id = e.organizer_id
@@ -231,11 +254,18 @@ class EventsListAdminRepository {
       ) ticket_summary ON true
       WHERE ${listClause}
       ORDER BY
+        CASE
+          WHEN EXISTS (SELECT 1 FROM event_reschedule_requests rr WHERE rr.event_id = e.id AND rr.status = 'PENDING_REVIEW') THEN 0
+          WHEN (e.cancel_request IS NOT NULL AND e.cancel_request->>'status' = 'PENDING') THEN 1
+          WHEN (e.status = 'PENDING_REVIEW' OR e.pending_revision IS NOT NULL) THEN 2
+          ELSE 3
+        END ASC,
         COALESCE(org_sub.priority_support, false) DESC,
         GREATEST(
           e.created_at,
           COALESCE(NULLIF(e.cancel_request->>'requested_at', '')::timestamptz, e.created_at),
-          COALESCE(NULLIF(e.pending_revision->>'submitted_at', '')::timestamptz, e.created_at)
+          COALESCE(NULLIF(e.pending_revision->>'submitted_at', '')::timestamptz, e.created_at),
+          COALESCE((SELECT MAX(rr.created_at) FROM event_reschedule_requests rr WHERE rr.event_id = e.id), e.created_at)
         ) DESC
       LIMIT $1 OFFSET $2
     `;

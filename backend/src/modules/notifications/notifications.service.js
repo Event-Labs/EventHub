@@ -120,6 +120,7 @@ class NotificationsService {
       target_role: targetRole,
     });
 
+    let emailSent = null;
     if (options.email) {
       const dispatchEmail = () =>
         sendEmailSafely({
@@ -132,7 +133,7 @@ class NotificationsService {
 
       // Dispatch email in background so SMTP latency never stalls SSE or parallel admin notifications.
       if (options.awaitEmail === true) {
-        await dispatchEmail();
+        emailSent = await dispatchEmail();
       } else {
         setImmediate(() => {
           dispatchEmail().catch(() => {});
@@ -140,7 +141,7 @@ class NotificationsService {
       }
     }
 
-    return mapped;
+    return emailSent === null ? mapped : { ...mapped, email_sent: emailSent };
   }
 
   async notifyAdmins(payload, options = {}) {
@@ -777,6 +778,11 @@ class NotificationsService {
       logger.error(`Failed to dispatch feedback invitation for user ${row.user_id}, event ${row.event_id}:`, error);
       return false;
     }
+  }
+
+  async sendNotificationEmailSafe({ email, subject, message, html, attachments }) {
+    if (!email) return false;
+    return sendEmailSafely({ email, subject, message, html, attachments });
   }
 }
 

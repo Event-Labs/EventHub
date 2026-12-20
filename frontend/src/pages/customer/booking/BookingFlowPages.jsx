@@ -22,6 +22,8 @@ import { createPortal } from 'react-dom'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { cancelOrder, checkoutOrder, fetchOrderStatus } from '@/services/orders.js'
 import { checkTicketAvailability, fetchEventDetail, fetchSessionSeats, holdSeats, releaseSeatHolds, fetchActiveHold, cancelActiveHold } from '@/services/events.js'
+import { waitingRoomService } from '@/services/waitingRoom.js'
+import { TurnstileWidget } from '@/components/TurnstileWidget.jsx'
 import { getProfile, syncSavedPhoneAfterPurchase } from '@/services/user.service.js'
 import promotionService from '@/services/promotions.js'
 import { getApiMessage } from '@/lib/messages.js'
@@ -557,6 +559,41 @@ export function BookingSeatsPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
+  const [captchaPromptOpen, setCaptchaPromptOpen] = useState(false)
+  const [captchaResetKey, setCaptchaResetKey] = useState(0)
+  const [captchaToken, setCaptchaToken] = useState(null)
+  const [captchaSiteKey, setCaptchaSiteKey] = useState(null)
+  const [captchaErrorMsg, setCaptchaErrorMsg] = useState('')
+  const captchaDelayTimerRef = useRef(null)
+
+  useEffect(() => {
+    return () => {
+      if (captchaDelayTimerRef.current) {
+        clearTimeout(captchaDelayTimerRef.current)
+      }
+    }
+  }, [])
+
+  // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
+  useEffect(() => {
+    const eventId = cart?.eventId
+    if (!eventId) return
+    const bookingToken =
+      cart?.bookingToken ||
+      sessionStorage.getItem('eventhub_booking_token') ||
+      localStorage.getItem('eventhub_booking_token')
+    const queueSessionId =
+      sessionStorage.getItem(`eventhub_queue_session_${eventId}`) ||
+      localStorage.getItem(`eventhub_queue_session_${eventId}`)
+    if (!bookingToken && !queueSessionId) return
+
+    const sendHeartbeat = () => {
+      waitingRoomService.heartbeat(eventId, queueSessionId, bookingToken).catch(() => {})
+    }
+    sendHeartbeat()
+    const timer = setInterval(sendHeartbeat, 45_000)
+    return () => clearInterval(timer)
+  }, [cart?.eventId, cart?.bookingToken])
 
   useEffect(() => {
     const updated = initialCartFromLocation(location)
@@ -576,14 +613,31 @@ export function BookingSeatsPage() {
   })
 
   const activeEventBlocks = (Array.isArray(eventDetail?.sales_blocks) ? eventDetail.sales_blocks : []).filter(
-    (b) => !b.released_at && !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) && !(b.metadata?.scope === 'SEATS')
+    (b) =>
+      !b.released_at &&
+      !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) &&
+      !(b.metadata?.scope === 'SEATS') &&
+      !(b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids))
+  )
+  const isSessionReschedulePaused = Boolean(
+    (cart?.selectedSession || cart?.items?.[0]?.session)?.status === 'POSTPONED' ||
+    (Array.isArray(eventDetail?.sales_blocks) &&
+      eventDetail.sales_blocks.some(
+        (b) =>
+          !b.released_at &&
+          b.metadata?.scope === 'SESSIONS' &&
+          Array.isArray(b.metadata?.session_ids) &&
+          (cart?.selectedSession?.id || cart?.items?.[0]?.session?.id) &&
+          b.metadata.session_ids.map(String).includes(String(cart?.selectedSession?.id || cart?.items?.[0]?.session?.id))
+      ))
   )
   const isPaused = Boolean(
     (eventDetail?.is_paused && activeEventBlocks.length > 0) ||
     (eventDetail?.sales_status === 'PAUSED' && activeEventBlocks.length > 0) ||
     cart?.is_paused ||
     cart?.sales_status === 'PAUSED' ||
-    activeEventBlocks.length > 0
+    activeEventBlocks.length > 0 ||
+    isSessionReschedulePaused
   )
 
   const pausedTicketTypeIds = useMemo(() => {
@@ -668,6 +722,7 @@ export function BookingSeatsPage() {
         ...prev,
         selectedSeatIds: [],
         items: [],
+        holdId: null,
         holdExpiresAt: null,
         hold_expires_at: null,
       }))
@@ -907,7 +962,7 @@ export function BookingSeatsPage() {
 
   if (!cart || !session) return <NavigateBackToEvents />
 
-  const continueFlow = async () => {
+  const continueFlow = async (overrideCaptchaToken = null) => {
     const holdExpiresAtRaw = cart?.holdExpiresAt || cart?.hold_expires_at
     if (holdExpiresAtRaw && secondsLeft(holdExpiresAtRaw) <= 0) {
       clearBookingDraft(cart?.eventId)
@@ -933,7 +988,11 @@ export function BookingSeatsPage() {
         `hold-${nextCart.eventId}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`}`
       nextCart.holdIdempotencyKey = idempotencyKey
 
-      const hold = await holdSeats(availabilityPayloadFromCart(nextCart), idempotencyKey)
+      const captchaToUse = typeof overrideCaptchaToken === 'string' ? overrideCaptchaToken : (nextCart._captchaToken || null)
+      const hold = await holdSeats(availabilityPayloadFromCart(nextCart), idempotencyKey, captchaToUse)
+      setCaptchaPromptOpen(false)
+      setCaptchaToken(null)
+      setCaptchaErrorMsg('')
       const holdExpiresAt = hold.hold_expires_at || new Date(Date.now() + 15 * 60 * 1000).toISOString()
       const heldCart = {
         ...nextCart,
@@ -984,6 +1043,39 @@ export function BookingSeatsPage() {
 
       navigate(targetPath, { state: { cart: finalCart } })
     } catch (err) {
+      const errCode = err?.response?.data?.errorCode || err?.response?.data?.error
+      const errData = err?.response?.data?.data || {}
+      const errMessage = String(err?.response?.data?.message || '')
+      const requireCaptcha = Boolean(errData?.requireCaptcha)
+      const isCaptchaChallenge =
+        err?.response?.status === 403 &&
+        (errCode === 'CAPTCHA_REQUIRED' || requireCaptcha || /captcha/i.test(errMessage))
+
+      if (isCaptchaChallenge) {
+        if (errData?.turnstileSiteKey) {
+          setCaptchaSiteKey(errData.turnstileSiteKey)
+        }
+        const submittedToken = typeof overrideCaptchaToken === 'string' && Boolean(overrideCaptchaToken)
+        if (submittedToken) {
+          const reasonHint =
+            errData?.captchaReason === 'SITE_KEY_MISMATCH'
+              ? ' (Cấu hình Site Key Cloudflare chưa khớp với máy chủ)'
+              : ''
+          setCaptchaErrorMsg(
+            (errMessage || 'Xác thực CAPTCHA chưa hợp lệ, vui lòng thử lại.') + reasonHint
+          )
+        } else {
+          setCaptchaErrorMsg('')
+        }
+        if (captchaDelayTimerRef.current) {
+          clearTimeout(captchaDelayTimerRef.current)
+          captchaDelayTimerRef.current = null
+        }
+        setCaptchaToken(null)
+        setCaptchaResetKey((k) => k + 1)
+        setCaptchaPromptOpen(true)
+        return
+      }
       toast.error(getApiMessage(err, hasSeatMap ? 'Không thể giữ ghế bạn đã chọn. Vui lòng thử lại.' : 'Không thể giữ vé bạn đã chọn. Vui lòng thử lại.'))
       if (hasSeatMap) {
         seatsQuery.refetch()
@@ -1008,6 +1100,7 @@ export function BookingSeatsPage() {
         selectedSeatIds: [],
         items: [],
         attendees: {},
+        holdId: null,
         holdExpiresAt: null,
         hold_expires_at: null,
         promo: null,
@@ -1289,6 +1382,57 @@ export function BookingSeatsPage() {
           </div>
         )
       })()}
+      {captchaPromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-[#C99A47]/40 bg-[#0B1221] p-6 text-center shadow-2xl">
+            <h3 className="text-base font-extrabold text-[#E6C17A]">Xác thực bảo mật</h3>
+            <p className="mt-1.5 text-xs text-slate-300">
+              Vui lòng hoàn tất xác minh Cloudflare Turnstile bên dưới để tiếp tục giữ vé.
+            </p>
+            <div className="mt-4">
+              <TurnstileWidget
+                siteKey={captchaSiteKey}
+                action="hold_seats"
+                resetKey={captchaResetKey}
+                onVerify={(token) => {
+                  setCaptchaToken(token)
+                  setCaptchaErrorMsg('')
+                  if (captchaDelayTimerRef.current) {
+                    clearTimeout(captchaDelayTimerRef.current)
+                  }
+                  captchaDelayTimerRef.current = setTimeout(() => {
+                    continueFlow(token)
+                  }, 2000)
+                }}
+                onExpire={() => {
+                  if (captchaDelayTimerRef.current) {
+                    clearTimeout(captchaDelayTimerRef.current)
+                    captchaDelayTimerRef.current = null
+                  }
+                  setCaptchaToken(null)
+                }}
+                onError={() => {
+                  if (captchaDelayTimerRef.current) {
+                    clearTimeout(captchaDelayTimerRef.current)
+                    captchaDelayTimerRef.current = null
+                  }
+                  setCaptchaToken(null)
+                }}
+              />
+            </div>
+            {captchaToken && !captchaErrorMsg && (
+              <p className="mt-2.5 text-xs font-semibold text-emerald-300">
+                Xác thực thành công! Đang chuyển sang bước tiếp theo...
+              </p>
+            )}
+            {captchaErrorMsg && (
+              <p className="mt-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                {captchaErrorMsg}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
     </BookingShell>
   )
 }
@@ -1299,6 +1443,27 @@ export function BookingAttendeesPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
+
+  // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
+  useEffect(() => {
+    const eventId = cart?.eventId
+    if (!eventId) return
+    const bookingToken =
+      cart?.bookingToken ||
+      sessionStorage.getItem('eventhub_booking_token') ||
+      localStorage.getItem('eventhub_booking_token')
+    const queueSessionId =
+      sessionStorage.getItem(`eventhub_queue_session_${eventId}`) ||
+      localStorage.getItem(`eventhub_queue_session_${eventId}`)
+    if (!bookingToken && !queueSessionId) return
+
+    const sendHeartbeat = () => {
+      waitingRoomService.heartbeat(eventId, queueSessionId, bookingToken).catch(() => {})
+    }
+    sendHeartbeat()
+    const timer = setInterval(sendHeartbeat, 45_000)
+    return () => clearInterval(timer)
+  }, [cart?.eventId, cart?.bookingToken])
 
   useEffect(() => {
     const updated = initialCartFromLocation(location)
@@ -1337,14 +1502,31 @@ export function BookingAttendeesPage() {
   })
 
   const activeEventBlocks = (Array.isArray(eventDetail?.sales_blocks) ? eventDetail.sales_blocks : []).filter(
-    (b) => !b.released_at && !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) && !(b.metadata?.scope === 'SEATS')
+    (b) =>
+      !b.released_at &&
+      !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) &&
+      !(b.metadata?.scope === 'SEATS') &&
+      !(b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids))
+  )
+  const isSessionReschedulePaused = Boolean(
+    (cart?.selectedSession || cart?.items?.[0]?.session)?.status === 'POSTPONED' ||
+    (Array.isArray(eventDetail?.sales_blocks) &&
+      eventDetail.sales_blocks.some(
+        (b) =>
+          !b.released_at &&
+          b.metadata?.scope === 'SESSIONS' &&
+          Array.isArray(b.metadata?.session_ids) &&
+          (cart?.selectedSession?.id || cart?.items?.[0]?.session?.id) &&
+          b.metadata.session_ids.map(String).includes(String(cart?.selectedSession?.id || cart?.items?.[0]?.session?.id))
+      ))
   )
   const isPaused = Boolean(
     (eventDetail?.is_paused && activeEventBlocks.length > 0) ||
     (eventDetail?.sales_status === 'PAUSED' && activeEventBlocks.length > 0) ||
     cart?.is_paused ||
     cart?.sales_status === 'PAUSED' ||
-    activeEventBlocks.length > 0
+    activeEventBlocks.length > 0 ||
+    isSessionReschedulePaused
   )
 
   const pausedTicketTypeIds = useMemo(() => {
@@ -1661,6 +1843,27 @@ export function BookingReviewPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
+
+  // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
+  useEffect(() => {
+    const eventId = cart?.eventId
+    if (!eventId) return
+    const bookingToken =
+      cart?.bookingToken ||
+      sessionStorage.getItem('eventhub_booking_token') ||
+      localStorage.getItem('eventhub_booking_token')
+    const queueSessionId =
+      sessionStorage.getItem(`eventhub_queue_session_${eventId}`) ||
+      localStorage.getItem(`eventhub_queue_session_${eventId}`)
+    if (!bookingToken && !queueSessionId) return
+
+    const sendHeartbeat = () => {
+      waitingRoomService.heartbeat(eventId, queueSessionId, bookingToken).catch(() => {})
+    }
+    sendHeartbeat()
+    const timer = setInterval(sendHeartbeat, 45_000)
+    return () => clearInterval(timer)
+  }, [cart?.eventId, cart?.bookingToken])
   const [promoCode, setPromoCode] = useState(cart?.promoCode || '')
   const [selectedPromo, setSelectedPromo] = useState(cart?.promo || null)
   const [promoInput, setPromoInput] = useState(cart?.promoCode || '')
@@ -1736,14 +1939,31 @@ export function BookingReviewPage() {
   })
 
   const activeEventBlocks = (Array.isArray(eventDetail?.sales_blocks) ? eventDetail.sales_blocks : []).filter(
-    (b) => !b.released_at && !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) && !(b.metadata?.scope === 'SEATS')
+    (b) =>
+      !b.released_at &&
+      !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) &&
+      !(b.metadata?.scope === 'SEATS') &&
+      !(b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids))
+  )
+  const isSessionReschedulePaused = Boolean(
+    (cart?.selectedSession || cart?.items?.[0]?.session)?.status === 'POSTPONED' ||
+    (Array.isArray(eventDetail?.sales_blocks) &&
+      eventDetail.sales_blocks.some(
+        (b) =>
+          !b.released_at &&
+          b.metadata?.scope === 'SESSIONS' &&
+          Array.isArray(b.metadata?.session_ids) &&
+          (cart?.selectedSession?.id || cart?.items?.[0]?.session?.id) &&
+          b.metadata.session_ids.map(String).includes(String(cart?.selectedSession?.id || cart?.items?.[0]?.session?.id))
+      ))
   )
   const isPaused = Boolean(
     (eventDetail?.is_paused && activeEventBlocks.length > 0) ||
     (eventDetail?.sales_status === 'PAUSED' && activeEventBlocks.length > 0) ||
     cart?.is_paused ||
     cart?.sales_status === 'PAUSED' ||
-    activeEventBlocks.length > 0
+    activeEventBlocks.length > 0 ||
+    isSessionReschedulePaused
   )
 
   const pausedTicketTypeIds = useMemo(() => {
@@ -1827,7 +2047,19 @@ export function BookingReviewPage() {
       setPromoCode(found.code)
       setSelectedPromo(found)
       setPromoInput(found.code)
-      setCart((prev) => (prev ? { ...prev, orderId: null } : prev))
+      setCart((prev) => {
+        if (!prev) return prev
+        const updated = {
+          ...prev,
+          staleOrderId: prev.orderId || prev.staleOrderId || null,
+          orderId: null,
+          idempotencyKey: null,
+          promoCode: found.code,
+          promo: found,
+        }
+        saveBookingDraft(updated)
+        return updated
+      })
       toast.success(
         isEnglish
           ? `Promo code ${found.code} applied successfully!`
@@ -1849,7 +2081,19 @@ export function BookingReviewPage() {
     setPromoCode('')
     setSelectedPromo(null)
     setPromoInput('')
-    setCart((prev) => (prev ? { ...prev, orderId: null } : prev))
+    setCart((prev) => {
+      if (!prev) return prev
+      const updated = {
+        ...prev,
+        staleOrderId: prev.orderId || prev.staleOrderId || null,
+        orderId: null,
+        idempotencyKey: null,
+        promoCode: '',
+        promo: null,
+      }
+      saveBookingDraft(updated)
+      return updated
+    })
     toast.info('Đã hủy áp dụng mã khuyến mãi.')
   }
 
@@ -1914,7 +2158,7 @@ export function BookingReviewPage() {
 
   const collectAttendees = requiresAttendeeInfo(cart)
 
-  const continueFlow = async () => {
+  const continueFlow = async (overrideCaptchaToken = null) => {
     const holdExpiresAtRaw = cart?.holdExpiresAt || cart?.hold_expires_at
     if (holdExpiresAtRaw && secondsLeft(holdExpiresAtRaw) <= 0) {
       clearBookingDraft(cart?.eventId)
@@ -1956,20 +2200,53 @@ export function BookingReviewPage() {
       }
 
       const isZeroPayable = payableTotal(nextCart) === 0
+      const expectedPayable = payableTotal(nextCart)
+      const cartPromoNorm = String(nextCart.promoCode || '').trim().toUpperCase()
+      let orderToSupersede = nextCart.staleOrderId || null
 
       if (isZeroPayable) {
-        // Free ticket or 100% discount promo: Never resume an old pending payment order!
+        if (nextCart.orderId) {
+          orderToSupersede = nextCart.orderId
+        }
         nextCart.orderId = null
       } else if (nextCart.orderId) {
         try {
           const status = await fetchOrderStatus(nextCart.orderId)
-          if (status?.order?.status === 'PENDING' && status?.payment) {
+          const existingAmount = Number(status?.order?.total_amount ?? -1)
+          const existingPromoNorm = String(status?.order?.promo_code || '').trim().toUpperCase()
+          if (
+            status?.order?.status === 'PENDING' &&
+            status?.payment &&
+            existingAmount === expectedPayable &&
+            existingPromoNorm === cartPromoNorm
+          ) {
             navigate(`/booking/payment?orderId=${nextCart.orderId}`, {
               state: { cart: nextCart, checkout: status },
             })
             return
           }
-        } catch (_) {}
+          if (status?.order?.status === 'PENDING') {
+            orderToSupersede = nextCart.orderId
+          }
+          nextCart.orderId = null
+          nextCart.idempotencyKey = null
+        } catch (_) {
+          nextCart.orderId = null
+          nextCart.idempotencyKey = null
+        }
+      }
+
+      if (orderToSupersede) {
+        await cancelOrder(orderToSupersede).catch(() => {})
+        const reholdKey = `rehold-${nextCart.eventId}-${Date.now()}`
+        const reheld = await holdSeats(availabilityPayloadFromCart(nextCart), reholdKey).catch(() => null)
+        if (reheld?.hold_expires_at) {
+          nextCart.holdId = reheld.hold_id || nextCart.holdId
+          nextCart.holdExpiresAt = reheld.hold_expires_at
+          nextCart.hold_expires_at = reheld.hold_expires_at
+        }
+        nextCart.staleOrderId = null
+        nextCart.idempotencyKey = null
       }
 
       const idempotencyKey =
@@ -2268,6 +2545,7 @@ export function BookingReviewPage() {
           selectedPromo={selectedPromo}
           setSelectedPromo={setSelectedPromo}
           setPromoInput={setPromoInput}
+          setCart={setCart}
           cart={cart}
           onClose={() => setVoucherOpen(false)}
         />
@@ -2285,6 +2563,27 @@ export function BookingPaymentPage() {
   const [searchParams] = useSearchParams()
   const existingOrderId = searchParams.get('orderId')
   const [cart, setCart] = useState(() => initialCartFromLocation(location))
+
+  // Keep Waiting Room Active Lease alive via heartbeat while user is in seat selection
+  useEffect(() => {
+    const eventId = cart?.eventId
+    if (!eventId) return
+    const bookingToken =
+      cart?.bookingToken ||
+      sessionStorage.getItem('eventhub_booking_token') ||
+      localStorage.getItem('eventhub_booking_token')
+    const queueSessionId =
+      sessionStorage.getItem(`eventhub_queue_session_${eventId}`) ||
+      localStorage.getItem(`eventhub_queue_session_${eventId}`)
+    if (!bookingToken && !queueSessionId) return
+
+    const sendHeartbeat = () => {
+      waitingRoomService.heartbeat(eventId, queueSessionId, bookingToken).catch(() => {})
+    }
+    sendHeartbeat()
+    const timer = setInterval(sendHeartbeat, 45_000)
+    return () => clearInterval(timer)
+  }, [cart?.eventId, cart?.bookingToken])
 
   useEffect(() => {
     const updated = initialCartFromLocation(location)
@@ -2362,12 +2661,14 @@ export function BookingPaymentPage() {
     if (!orderId) return
     try {
       await cancelOrder(orderId)
-      clearBookingDraft()
-      toast.success('Đã hủy đặt vé.')
-      const returnPath = cart?.eventSlug ? `/events/${cart.eventSlug}` : cart?.eventId ? `/events/${cart.eventId}` : '/events'
-      navigate(returnPath, { replace: true })
+      clearBookingDraft(cart?.eventId || cart?.eventSlug)
+      toast.success(isEnglish ? 'Booking cancelled.' : 'Đã hủy đặt vé.')
     } catch (err) {
-      toast.error(getApiMessage(err, 'Không thể hủy đặt vé. Vui lòng thử lại.'))
+      if (err?.response?.status === 404) {
+        clearBookingDraft(cart?.eventId || cart?.eventSlug)
+        return
+      }
+      toast.error(getApiMessage(err, isEnglish ? 'Unable to cancel booking. Please try again.' : 'Không thể hủy đặt vé. Vui lòng thử lại.'))
       throw err
     }
   }
@@ -2415,6 +2716,8 @@ export function BookingPaymentPage() {
   // Handle order status expired or order countdown expired
   useEffect(() => {
     if (!order) return
+    const isRescheduleCancelled =
+      order.status === 'CANCELLED' && order.status_reason === 'SESSION_RESCHEDULED_DURING_CHECKOUT'
     const isOrderExpired =
       ['EXPIRED', 'CANCELLED', 'FAILED'].includes(order.status) ||
       (order.expired_at && secondsLeft(order.expired_at) <= 0)
@@ -2422,10 +2725,14 @@ export function BookingPaymentPage() {
     if (isOrderExpired && !expiredHandledRef.current && !paymentSuccessHandledRef.current) {
       expiredHandledRef.current = true
       clearBookingDraft(order.event_id || cart?.eventId)
-      toast.error('Thời gian giữ vé (15 phút) đã hết hạn. Đơn đặt vé đã bị hủy.')
+      toast.error(
+        isRescheduleCancelled
+          ? (isEnglish ? 'This session was rescheduled and paused during checkout.' : 'Phiên sự kiện vừa chuyển sang dời lịch và tạm khóa bán. Đơn đặt vé đã được hủy.')
+          : 'Thời gian giữ vé (15 phút) đã hết hạn. Đơn đặt vé đã bị hủy.'
+      )
       navigate('/', { replace: true })
     }
-  }, [order?.status, order?.expired_at, order?.event_id, cart?.eventId, navigate, toast, tick])
+  }, [order?.status, order?.status_reason, order?.expired_at, order?.event_id, cart?.eventId, isEnglish, navigate, toast, tick])
 
   // Handle reload when hold expired and no active order
   useEffect(() => {
@@ -2814,7 +3121,9 @@ function OrderCard({
   isPaused = false,
 }) {
   const { isEnglish, t } = useLanguage()
+  const toast = useToast()
   const [cancelOpen, setCancelOpen] = useState(false)
+  const [isCancelling, setIsCancelling] = useState(false)
   const [resetOpen, setResetOpen] = useState(false)
 
   const selectedItems = (cart?.items || []).filter((item) => Number(item?.quantity || 0) > 0)
@@ -3061,13 +3370,54 @@ function OrderCard({
 
       {cancelOpen && (
         <CancelBookingModal
-          onStay={() => setCancelOpen(false)}
-          onCancel={() => {
-            setCancelOpen(false)
-            Promise.resolve(onCancel?.()).finally(() => {
-              clearBookingDraft()
-              window.location.href = `/events/${cart.eventSlug || cart.eventId}`
-            })
+          isCancelling={isCancelling}
+          onStay={() => {
+            if (!isCancelling) setCancelOpen(false)
+          }}
+          onCancel={async () => {
+            if (isCancelling) return
+            setIsCancelling(true)
+            try {
+              if (onCancel) {
+                await onCancel()
+              } else {
+                const eventIdentifier = cart?.eventId || cart?.eventSlug
+                const hasHold = Boolean(
+                  hasActiveSeatHold(cart) ||
+                  cart?.holdId ||
+                  cart?.holdExpiresAt ||
+                  cart?.hold_expires_at
+                )
+                if (cart?.orderId) {
+                  try {
+                    await cancelOrder(cart.orderId)
+                  } catch (err) {
+                    if (err?.response?.status !== 404) {
+                      throw err
+                    }
+                  }
+                }
+                if (eventIdentifier && hasHold) {
+                  await cancelActiveHold(eventIdentifier)
+                }
+                toast.success(isEnglish ? 'Booking cancelled.' : 'Đã hủy đặt vé.')
+              }
+
+              setCancelOpen(false)
+              clearBookingDraft(cart?.eventId || cart?.eventSlug)
+              const returnPath = cart?.eventSlug
+                ? `/events/${cart.eventSlug}`
+                : cart?.eventId
+                  ? `/events/${cart.eventId}`
+                  : '/events'
+              window.location.href = returnPath
+            } catch (err) {
+              if (!onCancel) {
+                toast.error(getApiMessage(err, isEnglish ? 'Unable to cancel booking. Please try again.' : 'Không thể hủy đặt vé. Vui lòng thử lại.'))
+              }
+            } finally {
+              setIsCancelling(false)
+            }
           }}
         />
       )}
@@ -3229,7 +3579,7 @@ function isPromoUsable(promo, subtotal) {
   return subtotal > 0 && subtotal >= Number(promo.min_order_value || 0)
 }
 
-function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSelectedPromo, setPromoInput, cart, onClose }) {
+function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSelectedPromo, setPromoInput, setCart, cart, onClose }) {
   const { isEnglish } = useLanguage()
   const toast = useToast()
   const subtotal = cartTotal(cart)
@@ -3270,6 +3620,19 @@ function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSele
       setPromoCode(tempSelected.code)
       setSelectedPromo(tempSelected)
       setPromoInput?.(tempSelected.code)
+      setCart?.((prev) => {
+        if (!prev) return prev
+        const updated = {
+          ...prev,
+          staleOrderId: prev.orderId || prev.staleOrderId || null,
+          orderId: null,
+          idempotencyKey: null,
+          promoCode: tempSelected.code,
+          promo: tempSelected,
+        }
+        saveBookingDraft(updated)
+        return updated
+      })
       toast.success(
         isEnglish
           ? `Promo code ${tempSelected.code} applied successfully!`
@@ -3279,6 +3642,19 @@ function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSele
       setPromoCode('')
       setSelectedPromo(null)
       setPromoInput?.('')
+      setCart?.((prev) => {
+        if (!prev) return prev
+        const updated = {
+          ...prev,
+          staleOrderId: prev.orderId || prev.staleOrderId || null,
+          orderId: null,
+          idempotencyKey: null,
+          promoCode: '',
+          promo: null,
+        }
+        saveBookingDraft(updated)
+        return updated
+      })
     }
     onClose()
   }
@@ -3349,10 +3725,10 @@ function OrganizerVoucherModal({ promoCode, setPromoCode, selectedPromo, setSele
   )
 }
 
-function CancelBookingModal({ onStay, onCancel }) {
+function CancelBookingModal({ onStay, onCancel, isCancelling = false }) {
   const { isEnglish } = useLanguage()
   return createPortal(
-    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" onMouseDown={(event) => event.target === event.currentTarget && onStay()}>
+    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" onMouseDown={(event) => event.target === event.currentTarget && !isCancelling && onStay()}>
       <section role="alertdialog" aria-modal="true" aria-labelledby="cancel-booking-title" className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6 text-white shadow-[0_24px_80px_rgba(0,0,0,0.8)]">
         <div className="flex items-start gap-4">
           <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-error/15"><AlertTriangle className="size-5 text-error" /></span>
@@ -3366,8 +3742,11 @@ function CancelBookingModal({ onStay, onCancel }) {
           <li className="flex gap-2"><span className="text-error">&bull;</span><span>{isEnglish ? 'The pending order will be cancelled.' : 'Đơn hàng đang thanh toán có thể bị hủy.'}</span></li>
         </ul>
         <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-          <button type="button" onClick={onStay} className="rounded-xl border border-white/10 px-5 py-2.5 font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white">{isEnglish ? 'Stay' : 'Ở lại'}</button>
-          <button type="button" onClick={onCancel} className="rounded-xl bg-error px-5 py-2.5 font-bold text-white transition hover:bg-error/90">{isEnglish ? 'Cancel Order' : 'Hủy đơn'}</button>
+          <button type="button" disabled={isCancelling} onClick={onStay} className="rounded-xl border border-white/10 px-5 py-2.5 font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50 cursor-pointer">{isEnglish ? 'Stay' : 'Ở lại'}</button>
+          <button type="button" disabled={isCancelling} onClick={onCancel} className="inline-flex items-center justify-center gap-2 rounded-xl bg-error px-5 py-2.5 font-bold text-white transition hover:bg-error/90 disabled:opacity-60 cursor-pointer">
+            {isCancelling && <Loader2 className="size-4 animate-spin" />}
+            <span>{isCancelling ? (isEnglish ? 'Cancelling...' : 'Đang hủy...') : (isEnglish ? 'Cancel Order' : 'Hủy đơn')}</span>
+          </button>
         </div>
       </section>
     </div>,

@@ -9,10 +9,13 @@ const organizerPaymentsRepository = require('./organizerPayments.repository');
 const organizerEventsRepository = require('../organizer/organizerEvents.repository');
 const organizerEgressService = require('../egress/organizerEgress.service');
 const { assertEgressIp, payoutAxiosConfig } = require('../payments/payoutEgress');
+const { createSignature } = require('../../infrastructure/payos/payos.client');
 const axios = require('axios');
 const fieldCrypto = require('../../core/security/fieldCrypto');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
+
+const PAYOS_BASE_URL = process.env.PAYOS_BASE_URL || 'https://api-merchant.payos.vn';
 
 const FIELD = {
   API_KEY: 'payos_api_key',
@@ -133,9 +136,7 @@ class OrganizerPaymentsService {
     return { ...(this.toPublicChannel(channel) || {}), server_ip, egress };
   }
 
-  async saveChannel(userId, payload) {
-    const organizerId = await this.getOrganizerId(userId);
-    const existingChannel = await organizerPaymentsRepository.findChannelByOrganizerId(organizerId);
+  _prepareChannelData(organizerId, existingChannel, payload = {}) {
     const {
       client_id,
       api_key,
@@ -146,8 +147,12 @@ class OrganizerPaymentsService {
     } = payload;
 
     if (!client_id || !bank_name || !bank_account_holder) {
+      const missing = [];
+      if (!client_id || !String(client_id).trim()) missing.push('Client ID');
+      if (!bank_name || !String(bank_name).trim()) missing.push('Ngân hàng');
+      if (!bank_account_holder || !String(bank_account_holder).trim()) missing.push('Tên chủ tài khoản');
       throw new AppError(
-        'client_id, bank_name, and bank_account_holder are required',
+        `Thiếu thông tin bắt buộc: ${missing.join(', ')}.`,
         400,
         ErrorCodes.INVALID_INPUT,
       );
@@ -158,18 +163,31 @@ class OrganizerPaymentsService {
     const shouldUpdateCredentials = hasNewApiKey || hasNewChecksumKey;
 
     if (!existingChannel && (!hasNewApiKey || !hasNewChecksumKey)) {
-      throw new AppError('api_key and checksum_key are required for a new payment channel', 400, ErrorCodes.INVALID_INPUT);
+      const missingKeys = [];
+      if (!hasNewApiKey) missingKeys.push('API Key');
+      if (!hasNewChecksumKey) missingKeys.push('Checksum Key');
+      throw new AppError(
+        `Vui lòng nhập đầy đủ ${missingKeys.join(' và ')} khi thiết lập kênh thanh toán mới.`,
+        400,
+        ErrorCodes.INVALID_INPUT,
+      );
     }
 
     if (shouldUpdateCredentials && (!hasNewApiKey || !hasNewChecksumKey)) {
-      throw new AppError('api_key and checksum_key must be provided together', 400, ErrorCodes.INVALID_INPUT);
+      throw new AppError(
+        !hasNewApiKey
+          ? 'Vui lòng nhập thêm API Key (API Key và Checksum Key phải được nhập cùng nhau).'
+          : 'Vui lòng nhập thêm Checksum Key (API Key và Checksum Key phải được nhập cùng nhau).',
+        400,
+        ErrorCodes.INVALID_INPUT,
+      );
     }
 
     if (hasNewApiKey && !isValidSecret(api_key.trim())) {
-      throw new AppError('API Key không hợp lệ', 400, ErrorCodes.INVALID_INPUT);
+      throw new AppError('API Key không hợp lệ (cần từ 16 đến 200 ký tự chữ, số, dấu gạch ngang hoặc gạch dưới).', 400, ErrorCodes.INVALID_INPUT);
     }
     if (hasNewChecksumKey && !isValidSecret(checksum_key.trim())) {
-      throw new AppError('Checksum Key không hợp lệ', 400, ErrorCodes.INVALID_INPUT);
+      throw new AppError('Checksum Key không hợp lệ (cần từ 16 đến 200 ký tự chữ, số, dấu gạch ngang hoặc gạch dưới).', 400, ErrorCodes.INVALID_INPUT);
     }
 
     const clientId = client_id.trim();
@@ -198,33 +216,229 @@ class OrganizerPaymentsService {
       encryptedBankAccount = fieldCrypto.encrypt(cleanAccount, organizerId, FIELD.BANK_ACCOUNT);
     }
 
+    const plainApiKey = shouldUpdateCredentials
+      ? api_key.trim()
+      : this._dec(existingChannel, 'api_key_encrypted', FIELD.API_KEY);
+    const plainChecksumKey = shouldUpdateCredentials
+      ? checksum_key.trim()
+      : this._dec(existingChannel, 'checksum_key_encrypted', FIELD.CHECKSUM_KEY);
+
     const data = {
       client_id: clientId,
       api_key_encrypted: shouldUpdateCredentials
-        ? fieldCrypto.encrypt(api_key.trim(), organizerId, FIELD.API_KEY)
-        : null,
+        ? fieldCrypto.encrypt(plainApiKey, organizerId, FIELD.API_KEY)
+        : (existingChannel?.api_key_encrypted ?? null),
       checksum_key_encrypted: shouldUpdateCredentials
-        ? fieldCrypto.encrypt(checksum_key.trim(), organizerId, FIELD.CHECKSUM_KEY)
-        : null,
+        ? fieldCrypto.encrypt(plainChecksumKey, organizerId, FIELD.CHECKSUM_KEY)
+        : (existingChannel?.checksum_key_encrypted ?? null),
       bank_name: bank_name.trim(),
       bank_account_number: encryptedBankAccount,
       bank_account_holder: bank_account_holder.trim(),
       status: credentialsChanged ? 'PENDING' : existingChannel?.status || 'PENDING',
     };
 
+    return {
+      data,
+      plainCredentials: {
+        clientId,
+        apiKey: plainApiKey,
+        checksumKey: plainChecksumKey,
+      },
+    };
+  }
+
+  async _verifyPayosInboundCredentials({ clientId, apiKey, checksumKey }) {
+    const headers = {
+      'Content-Type': 'application/json',
+      'x-client-id': clientId,
+      'x-api-key': apiKey,
+    };
+
+    try {
+      // Bước 1: Kiểm tra Client ID & API Key
+      const checkRes = await axios.get(`${PAYOS_BASE_URL}/v2/payment-requests/1`, {
+        headers: {
+          'x-client-id': clientId,
+          'x-api-key': apiKey,
+        },
+        timeout: 8000,
+        validateStatus: () => true,
+      });
+
+      const checkJson = checkRes?.data || {};
+      const checkDesc = String(checkJson.desc || checkJson.message || '');
+      const checkDescLower = checkDesc.toLowerCase();
+      const checkCodeStr = String(checkJson.code ?? '');
+
+      if (
+        checkRes?.status === 401 ||
+        checkRes?.status === 403 ||
+        ['401', '403', '214', '215', '601'].includes(checkCodeStr) ||
+        checkDescLower.includes('unauthorized') ||
+        checkDescLower.includes('api key') ||
+        checkDescLower.includes('client id') ||
+        checkDescLower.includes('client_id') ||
+        checkDescLower.includes('không tồn tại kênh')
+      ) {
+        throw new AppError(
+          'Client ID hoặc API Key không chính xác. Vui lòng kiểm tra lại trên payOS.',
+          400,
+          ErrorCodes.PAYMENT_PROVIDER_ERROR,
+        );
+      }
+
+      // Bước 2: Kiểm tra Checksum Key (và xác thực đồng thời cả 3 key) bằng lệnh tạo payment link thử rồi hủy ngay
+      const orderCode = Number(`9${Date.now().toString().slice(-8)}${Math.floor(10 + Math.random() * 89)}`);
+      const baseReturnUrl = (process.env.CLIENT_URL || 'https://eventhub.vn').replace(/\/+$/, '');
+      const returnUrl = `${baseReturnUrl}/organizer/settings/payment`;
+      const cancelUrl = `${baseReturnUrl}/organizer/settings/payment`;
+
+      const body = {
+        orderCode,
+        amount: 2000,
+        description: 'EventHub verify',
+        returnUrl,
+        cancelUrl,
+        expiredAt: Math.floor(Date.now() / 1000) + 120,
+      };
+      body.signature = createSignature(
+        {
+          amount: body.amount,
+          cancelUrl: body.cancelUrl,
+          description: body.description,
+          orderCode: body.orderCode,
+          returnUrl: body.returnUrl,
+        },
+        checksumKey,
+      );
+
+      const createRes = await axios.post(`${PAYOS_BASE_URL}/v2/payment-requests`, body, {
+        headers,
+        timeout: 10000,
+        validateStatus: () => true,
+      });
+
+      const createJson = createRes?.data || {};
+      const createDesc = String(createJson.desc || createJson.message || '');
+      const createDescLower = createDesc.toLowerCase();
+      const createCodeStr = String(createJson.code ?? '');
+
+      if (createRes?.status >= 200 && createRes?.status < 300 && createCodeStr === '00') {
+        try {
+          await axios.post(
+            `${PAYOS_BASE_URL}/v2/payment-requests/${orderCode}/cancel`,
+            { cancellationReason: 'EventHub connection verification' },
+            {
+              headers,
+              timeout: 5000,
+              validateStatus: () => true,
+            },
+          );
+        } catch (_) {
+          // Best-effort cleanup of verification link
+        }
+        return { verified: true };
+      }
+
+      if (
+        createRes?.status === 401 ||
+        createRes?.status === 403 ||
+        ['401', '403', '214', '215', '601'].includes(createCodeStr) ||
+        createDescLower.includes('unauthorized') ||
+        createDescLower.includes('api key') ||
+        createDescLower.includes('client id') ||
+        createDescLower.includes('client_id') ||
+        createDescLower.includes('không tồn tại kênh')
+      ) {
+        throw new AppError(
+          'Client ID hoặc API Key không chính xác. Vui lòng kiểm tra lại trên payOS.',
+          400,
+          ErrorCodes.PAYMENT_PROVIDER_ERROR,
+        );
+      }
+
+      if (
+        ['20', '21'].includes(createCodeStr) ||
+        createDescLower.includes('chữ ký') ||
+        createDescLower.includes('signature') ||
+        createDescLower.includes('thông tin truyền lên không đúng')
+      ) {
+        throw new AppError(
+          'Checksum Key không chính xác (chữ ký PayOS không hợp lệ). Vui lòng kiểm tra lại Checksum Key.',
+          400,
+          ErrorCodes.PAYMENT_PROVIDER_ERROR,
+        );
+      }
+
+      throw new AppError(
+        `PayOS từ chối kết nối${createCodeStr ? ` (mã ${createCodeStr})` : ''}: ${createDesc || 'Vui lòng kiểm tra lại Client ID, API Key và Checksum Key.'}`,
+        400,
+        ErrorCodes.PAYMENT_PROVIDER_ERROR,
+      );
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      if (err?.code === 'ECONNABORTED' || err?.code === 'ETIMEDOUT') {
+        throw new AppError(
+          'Không thể kết nối tới máy chủ PayOS (hết thời gian chờ). Vui lòng thử lại sau.',
+          400,
+          ErrorCodes.PAYMENT_PROVIDER_ERROR,
+        );
+      }
+      throw new AppError(
+        'Không thể kết nối tới máy chủ PayOS. Vui lòng kiểm tra kết nối mạng và thử lại.',
+        400,
+        ErrorCodes.PAYMENT_PROVIDER_ERROR,
+      );
+    }
+  }
+
+  async saveChannel(userId, payload) {
+    const organizerId = await this.getOrganizerId(userId);
+    const existingChannel = await organizerPaymentsRepository.findChannelByOrganizerId(organizerId);
+    const { data } = this._prepareChannelData(organizerId, existingChannel, payload);
     const saved = await organizerPaymentsRepository.upsertChannel(organizerId, data);
     return this.toPublicChannel(saved);
   }
 
-  async testConnection(userId) {
+  async testConnection(userId, payload = null) {
     const organizerId = await this.getOrganizerId(userId);
-    const channel = await organizerPaymentsRepository.findChannelByOrganizerId(organizerId);
+    const existingChannel = await organizerPaymentsRepository.findChannelByOrganizerId(organizerId);
 
-    if (!channel) {
-      throw new AppError('Payment channel not configured yet', 400, ErrorCodes.INVALID_INPUT);
+    if (payload && Object.keys(payload).length > 0) {
+      const { data, plainCredentials } = this._prepareChannelData(organizerId, existingChannel, payload);
+      if (!plainCredentials.clientId || !plainCredentials.apiKey || !plainCredentials.checksumKey) {
+        throw new AppError(
+          'Thông tin kết nối PayOS chưa đầy đủ (thiếu Client ID, API Key hoặc Checksum Key). Vui lòng nhập đầy đủ.',
+          400,
+          ErrorCodes.INVALID_INPUT,
+        );
+      }
+
+      await this._verifyPayosInboundCredentials(plainCredentials);
+      const saved = await organizerPaymentsRepository.upsertChannel(organizerId, { ...data, status: 'ACTIVE' });
+      return this.toPublicChannel(saved);
     }
 
-    // TODO: testConnection hiện chỉ cập nhật status thành ACTIVE mà chưa thực hiện gọi kiểm tra thực tế tới PayOS. Cần thống nhất cơ chế kiểm tra trước khi tích hợp gọi endpoint PayOS.
+    if (!existingChannel) {
+      throw new AppError('Kênh thanh toán chưa được cấu hình. Vui lòng lưu thông tin kết nối trước khi kiểm tra.', 400, ErrorCodes.INVALID_INPUT);
+    }
+
+    const apiKey = this._dec(existingChannel, 'api_key_encrypted', FIELD.API_KEY);
+    const checksumKey = this._dec(existingChannel, 'checksum_key_encrypted', FIELD.CHECKSUM_KEY);
+    if (!existingChannel.client_id || !apiKey || !checksumKey) {
+      throw new AppError(
+        'Thông tin kết nối PayOS chưa đầy đủ (thiếu Client ID, API Key hoặc Checksum Key). Vui lòng cập nhật lại.',
+        400,
+        ErrorCodes.INVALID_INPUT,
+      );
+    }
+
+    await this._verifyPayosInboundCredentials({
+      clientId: existingChannel.client_id,
+      apiKey,
+      checksumKey,
+    });
+
     const updatedChannel = await organizerPaymentsRepository.updateChannelStatus(organizerId, 'ACTIVE');
     return this.toPublicChannel(updatedChannel);
   }

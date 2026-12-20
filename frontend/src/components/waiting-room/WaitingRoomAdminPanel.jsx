@@ -106,28 +106,28 @@ export function WaitingRoomAdminPanel({ eventId }) {
   return (
     <section className="glass-panel rounded-[24px] border border-border-soft/40 p-6 sm:p-8 shadow-[0_8px_32px_rgba(0,0,0,0.2)] text-content transition-all">
       {/* ── 1. Header ── */}
-      <div className="flex items-center justify-between pb-5 border-b border-border-soft/40">
-        <div>
+      <div className="flex items-center justify-between gap-3 pb-5 border-b border-border-soft/40">
+        <div className="min-w-0">
           <h3 className="text-lg sm:text-xl font-bold text-content tracking-tight">
             {isEnglish ? 'Virtual Waiting Room' : 'Quản lý Phòng Chờ Ảo'}
           </h3>
         </div>
 
-        <div>
+        <div className="shrink-0">
           {enabled ? (
             isPaused ? (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
                 <span className="size-1.5 rounded-full bg-amber-400" />
                 {isEnglish ? 'Paused' : 'Tạm dừng'}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                 <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
                 {isEnglish ? 'Ready' : 'Sẵn sàng'}
               </span>
             )
           ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-700/40 text-slate-400 border border-slate-600/30">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1 rounded-full text-xs font-bold bg-slate-700/40 text-slate-400 border border-slate-600/30">
               {isEnglish ? 'Disabled' : 'Đang tắt'}
             </span>
           )}
@@ -211,7 +211,7 @@ export function WaitingRoomAdminPanel({ eventId }) {
             <span className="text-xs font-semibold text-subtle mb-1.5 block">
               {isEnglish ? 'Active Booking Users' : 'Đang mua vé'}
             </span>
-            <span className="text-2xl sm:text-3xl font-extrabold text-emerald-400 font-mono tracking-tight">
+            <span className="text-2xl sm:text-3xl font-extrabold text-content font-mono tracking-tight">
               {stats?.active_count || 0} / {stats?.max_active || maxActive}
             </span>
           </div>
@@ -220,7 +220,7 @@ export function WaitingRoomAdminPanel({ eventId }) {
             <span className="text-xs font-semibold text-subtle mb-1.5 block">
               {isEnglish ? 'Available Slots' : 'Slot còn trống'}
             </span>
-            <span className="text-2xl sm:text-3xl font-extrabold text-blue-400 font-mono tracking-tight">
+            <span className="text-2xl sm:text-3xl font-extrabold text-content font-mono tracking-tight">
               {availableSlots}
             </span>
           </div>

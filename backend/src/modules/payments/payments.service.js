@@ -127,14 +127,66 @@ class PaymentsService {
   async confirmAndNotify(args) {
     logger.info(`[PAYMENT_CONFIRM] started providerOrderCode=${args.providerOrderCode || 'missing'} transactionId=${args.transactionId || 'missing'} amount=${args.amount ?? 'missing'}`);
     const result = await ordersRepository.confirmPayment(args);
-    if (!result.alreadyPaid && !result.lateCancelledEvent) {
+    if (result.alreadyRefunded) {
+      logger.warn(`[PAYMENT_CONFIRM] late callback ignored for already REFUNDED orderId=${result.orderId}`);
+      return result;
+    }
+    if (result.paidAfterExpiry) {
+      logger.warn(`[PAYMENT_CONFIRM] PAID_AFTER_EXPIRY orderId=${result.order?.id}; auto refund request created`);
+      await this.dispatchPaidAfterExpiryNotifications(result).catch((err) => {
+        logger.warn(`[PAYMENT_CONFIRM] paidAfterExpiry notification failed: ${err.message}`);
+      });
+      return result;
+    }
+    if (!result.alreadyPaid && !result.lateCancelledEvent && !result.lateRescheduledSession) {
       await this.notifyAndQueueTicketConfirmation(result.order.id);
-    } else if (result.lateCancelledEvent) {
-      logger.warn(`[PAYMENT_CONFIRM] late payment after event cancelled orderId=${result.order?.id}; auto refund request created`);
+    } else if (result.lateCancelledEvent || result.lateRescheduledSession) {
+      logger.warn(`[PAYMENT_CONFIRM] late payment for cancelled/rescheduled orderId=${result.order?.id}; auto refund request created`);
     } else {
       logger.warn(`[PAYMENT_CONFIRM] already paid orderId=${result.orderId}; confirmation email is not retried`);
     }
     return result;
+  }
+
+  async dispatchPaidAfterExpiryNotifications(result) {
+    const order = result?.order;
+    if (!order) return;
+    const tasks = [];
+    if (order.user_id) {
+      tasks.push(
+        notificationsService.notifyCustomer(order.user_id, {
+          title: `Thanh toán sau khi hết hạn giữ vé - Đơn #${order.order_code}`,
+          content: `Hệ thống đã ghi nhận thanh toán cho đơn hàng #${order.order_code} sau khi hết thời gian giữ chỗ. Yêu cầu hoàn tiền tự động (PAID_AFTER_EXPIRY) đã được tạo và đang chờ xử lý.`,
+          type: 'REFUND',
+          eventId: order.event_id || null,
+          metadata: {
+            order_id: order.id,
+            order_code: order.order_code,
+            reason: 'PAID_AFTER_EXPIRY',
+            action_url: '/my-tickets',
+          },
+        }).catch(() => {}),
+      );
+    }
+    if (result.organizerUserId) {
+      tasks.push(
+        notificationsService.notifyOrganizer(result.organizerUserId, {
+          title: `Yêu cầu hoàn tiền tự động (PAID_AFTER_EXPIRY) - Đơn #${order.order_code}`,
+          content: `Đơn hàng #${order.order_code} thanh toán sau khi hết hạn giữ chỗ (${Number(result.refundAmount || 0).toLocaleString('vi-VN')} VND). Hệ thống đã tạo yêu cầu hoàn tiền tự động.`,
+          type: 'REFUND',
+          eventId: order.event_id || null,
+          metadata: {
+            order_id: order.id,
+            order_code: order.order_code,
+            reason: 'PAID_AFTER_EXPIRY',
+            action_url: '/organizer/refunds',
+          },
+        }).catch(() => {}),
+      );
+    }
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
+    }
   }
 
   async getOrganizerPayosChannelForEvent(eventId) {
@@ -194,15 +246,24 @@ class PaymentsService {
   }
 
   async handlePayosWebhook(payload) {
+    if (!payload || typeof payload !== 'object') {
+      throw new AppError('Invalid PayOS webhook payload', 400, ErrorCodes.INVALID_INPUT);
+    }
     const data = payload.data || payload;
     const providerOrderCode = data.orderCode || data.order_code;
     const amount = data.amount;
+    const currency = data.currency ? String(data.currency).toUpperCase() : 'VND';
 
-    logger.info(`[PAYOS_WEBHOOK] received providerOrderCode=${providerOrderCode || 'missing'} amount=${amount ?? 'missing'} code=${data.code || payload.code || 'missing'} hasSignature=${Boolean(payload.signature)}`);
+    logger.info(`[PAYOS_WEBHOOK] received providerOrderCode=${providerOrderCode || 'missing'} amount=${amount ?? 'missing'} currency=${currency} code=${data.code || payload.code || 'missing'} hasSignature=${Boolean(payload.signature)}`);
+
+    if (!providerOrderCode) {
+      logger.warn('[PAYOS_WEBHOOK] suspicious callback missing orderCode');
+      throw new AppError('Missing PayOS orderCode', 400, ErrorCodes.INVALID_INPUT);
+    }
 
     const paymentOrder = await paymentsRepository.findPaymentOrderByProviderCode(providerOrderCode);
     if (!paymentOrder) {
-      logger.warn(`[PAYOS_WEBHOOK] payment order not found providerOrderCode=${providerOrderCode || 'missing'}`);
+      logger.warn(`[PAYOS_WEBHOOK] payment order not found providerOrderCode=${providerOrderCode}`);
       throw new AppError('Payment order not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
 
@@ -217,14 +278,25 @@ class PaymentsService {
     }
 
     if (!payosClient.verifyWebhookData(data, payload.signature, checksumKey)) {
-      logger.warn(`[PAYOS_WEBHOOK] invalid signature providerOrderCode=${providerOrderCode}`);
+      logger.warn(`[PAYOS_WEBHOOK] SUSPICIOUS_CALLBACK invalid signature providerOrderCode=${providerOrderCode}`);
       throw new AppError('Invalid PayOS webhook signature', 400, ErrorCodes.INVALID_INPUT);
     }
 
+    if (currency !== 'VND') {
+      logger.warn(`[PAYOS_WEBHOOK] SUSPICIOUS_CALLBACK currency mismatch providerOrderCode=${providerOrderCode} currency=${currency}`);
+      throw new AppError('Invalid payment currency', 400, ErrorCodes.INVALID_INPUT);
+    }
+
     const statusCode = data.code || payload.code;
-    if (statusCode && statusCode !== '00') {
-      logger.info(`[PAYOS_WEBHOOK] ignored providerOrderCode=${providerOrderCode} statusCode=${statusCode}`);
+    const rawStatus = String(data.status || '').toUpperCase();
+    if ((statusCode && statusCode !== '00') || (rawStatus && !['PAID', 'SUCCEEDED', 'SUCCESS', 'COMPLETED'].includes(rawStatus))) {
+      logger.info(`[PAYOS_WEBHOOK] ignored non-paid status providerOrderCode=${providerOrderCode} statusCode=${statusCode} status=${rawStatus}`);
       return { ok: true, ignored: true };
+    }
+
+    if (Number(paymentOrder.amount) !== Number(amount)) {
+      logger.warn(`[PAYOS_WEBHOOK] SUSPICIOUS_CALLBACK amount mismatch providerOrderCode=${providerOrderCode} expected=${paymentOrder.amount} got=${amount}`);
+      throw new AppError('Số tiền thanh toán không hợp lệ.', 400, ErrorCodes.INVALID_INPUT);
     }
 
     await this.confirmAndNotify({

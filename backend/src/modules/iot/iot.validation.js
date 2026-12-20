@@ -13,6 +13,7 @@ const pairingStatusQuerySchema = z.object({
 const heartbeatSchema = z.object({
   rssi: z.coerce.number().int().min(-127).max(20).optional().nullable(),
   ip: z.string().trim().max(64).optional().nullable(),
+  wifi_ssid: z.string().trim().max(64).optional().nullable(),
   free_heap: z.coerce.number().int().min(0).optional().nullable(),
   uptime_sec: z.coerce.number().int().min(0).optional().nullable(),
   firmware_version: z.string().trim().max(64).optional().nullable(),
@@ -40,11 +41,19 @@ const deviceHistoryQuerySchema = z.object({
     .transform((v) => v === 'true'),
 });
 
+const commandAckSchema = z.object({
+  success: z.boolean().default(true),
+  command: z.string().trim().min(1).max(64),
+  message: z.string().trim().max(255).optional().nullable(),
+  data: z.record(z.string(), z.any()).optional().nullable(),
+});
+
 module.exports = {
   registerDeviceSchema,
   pairingStatusQuerySchema,
   heartbeatSchema,
   scanTicketSchema,
   deviceHistoryQuerySchema,
+  commandAckSchema,
 };
 

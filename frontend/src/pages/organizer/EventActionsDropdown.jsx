@@ -9,6 +9,7 @@ import {
   ArchiveRestore,
   PlayCircle,
   PauseCircle,
+  CalendarClock,
   RotateCcw,
   AlertTriangle,
   Globe,
@@ -30,6 +31,7 @@ export function EventActionsDropdown({
   onEdit,
   onToggleHide,
   onToggleSales,
+  onReschedule,
   onWithdrawCancel,
   onCancel,
   onPublish,
@@ -63,6 +65,8 @@ export function EventActionsDropdown({
   const canEdit = includeEdit && !ended
 
   const eventPublicUrl = `/events/${event.slug || event.id}`
+  const defaultActionClass =
+    'text-slate-200 hover:text-white hover:bg-white/10 [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-[#F8F3EA]'
 
   // Build items list theo thứ bậc ưu tiên và trạng thái sự kiện
   const items = []
@@ -73,7 +77,7 @@ export function EventActionsDropdown({
       key: 'withdraw-cancel',
       label: isEnglish ? 'Withdraw cancellation request' : 'Hoàn tác yêu cầu hủy',
       icon: RotateCcw,
-      className: 'text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 [html.light_&]:text-amber-600 [html.light_&]:hover:bg-amber-50',
+      className: defaultActionClass,
       onClick: () => onWithdrawCancel && onWithdrawCancel(event),
     })
   } else if (isDraft) {
@@ -83,7 +87,7 @@ export function EventActionsDropdown({
         key: 'edit',
         label: isEnglish ? 'Edit Event' : 'Chỉnh sửa sự kiện',
         icon: Edit,
-        className: 'text-slate-200 hover:text-white hover:bg-white/10 [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-[#F8F3EA]',
+        className: defaultActionClass,
         onClick: () => {
           if (onEdit) onEdit(event)
           else navigate(`/organizer/events/${event.id}/edit`)
@@ -94,7 +98,7 @@ export function EventActionsDropdown({
       key: 'delete-draft',
       label: isEnglish ? 'Delete draft' : 'Xóa bản nháp',
       icon: Trash2,
-      className: 'text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 [html.light_&]:text-rose-600 [html.light_&]:hover:bg-rose-50',
+      className: defaultActionClass,
       onClick: () => onDelete && onDelete(event),
     })
   } else if (isPendingReview) {
@@ -104,7 +108,7 @@ export function EventActionsDropdown({
         key: 'edit',
         label: isEnglish ? 'Edit Event' : 'Chỉnh sửa sự kiện',
         icon: Edit,
-        className: 'text-slate-200 hover:text-white hover:bg-white/10 [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-[#F8F3EA]',
+        className: defaultActionClass,
         onClick: () => {
           if (onEdit) onEdit(event)
           else navigate(`/organizer/events/${event.id}/edit`)
@@ -115,7 +119,7 @@ export function EventActionsDropdown({
       key: 'view-public',
       label: isEnglish ? 'Preview event' : 'Xem trước sự kiện',
       icon: ExternalLink,
-      className: 'text-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10 [html.light_&]:text-cyan-600 [html.light_&]:hover:bg-cyan-50',
+      className: defaultActionClass,
       onClick: () => window.open(eventPublicUrl, '_blank'),
     })
   } else if (isApprovedAwaitingPublish) {
@@ -124,7 +128,7 @@ export function EventActionsDropdown({
       key: 'publish',
       label: isEnglish ? 'Publish event' : 'Xuất bản sự kiện',
       icon: Globe,
-      className: 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 [html.light_&]:text-emerald-600 [html.light_&]:hover:bg-emerald-50',
+      className: defaultActionClass,
       onClick: () => onPublish && onPublish(event),
     })
     if (canEdit) {
@@ -132,7 +136,7 @@ export function EventActionsDropdown({
         key: 'edit',
         label: isEnglish ? 'Edit Event' : 'Chỉnh sửa sự kiện',
         icon: Edit,
-        className: 'text-slate-200 hover:text-white hover:bg-white/10 [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-[#F8F3EA]',
+        className: defaultActionClass,
         onClick: () => {
           if (onEdit) onEdit(event)
           else navigate(`/organizer/events/${event.id}/edit`)
@@ -143,7 +147,7 @@ export function EventActionsDropdown({
       key: 'view-public',
       label: isEnglish ? 'View event page' : 'Xem trang sự kiện',
       icon: ExternalLink,
-      className: 'text-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10 [html.light_&]:text-cyan-600 [html.light_&]:hover:bg-cyan-50',
+      className: defaultActionClass,
       onClick: () => window.open(eventPublicUrl, '_blank'),
     })
   } else if (ended) {
@@ -152,28 +156,28 @@ export function EventActionsDropdown({
       key: 'reports',
       label: isEnglish ? 'Revenue & ticket report' : 'Báo cáo doanh thu & vé',
       icon: BarChart3,
-      className: 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 [html.light_&]:text-emerald-600 [html.light_&]:hover:bg-emerald-50',
+      className: defaultActionClass,
       onClick: () => navigate(`/organizer/ticket-sales?eventId=${event.id}`),
     })
     items.push({
       key: 'attendees',
       label: isEnglish ? 'Attendees list' : 'Danh sách người tham gia',
       icon: Users,
-      className: 'text-sky-400 hover:text-sky-300 hover:bg-sky-500/10 [html.light_&]:text-sky-600 [html.light_&]:hover:bg-sky-50',
+      className: defaultActionClass,
       onClick: () => navigate(`/organizer/attendees?eventId=${event.id}`),
     })
     items.push({
       key: 'checkin',
       label: isEnglish ? 'Check-in statistics' : 'Thống kê Check-in',
       icon: QrCode,
-      className: 'text-purple-400 hover:text-purple-300 hover:bg-purple-500/10 [html.light_&]:text-purple-600 [html.light_&]:hover:bg-purple-50',
+      className: defaultActionClass,
       onClick: () => navigate(`/organizer/checkin-dashboard?eventId=${event.id}`),
     })
     items.push({
       key: 'view-public',
       label: isEnglish ? 'View event page' : 'Xem trang sự kiện',
       icon: ExternalLink,
-      className: 'text-slate-300 hover:text-white hover:bg-white/10 [html.light_&]:text-slate-700 [html.light_&]:hover:bg-[#F8F3EA]',
+      className: defaultActionClass,
       onClick: () => window.open(eventPublicUrl, '_blank'),
     })
   } else if (isCancelled) {
@@ -182,14 +186,14 @@ export function EventActionsDropdown({
       key: 'orders',
       label: isEnglish ? 'Orders list' : 'Danh sách đơn hàng',
       icon: Users,
-      className: 'text-sky-400 hover:text-sky-300 hover:bg-sky-500/10 [html.light_&]:text-sky-600 [html.light_&]:hover:bg-sky-50',
+      className: defaultActionClass,
       onClick: () => navigate(`/organizer/orders?eventId=${event.id}`),
     })
     items.push({
       key: 'view-public',
       label: isEnglish ? 'View event page' : 'Xem trang sự kiện',
       icon: ExternalLink,
-      className: 'text-slate-300 hover:text-white hover:bg-white/10 [html.light_&]:text-slate-700 [html.light_&]:hover:bg-[#F8F3EA]',
+      className: defaultActionClass,
       onClick: () => window.open(eventPublicUrl, '_blank'),
     })
   } else if (isSuspended) {
@@ -199,7 +203,7 @@ export function EventActionsDropdown({
         key: 'edit',
         label: isEnglish ? 'Edit Event' : 'Chỉnh sửa sự kiện',
         icon: Edit,
-        className: 'text-slate-200 hover:text-white hover:bg-white/10 [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-[#F8F3EA]',
+        className: defaultActionClass,
         onClick: () => {
           if (onEdit) onEdit(event)
           else navigate(`/organizer/events/${event.id}/edit`)
@@ -210,7 +214,7 @@ export function EventActionsDropdown({
       key: 'view-public',
       label: isEnglish ? 'View event page' : 'Xem trang sự kiện',
       icon: ExternalLink,
-      className: 'text-slate-300 hover:text-white hover:bg-white/10 [html.light_&]:text-slate-700 [html.light_&]:hover:bg-[#F8F3EA]',
+      className: defaultActionClass,
       onClick: () => window.open(eventPublicUrl, '_blank'),
     })
   } else if (isLive) {
@@ -220,7 +224,7 @@ export function EventActionsDropdown({
         key: 'edit',
         label: isEnglish ? 'Edit Event' : 'Chỉnh sửa sự kiện',
         icon: Edit,
-        className: 'text-slate-200 hover:text-white hover:bg-white/10 [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-[#F8F3EA]',
+        className: defaultActionClass,
         onClick: () => {
           if (onEdit) onEdit(event)
           else navigate(`/organizer/events/${event.id}/edit`)
@@ -235,9 +239,7 @@ export function EventActionsDropdown({
         ? (isEnglish ? 'Unhide event' : 'Hiện lại sự kiện')
         : (isEnglish ? 'Hide event' : 'Tạm ẩn sự kiện'),
       icon: isHidden ? ArchiveRestore : Archive,
-      className: isHidden
-        ? 'text-primary hover:text-primary-hover hover:bg-primary/10 [html.light_&]:text-[#C99A47] [html.light_&]:hover:bg-[#FAF4EB]'
-        : 'text-slate-200 hover:text-white hover:bg-white/10 [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-[#F8F3EA]',
+      className: defaultActionClass,
       onClick: () => onToggleHide && onToggleHide(event),
     })
 
@@ -248,9 +250,7 @@ export function EventActionsDropdown({
         ? (isEnglish ? 'Resume ticket sales' : 'Mở bán lại vé')
         : (isEnglish ? 'Pause ticket sales' : 'Tạm dừng bán vé'),
       icon: isPaused ? PlayCircle : PauseCircle,
-      className: isPaused
-        ? 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 [html.light_&]:text-emerald-600 [html.light_&]:hover:bg-emerald-50'
-        : 'text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 [html.light_&]:text-amber-600 [html.light_&]:hover:bg-amber-50',
+      className: defaultActionClass,
       onClick: () => {
         if (isPaused && isHidden) {
           toast.warning(
@@ -264,12 +264,23 @@ export function EventActionsDropdown({
       },
     })
 
+    // Dời lịch sự kiện (gần Tạm dừng bán vé và Yêu cầu hủy sự kiện)
+    if (onReschedule) {
+      items.push({
+        key: 'reschedule',
+        label: isEnglish ? 'Reschedule Event' : 'Dời lịch sự kiện',
+        icon: CalendarClock,
+        className: defaultActionClass,
+        onClick: () => onReschedule(event),
+      })
+    }
+
     // Báo cáo bán vé
     items.push({
       key: 'reports',
       label: isEnglish ? 'Revenue & ticket report' : 'Báo cáo doanh thu & vé',
       icon: BarChart3,
-      className: 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 [html.light_&]:text-emerald-600 [html.light_&]:hover:bg-emerald-50',
+      className: defaultActionClass,
       onClick: () => navigate(`/organizer/ticket-sales?eventId=${event.id}`),
     })
 
@@ -278,7 +289,7 @@ export function EventActionsDropdown({
       key: 'attendees',
       label: isEnglish ? 'Attendees list' : 'Danh sách người tham gia',
       icon: Users,
-      className: 'text-sky-400 hover:text-sky-300 hover:bg-sky-500/10 [html.light_&]:text-sky-600 [html.light_&]:hover:bg-sky-50',
+      className: defaultActionClass,
       onClick: () => navigate(`/organizer/attendees?eventId=${event.id}`),
     })
 
@@ -287,7 +298,7 @@ export function EventActionsDropdown({
       key: 'view-public',
       label: isEnglish ? 'View event page' : 'Xem trang sự kiện',
       icon: ExternalLink,
-      className: 'text-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10 [html.light_&]:text-cyan-600 [html.light_&]:hover:bg-cyan-50',
+      className: defaultActionClass,
       onClick: () => window.open(eventPublicUrl, '_blank'),
     })
 

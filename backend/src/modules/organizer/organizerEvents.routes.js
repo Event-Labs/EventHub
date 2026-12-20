@@ -1,6 +1,7 @@
 const express = require('express');
 const multer = require('multer');
 const organizerEventsController = require('./organizerEvents.controller');
+const reschedulingController = require('../rescheduling/rescheduling.controller');
 const { protect, authorize } = require('../../middlewares/auth.middleware');
 
 const upload = multer({
@@ -39,6 +40,11 @@ router.post('/:eventId/hide', organizerEventsController.hideEvent);
 router.post('/:eventId/unhide', organizerEventsController.unhideEvent);
 router.post('/:eventId/sales/pause', organizerEventsController.pauseSales);
 router.post('/:eventId/sales/resume', organizerEventsController.resumeSales);
+router.get('/:eventId/reschedule-context', reschedulingController.getOrganizerContext);
+router.get('/:eventId/reschedule-requests', reschedulingController.listOrganizerRequests);
+router.post('/:eventId/reschedule-requests', reschedulingController.submitRequest);
+router.post('/:eventId/reschedule-requests/:requestId/reopen-sales', reschedulingController.reopenSales);
+router.post('/:eventId/sessions/:sessionId/reschedule-compatibility', reschedulingController.checkCompatibility);
 router.get('/:eventId/refund-worklist', organizerEventsController.getRefundWorklist);
 router.post('/:eventId/refund-worklist/mark-submitted', organizerEventsController.markRefundsSubmitted);
 router.post('/:eventId/sessions', organizerEventsController.addSession);

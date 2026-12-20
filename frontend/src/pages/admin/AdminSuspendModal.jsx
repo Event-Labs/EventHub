@@ -23,7 +23,7 @@ export function AdminSuspendModal({ event, onConfirm, onClose, loading }) {
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl border border-rose-500/30 bg-[#0b1329] p-6 shadow-2xl shadow-black/90 text-white [html.light_&]:bg-white [html.light_&]:border-rose-200 [html.light_&]:text-[#0D1B2A] [html.light_&]:shadow-xl">
+      <div className="w-full max-w-xl rounded-2xl border border-rose-500/30 bg-[#0b1329] p-6 sm:p-7 shadow-2xl shadow-black/90 text-white [html.light_&]:bg-white [html.light_&]:border-rose-200 [html.light_&]:text-[#0D1B2A] [html.light_&]:shadow-xl">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-rose-500/20 text-rose-400 border border-rose-500/30 [html.light_&]:bg-rose-50 [html.light_&]:text-rose-600 [html.light_&]:border-rose-200">
@@ -93,11 +93,11 @@ export function AdminSuspendModal({ event, onConfirm, onClose, loading }) {
             <button
               type="submit"
               disabled={loading}
-              className="flex-1 rounded-full bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-rose-900/40 transition hover:bg-rose-500 disabled:opacity-50"
+              className="flex-1 rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] px-4 py-2.5 text-xs font-black text-[#0D1B2A] shadow-lg shadow-[#C99A47]/30 border border-[#E6C17A]/40 transition hover:brightness-110 active:scale-95 disabled:opacity-50 cursor-pointer"
             >
               {loading ? (
                 <span className="flex items-center justify-center gap-2">
-                  <span className="size-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                  <span className="size-3.5 animate-spin rounded-full border-2 border-[#0D1B2A] border-t-transparent" />
                   Đang xử lý...
                 </span>
               ) : (

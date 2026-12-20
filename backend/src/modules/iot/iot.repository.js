@@ -398,6 +398,7 @@ class IotRepository {
       assignedEventId = null,
       assignedGateId = null,
       assignedGate = null,
+      hideMac = false,
     } = {},
   ) {
     const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
@@ -464,7 +465,7 @@ class IotRepository {
             CASE
               WHEN l.source = 'STAFF' OR (l.device_id IS NULL AND l.staff_id IS NOT NULL)
                 THEN COALESCE(staff_u.full_name, staff_u.email, 'Staff')
-              ELSE COALESCE(dev.name, dev.mac_address)
+              ELSE ${hideMac ? "COALESCE(NULLIF(TRIM(dev.name), ''), 'Thiết bị IoT')" : 'COALESCE(dev.name, dev.mac_address)'}
             END AS actor_name,
             COALESCE(lg.name, l.gate_name, deg.name, dev.assigned_gate, log_es_gate.name, log_es.gate) AS gate_name,
             COALESCE(l.event_id, dev.assigned_event_id) AS event_id,
@@ -475,16 +476,24 @@ class IotRepository {
             l.result,
             l.success,
             l.message,
-            COALESCE(l.attendee_name, t.attendee_name, o.buyer_name) AS attendee_name,
-            COALESCE(t.attendee_email, o.buyer_email) AS attendee_email,
+            COALESCE(l.attendee_name, t.attendee_name, o.buyer_name, buyer_user.full_name) AS attendee_name,
+            COALESCE(t.attendee_email, o.buyer_email, buyer_user.email) AS attendee_email,
+            COALESCE(o.buyer_phone, buyer_user.phone) AS buyer_phone,
+            t.status AS ticket_status,
+            o.order_code,
             tt.name AS ticket_type_name,
+            tt.price AS ticket_price,
+            sess.session_name,
+            sess.start_time AS session_start_time,
             CASE
               WHEN s.row_label IS NOT NULL OR s.seat_number IS NOT NULL
                 THEN CONCAT(COALESCE(s.row_label, ''), COALESCE(s.seat_number::text, ''))
               ELSE NULL
             END AS seat_label,
             e.title AS event_title,
+            e.title AS event_name,
             e.slug AS event_code,
+            t.checked_in_at,
             l.scanned_at
           FROM checkin_device_logs l
           LEFT JOIN checkin_devices dev ON dev.id = l.device_id
@@ -493,11 +502,13 @@ class IotRepository {
           LEFT JOIN event_gates log_es_gate ON log_es_gate.id = log_es.gate_id
           LEFT JOIN event_gates deg ON deg.id = dev.assigned_gate_id
           LEFT JOIN event_gates lg ON lg.id = l.gate_id
-          LEFT JOIN events e ON e.id = COALESCE(l.event_id, dev.assigned_event_id)
           LEFT JOIN tickets t ON t.id = l.ticket_id
+          LEFT JOIN events e ON e.id = COALESCE(l.event_id, t.event_id, dev.assigned_event_id)
+          LEFT JOIN event_sessions sess ON sess.id = t.event_session_id
           LEFT JOIN ticket_types tt ON tt.id = t.ticket_type_id
           LEFT JOIN order_items oi ON oi.id = t.order_item_id
           LEFT JOIN orders o ON o.id = oi.order_id
+          LEFT JOIN users buyer_user ON buyer_user.id = o.user_id
           LEFT JOIN session_seats ss ON ss.id = COALESCE(t.session_seat_id, oi.session_seat_id)
           LEFT JOIN seats s ON s.id = ss.seat_id
           WHERE l.device_id = $1
@@ -525,19 +536,28 @@ class IotRepository {
             'OK'::varchar AS result,
             true AS success,
             ('Staff check-in: ' || COALESCE(u.full_name, u.email, 'Staff'))::varchar AS message,
-            COALESCE(t.attendee_name, o.buyer_name) AS attendee_name,
-            COALESCE(t.attendee_email, o.buyer_email) AS attendee_email,
+            COALESCE(t.attendee_name, o.buyer_name, buyer_user.full_name) AS attendee_name,
+            COALESCE(t.attendee_email, o.buyer_email, buyer_user.email) AS attendee_email,
+            COALESCE(o.buyer_phone, buyer_user.phone) AS buyer_phone,
+            t.status AS ticket_status,
+            o.order_code,
             tt.name AS ticket_type_name,
+            tt.price AS ticket_price,
+            sess.session_name,
+            sess.start_time AS session_start_time,
             CASE
               WHEN s.row_label IS NOT NULL OR s.seat_number IS NOT NULL
                 THEN CONCAT(COALESCE(s.row_label, ''), COALESCE(s.seat_number::text, ''))
               ELSE NULL
             END AS seat_label,
             e.title AS event_title,
+            e.title AS event_name,
             e.slug AS event_code,
+            t.checked_in_at,
             COALESCE(t.checked_in_at, t.created_at) AS scanned_at
           FROM tickets t
           JOIN events e ON e.id = t.event_id
+          LEFT JOIN event_sessions sess ON sess.id = t.event_session_id
           LEFT JOIN users u ON u.id = t.checked_in_by
           LEFT JOIN event_staffs es ON es.event_id = t.event_id AND es.staff_id = t.checked_in_by
           LEFT JOIN event_gates esg ON esg.id = es.gate_id
@@ -545,6 +565,7 @@ class IotRepository {
           LEFT JOIN ticket_types tt ON tt.id = t.ticket_type_id
           LEFT JOIN order_items oi ON oi.id = t.order_item_id
           LEFT JOIN orders o ON o.id = oi.order_id
+          LEFT JOIN users buyer_user ON buyer_user.id = o.user_id
           LEFT JOIN session_seats ss ON ss.id = COALESCE(t.session_seat_id, oi.session_seat_id)
           LEFT JOIN seats s ON s.id = ss.seat_id
           WHERE t.event_id = $2::uuid
@@ -638,7 +659,7 @@ class IotRepository {
         l.id,
         l.device_id,
         'IOT'::text AS source,
-        COALESCE(dev.name, dev.mac_address) AS actor_name,
+        ${hideMac ? "COALESCE(NULLIF(TRIM(dev.name), ''), 'Thiết bị IoT')" : 'COALESCE(dev.name, dev.mac_address)'} AS actor_name,
         COALESCE(lg.name, l.gate_name, deg.name, dev.assigned_gate) AS gate_name,
         l.event_id,
         l.ticket_id,
@@ -648,26 +669,36 @@ class IotRepository {
         l.result,
         l.success,
         l.message,
-        COALESCE(l.attendee_name, t.attendee_name, o.buyer_name) AS attendee_name,
-        COALESCE(t.attendee_email, o.buyer_email) AS attendee_email,
+        COALESCE(l.attendee_name, t.attendee_name, o.buyer_name, buyer_user.full_name) AS attendee_name,
+        COALESCE(t.attendee_email, o.buyer_email, buyer_user.email) AS attendee_email,
+        COALESCE(o.buyer_phone, buyer_user.phone) AS buyer_phone,
+        t.status AS ticket_status,
+        o.order_code,
         tt.name AS ticket_type_name,
+        tt.price AS ticket_price,
+        sess.session_name,
+        sess.start_time AS session_start_time,
         CASE
           WHEN s.row_label IS NOT NULL OR s.seat_number IS NOT NULL
             THEN CONCAT(COALESCE(s.row_label, ''), COALESCE(s.seat_number::text, ''))
           ELSE NULL
         END AS seat_label,
         e.title AS event_title,
+        e.title AS event_name,
         e.slug AS event_code,
+        t.checked_in_at,
         l.scanned_at
       FROM checkin_device_logs l
       LEFT JOIN checkin_devices dev ON dev.id = l.device_id
       LEFT JOIN event_gates deg ON deg.id = dev.assigned_gate_id
       LEFT JOIN event_gates lg ON lg.id = l.gate_id
-      LEFT JOIN events e ON e.id = l.event_id
       LEFT JOIN tickets t ON t.id = l.ticket_id
+      LEFT JOIN events e ON e.id = COALESCE(l.event_id, t.event_id, dev.assigned_event_id)
+      LEFT JOIN event_sessions sess ON sess.id = t.event_session_id
       LEFT JOIN ticket_types tt ON tt.id = t.ticket_type_id
       LEFT JOIN order_items oi ON oi.id = t.order_item_id
       LEFT JOIN orders o ON o.id = oi.order_id
+      LEFT JOIN users buyer_user ON buyer_user.id = o.user_id
       LEFT JOIN session_seats ss ON ss.id = COALESCE(t.session_seat_id, oi.session_seat_id)
       LEFT JOIN seats s ON s.id = ss.seat_id
       ${whereClause}
@@ -697,6 +728,7 @@ class IotRepository {
       assignedEventId = null,
       assignedGateId = null,
       assignedGate = null,
+      hideMac = false,
     } = {},
   ) {
     const useSharedGate = Boolean(

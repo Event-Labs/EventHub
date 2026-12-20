@@ -18,7 +18,7 @@ describe('EventHub AI Chatbot Multi-Scenario Test Matrix', () => {
     min_price: 50000,
     venue_name: 'Công viên APEC',
     city: 'Đà Nẵng',
-    sessions: [{ id: 'sess-porsche-1', start_time: '2026-07-22T00:50:00Z' }],
+    sessions: [{ id: 'sess-porsche-1', start_time: '2028-07-22T00:50:00Z' }],
     ticket_types: [
       { id: 'tt-porsche-1', name: 'Khu vực 1', price: 50000, is_seated: true, available_quantity: 90 },
       { id: 'tt-porsche-2', name: 'Khu vực 2', price: 100000, is_seated: true, available_quantity: 90 }
@@ -38,7 +38,7 @@ describe('EventHub AI Chatbot Multi-Scenario Test Matrix', () => {
     min_price: 350000,
     venue_name: 'Trung tâm Hội nghị Quốc gia',
     city: 'Hà Nội',
-    sessions: [{ id: 'sess-hd-1', start_time: '2026-09-05T19:00:00Z' }],
+    sessions: [{ id: 'sess-hd-1', start_time: '2028-09-05T19:00:00Z' }],
     ticket_types: [
       { id: 'tt-hd-std', name: 'Hạng Tiêu Chuẩn', price: 350000, is_seated: true, available_quantity: 120 },
       { id: 'tt-hd-vip', name: 'Hạng VIP', price: 750000, is_seated: true, available_quantity: 50 }
@@ -58,7 +58,7 @@ describe('EventHub AI Chatbot Multi-Scenario Test Matrix', () => {
     min_price: 0,
     venue_name: 'Garden Art Studio',
     city: 'TP.HCM',
-    sessions: [{ id: 'sess-terra-1', start_time: '2026-11-20T09:00:00Z' }],
+    sessions: [{ id: 'sess-terra-1', start_time: '2028-11-20T09:00:00Z' }],
     ticket_types: [
       { id: 'tt-terra-free', name: 'Vé Miễn Phí', price: 0, is_seated: false, available_quantity: 30 }
     ],

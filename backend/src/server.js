@@ -23,6 +23,7 @@ const { startNotificationScheduler } = require('./modules/notifications/notifica
 const { startAutoReviewScheduler } = require('./modules/admin/autoReview.scheduler');
 const { startEventLifecycleScheduler } = require('./modules/events/eventLifecycle.scheduler');
 const { startTicketHoldExpirationWorker, stopTicketHoldExpirationWorker } = require('./modules/events/ticketHoldExpiration.worker');
+const { startPaymentReconciliationWorker, stopPaymentReconciliationWorker } = require('./modules/payments/paymentReconciliation.worker');
 const admissionWorker = require('./modules/waiting-room/waitingRoom.worker');
 
 const startServer = async () => {
@@ -31,8 +32,8 @@ const startServer = async () => {
         await pool.query('SELECT NOW()');
         logger.info('Database connection verified');
 
-        // 2. Connect to Redis (non-blocking)
-        connectRedis().catch(err => logger.error('Initial Redis connection failed:', err));
+        // 2. Connect to Redis (non-blocking, with startup timeout guard)
+        const redisInitPromise = connectRedis().catch(err => logger.error('Initial Redis connection failed:', err));
 
         // 3. Start Server immediately
         const server = app.listen(env.PORT, () => {
@@ -42,7 +43,12 @@ const startServer = async () => {
             startAutoReviewScheduler();
             startEventLifecycleScheduler();
             startTicketHoldExpirationWorker();
-            admissionWorker.start();
+            startPaymentReconciliationWorker();
+            redisInitPromise.finally(() => {
+                admissionWorker.bootstrapFromDatabase().catch((err) =>
+                    logger.warn(`[AdmissionWorker] On-demand bootstrap failed: ${err.message}`)
+                );
+            });
         });
 
         // Handle graceful shutdown
@@ -50,6 +56,7 @@ const startServer = async () => {
             logger.info('Shutting down gracefully...');
             admissionWorker.stop();
             stopTicketHoldExpirationWorker();
+            stopPaymentReconciliationWorker();
             server.close(async () => {
                 await pool.end();
                 logger.info('Closed all database connections');

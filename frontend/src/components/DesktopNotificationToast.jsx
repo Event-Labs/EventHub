@@ -94,6 +94,11 @@ function getRoleBadge(targetRole) {
 }
 
 function resolveNotificationPageUrl(notification) {
+  const actionUrl = notification?.metadata?.action_url
+  if (typeof actionUrl === 'string' && actionUrl.startsWith('/')) {
+    return actionUrl
+  }
+
   const targetRole = String(notification?.target_role || '').trim().toUpperCase()
   const hash = notification?.id ? `#notification-${notification.id}` : ''
 

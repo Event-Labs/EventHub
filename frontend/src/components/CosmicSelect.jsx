@@ -45,6 +45,7 @@ export function CosmicSelect({
     return {
       value: opt.value,
       label: typeof rawLabel === 'string' ? t(rawLabel) : rawLabel,
+      disabled: Boolean(opt.disabled),
       tone: opt.tone,
       badge: opt.badge,
     }
@@ -226,15 +227,20 @@ export function CosmicSelect({
                   <button
                     key={String(opt.value)}
                     type="button"
-                    onClick={() => handleSelect(opt.value)}
+                    disabled={opt.disabled}
+                    onClick={() => {
+                      if (!opt.disabled) handleSelect(opt.value)
+                    }}
                     className={`flex w-full items-center justify-between gap-3 text-left transition-all ${
                       isSmall
                         ? 'rounded-lg px-2.5 py-1.5 text-xs'
                         : 'rounded-xl px-3 py-2 text-sm'
                     } ${
-                      isSelected
-                        ? 'border border-[#C99A47]/45 bg-gradient-to-r from-[#C99A47]/20 via-[#E6C17A]/15 to-[#C99A47]/20 font-bold text-[#E6C17A] shadow-sm [html.light_&]:bg-[#FAF4EB] [html.light_&]:border-[#C99A47]/50 [html.light_&]:text-[#0D1B2A]'
-                        : 'border border-transparent font-medium text-slate-300 hover:bg-white/10 hover:text-white [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-amber-50/80 [html.light_&]:hover:text-[#0D1B2A]'
+                      opt.disabled
+                        ? 'cursor-not-allowed border border-transparent font-medium text-slate-500 opacity-60 [html.light_&]:text-slate-400'
+                        : isSelected
+                          ? 'border border-[#C99A47]/45 bg-gradient-to-r from-[#C99A47]/20 via-[#E6C17A]/15 to-[#C99A47]/20 font-bold text-[#E6C17A] shadow-sm [html.light_&]:bg-[#FAF4EB] [html.light_&]:border-[#C99A47]/50 [html.light_&]:text-[#0D1B2A]'
+                          : 'border border-transparent font-medium text-slate-300 hover:bg-white/10 hover:text-white [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-amber-50/80 [html.light_&]:hover:text-[#0D1B2A]'
                     }`}
                   >
                     <span className="truncate flex-1" title={opt.label}>

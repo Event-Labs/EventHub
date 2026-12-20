@@ -75,15 +75,34 @@ async function runExpirationSweep() {
       [expiredSessionIds],
     );
 
-    // 4. Expire PENDING orders that exceeded expired_at
+    // 4. Expire PENDING orders that exceeded expired_at (skip orders with PAID/RECONCILING payments or locked by confirmPayment)
     const expiredOrdersRes = await client.query(
       `
-      WITH expired_orders AS (
+      WITH lockable_orders AS (
+        SELECT o.id
+        FROM orders o
+        WHERE o.status = 'PENDING'
+          AND o.expired_at <= NOW()
+          AND NOT EXISTS (
+            SELECT 1 FROM payment_orders po
+            WHERE po.order_id = o.id
+              AND po.status IN ('PAID', 'RECONCILING')
+          )
+        FOR UPDATE OF o SKIP LOCKED
+      ),
+      expired_orders AS (
         UPDATE orders
         SET status = 'EXPIRED', updated_at = NOW()
-        WHERE status = 'PENDING'
-          AND expired_at <= NOW()
+        WHERE id IN (SELECT id FROM lockable_orders)
         RETURNING id
+      ),
+      expired_payment_orders AS (
+        UPDATE payment_orders po
+        SET status = 'EXPIRED', updated_at = NOW()
+        FROM expired_orders eo
+        WHERE po.order_id = eo.id
+          AND po.status = 'PENDING'
+        RETURNING po.id
       ),
       freed_order_seats AS (
         UPDATE session_seats ss

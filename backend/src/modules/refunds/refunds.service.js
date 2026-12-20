@@ -454,7 +454,18 @@ class RefundsService {
 
         const seatToRelease = lockedTicket?.session_seat_id || lockedRefund.session_seat_id;
         if (seatToRelease) {
-          await refundsRepository.releaseSessionSeat(seatToRelease, lockedRefund.order_id, client);
+          // Only release seat back to AVAILABLE if its seat belongs to the session's current seat_map
+          const { rows: [seatCheck] } = await client.query(
+            `SELECT ss.id
+             FROM session_seats ss
+             JOIN event_sessions es ON es.id = ss.event_session_id
+             JOIN seats s ON s.id = ss.seat_id
+             WHERE ss.id = $1 AND (es.seat_map_id IS NULL OR s.seat_map_id = es.seat_map_id)`,
+            [seatToRelease],
+          );
+          if (seatCheck) {
+            await refundsRepository.releaseSessionSeat(seatToRelease, lockedRefund.order_id, client);
+          }
         }
 
         if (lockedTicket?.order_item_id) {
@@ -580,6 +591,20 @@ class RefundsService {
       client,
     );
 
+    if (lockedRefund.reschedule_request_id) {
+      try {
+        const reschedulingService = require('../rescheduling/rescheduling.service');
+        await reschedulingService.syncRescheduleStatusInTx(
+          client,
+          lockedRefund.reschedule_request_id,
+          details.reviewerId || null,
+          details.actorRole || 'SYSTEM',
+        );
+      } catch (syncErr) {
+        logger.warn(`[RESCHEDULE_SYNC_AFTER_REFUND_ERR] ${syncErr.message}`);
+      }
+    }
+
     return { refund: updated, alreadyFinalized: false };
   }
 
@@ -630,6 +655,13 @@ class RefundsService {
       // Case 1: Organizer REJECTS Request
       // ─────────────────────────────────────────────────────────────
       if (action === 'REJECT') {
+        if (refund.refund_origin === 'EVENT_RESCHEDULED' || refund.reschedule_request_id) {
+          throw new AppError(
+            'Không thể từ chối yêu cầu hoàn tiền phát sinh từ dời lịch sự kiện.',
+            400,
+            ErrorCodes.INVALID_INPUT,
+          );
+        }
         if (!['PENDING', 'FAILED', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING'].includes(refund.status)) {
           throw new AppError(
             'Yêu cầu này đã được xử lý bởi người dùng khác hoặc đã hoàn tất.',
@@ -683,6 +715,15 @@ class RefundsService {
             `UPDATE orders SET status = $1, updated_at = now() WHERE id = $2 AND status = 'REFUND_REQUESTED'`,
             [targetStatus, refund.order_id],
           );
+        }
+
+        if (refund.reschedule_request_id) {
+          try {
+            const reschedulingService = require('../rescheduling/rescheduling.service');
+            await reschedulingService.syncRescheduleStatusInTx(client, refund.reschedule_request_id, reviewerId, userRole);
+          } catch (syncErr) {
+            logger.warn(`[RESCHEDULE_SYNC_AFTER_REJECT_ERR] ${syncErr.message}`);
+          }
         }
 
         await client.query('COMMIT');
@@ -1316,6 +1357,8 @@ class RefundsService {
       processed_by_id: row.processed_by_id,
       execution_mode: row.execution_mode,
       refund_destination_source: row.refund_destination_source,
+      reschedule_request_id: row.reschedule_request_id || null,
+      refund_origin: row.refund_origin || 'CUSTOMER_STANDARD',
       customer_confirmed_bank_at: row.customer_confirmed_bank_at,
       auto_closed_at: row.auto_closed_at,
       order_ticket_count: row.order_ticket_count ? Number(row.order_ticket_count) : 1,

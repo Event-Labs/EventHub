@@ -10,6 +10,7 @@ const registerLimiter = createRateLimiter(60 * 60 * 1000, 5, 'Too many accounts 
 const tokenLimiter = createRateLimiter(60 * 60 * 1000, 3, 'Too many requests, please try again after an hour.');
 const verifyActionLimiter = createRateLimiter(15 * 60 * 1000, 15, 'Too many verification attempts, please try again after 15 minutes.');
 
+router.get('/captcha-config', authController.getCaptchaConfig);
 router.post('/register', registerLimiter, authController.register);
 router.post('/login', authLimiter, authController.login);
 router.post('/verify-login-otp', authLimiter, authController.verifyLoginOtp);

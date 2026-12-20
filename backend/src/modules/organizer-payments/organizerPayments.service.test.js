@@ -115,22 +115,45 @@ describe('OrganizerPaymentsService - Security & Encryption Suite', () => {
     });
 
     it('testConnection trả toPublicChannel không lộ field cấm', async () => {
+      const encApi = fieldCrypto.encrypt(secretApiKey, mockOrganizerId, 'payos_api_key');
+      const encChecksum = fieldCrypto.encrypt(secretChecksum, mockOrganizerId, 'payos_checksum_key');
+
       organizerPaymentsRepository.findChannelByOrganizerId.mockResolvedValue({
         id: 'channel-1',
         organizer_id: mockOrganizerId,
-        api_key_encrypted: 'enc.test.key',
+        client_id: 'client-test-id',
+        api_key_encrypted: encApi,
+        checksum_key_encrypted: encChecksum,
         status: 'PENDING',
       });
+      axios.get = jest.fn().mockResolvedValue({
+        status: 200,
+        data: { code: '101', desc: 'Không tồn tại thông tin thanh toán' },
+      });
+      axios.post = jest
+        .fn()
+        .mockResolvedValueOnce({
+          status: 200,
+          data: { code: '00', data: { checkoutUrl: 'https://pay.payos.vn/web/test' } },
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          data: { code: '00' },
+        });
       organizerPaymentsRepository.updateChannelStatus.mockResolvedValue({
         id: 'channel-1',
         organizer_id: mockOrganizerId,
+        client_id: 'client-test-id',
         status: 'ACTIVE',
-        api_key_encrypted: 'enc.test.key',
+        api_key_encrypted: encApi,
+        checksum_key_encrypted: encChecksum,
       });
 
       const res = await organizerPaymentsService.testConnection(mockUserId);
-      assertNoSensitiveData(res, [secretApiKey]);
+      assertNoSensitiveData(res, [secretApiKey, secretChecksum]);
       expect(res.status).toBe('ACTIVE');
+      expect(axios.get).toHaveBeenCalledTimes(1);
+      expect(axios.post).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -300,6 +323,137 @@ describe('OrganizerPaymentsService - Security & Encryption Suite', () => {
       expect(creds.checksumKey).toBe(secretChecksum);
       expect(creds.bankAccountNumber).toBe(secretBankAccount);
       expect(creds.payout.apiKey).toBe(secretApiKey);
+    });
+  });
+
+  describe('5. Inbound PayOS Connection Verification', () => {
+    it('từ chối khi Client ID hoặc API Key sai (HTTP 401 từ PayOS) và không cập nhật ACTIVE', async () => {
+      const encApi = fieldCrypto.encrypt(secretApiKey, mockOrganizerId, 'payos_api_key');
+      const encChecksum = fieldCrypto.encrypt(secretChecksum, mockOrganizerId, 'payos_checksum_key');
+
+      organizerPaymentsRepository.findChannelByOrganizerId.mockResolvedValue({
+        id: 'channel-1',
+        organizer_id: mockOrganizerId,
+        client_id: 'wrong-client-id',
+        api_key_encrypted: encApi,
+        checksum_key_encrypted: encChecksum,
+        status: 'PENDING',
+      });
+      axios.get = jest.fn().mockResolvedValue({
+        status: 401,
+        data: { code: '401', desc: 'Unauthorized' },
+      });
+
+      await expect(organizerPaymentsService.testConnection(mockUserId)).rejects.toThrow(
+        'Client ID hoặc API Key không chính xác',
+      );
+      expect(organizerPaymentsRepository.updateChannelStatus).not.toHaveBeenCalled();
+      expect(organizerPaymentsRepository.upsertChannel).not.toHaveBeenCalled();
+    });
+
+    it('từ chối khi Checksum Key sai (PayOS trả mã 20 / chữ ký không hợp lệ) và không cập nhật ACTIVE', async () => {
+      const encApi = fieldCrypto.encrypt(secretApiKey, mockOrganizerId, 'payos_api_key');
+      const encChecksum = fieldCrypto.encrypt(secretChecksum, mockOrganizerId, 'payos_checksum_key');
+
+      organizerPaymentsRepository.findChannelByOrganizerId.mockResolvedValue({
+        id: 'channel-1',
+        organizer_id: mockOrganizerId,
+        client_id: 'valid-client-id',
+        api_key_encrypted: encApi,
+        checksum_key_encrypted: encChecksum,
+        status: 'PENDING',
+      });
+      axios.get = jest.fn().mockResolvedValue({
+        status: 200,
+        data: { code: '101', desc: 'Không tồn tại thông tin thanh toán' },
+      });
+      axios.post = jest.fn().mockResolvedValue({
+        status: 200,
+        data: { code: '20', desc: 'Thông tin truyền lên không đúng' },
+      });
+
+      await expect(organizerPaymentsService.testConnection(mockUserId)).rejects.toThrow(
+        'Checksum Key không chính xác',
+      );
+      expect(organizerPaymentsRepository.updateChannelStatus).not.toHaveBeenCalled();
+      expect(organizerPaymentsRepository.upsertChannel).not.toHaveBeenCalled();
+    });
+
+    it('testConnection(userId, payload) xác thực PayOS trước, hủy link thử, rồi lưu ACTIVE và không lộ secret', async () => {
+      organizerPaymentsRepository.findChannelByOrganizerId.mockResolvedValue(null);
+      axios.get = jest.fn().mockResolvedValue({
+        status: 200,
+        data: { code: '101', desc: 'Không tồn tại thông tin thanh toán' },
+      });
+      axios.post = jest
+        .fn()
+        .mockResolvedValueOnce({
+          status: 200,
+          data: { code: '00', data: { checkoutUrl: 'https://pay.payos.vn/web/verify' } },
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          data: { code: '00' },
+        });
+      organizerPaymentsRepository.upsertChannel.mockImplementation((orgId, data) =>
+        Promise.resolve({
+          id: 'channel-1',
+          organizer_id: orgId,
+          ...data,
+        }),
+      );
+
+      const res = await organizerPaymentsService.testConnection(mockUserId, {
+        client_id: 'client-test-id',
+        api_key: secretApiKey,
+        checksum_key: secretChecksum,
+        bank_name: 'MB Bank',
+        bank_account_number: secretBankAccount,
+        bank_account_holder: 'NGUYEN VAN A',
+      });
+
+      expect(axios.get).toHaveBeenCalledTimes(1);
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      expect(axios.post.mock.calls[1][0]).toMatch(/\/v2\/payment-requests\/\d+\/cancel$/);
+      expect(organizerPaymentsRepository.upsertChannel).toHaveBeenCalledTimes(1);
+      expect(organizerPaymentsRepository.upsertChannel.mock.calls[0][1].status).toBe('ACTIVE');
+      assertNoSensitiveData(res, [secretApiKey, secretChecksum, secretBankAccount]);
+      expect(res.status).toBe('ACTIVE');
+    });
+
+    it('testConnection(userId, payload) với key sai KHÔNG ghi đè channel ACTIVE đang có', async () => {
+      const oldApiEnc = fieldCrypto.encrypt(secretApiKey, mockOrganizerId, 'payos_api_key');
+      const oldChecksumEnc = fieldCrypto.encrypt(secretChecksum, mockOrganizerId, 'payos_checksum_key');
+      const oldBankEnc = fieldCrypto.encrypt(secretBankAccount, mockOrganizerId, 'bank_account_number');
+
+      organizerPaymentsRepository.findChannelByOrganizerId.mockResolvedValue({
+        id: 'channel-1',
+        organizer_id: mockOrganizerId,
+        client_id: 'good-client-id',
+        api_key_encrypted: oldApiEnc,
+        checksum_key_encrypted: oldChecksumEnc,
+        bank_name: 'MB Bank',
+        bank_account_number: oldBankEnc,
+        bank_account_holder: 'NGUYEN VAN A',
+        status: 'ACTIVE',
+      });
+      axios.get = jest.fn().mockResolvedValue({
+        status: 401,
+        data: { code: '401', desc: 'Unauthorized' },
+      });
+
+      await expect(
+        organizerPaymentsService.testConnection(mockUserId, {
+          client_id: 'bad-client-id',
+          api_key: 'bad_api_key_0123456789abcdef',
+          checksum_key: 'bad_checksum_0123456789abcdef',
+          bank_name: 'MB Bank',
+          bank_account_number: '****0385',
+          bank_account_holder: 'NGUYEN VAN A',
+        }),
+      ).rejects.toThrow('Client ID hoặc API Key không chính xác');
+
+      expect(organizerPaymentsRepository.upsertChannel).not.toHaveBeenCalled();
     });
   });
 });

@@ -555,7 +555,7 @@ export function AppLayout() {
       </header>
 
       <main
-        className={`flex-1 ${
+        className={`relative flex-1 ${
           pathname.startsWith('/booking')
             ? 'pb-24 lg:pb-0'
             : 'pb-20 md:pb-0'

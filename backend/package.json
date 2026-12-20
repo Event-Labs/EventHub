@@ -15,6 +15,7 @@
     "migrate:event-gates": "node scripts/run-event-gates-migration.js",
     "migrate:staff-scan-logs": "node scripts/run-staff-scan-logs-migration.js",
     "migrate:ticket-hold-security": "node scripts/run-ticket-hold-security-migration.js",
+    "migrate:event-rescheduling": "node scripts/run-event-rescheduling-migration.js",
     "test": "jest",
     "test:exploration": "jest --testPathPattern=bug-condition-exploration --verbose --no-coverage"
   },

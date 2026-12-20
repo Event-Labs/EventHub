@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   AlertOctagon,
   AlertTriangle,
@@ -1634,9 +1635,11 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
           </span>
           <div className="flex flex-wrap gap-1.5">
             {sharedDevices.map((dev) => (
-              <span
+              <Link
                 key={dev.id}
-                className="inline-flex items-center gap-1 rounded-full border border-cyan-400/30 bg-[#0d172e]/75 px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                to={`/staff/devices?deviceId=${encodeURIComponent(dev.id)}`}
+                className="inline-flex items-center gap-1 rounded-full border border-cyan-400/30 bg-[#0d172e]/75 px-2.5 py-0.5 text-[11px] font-semibold text-white transition-colors hover:border-[#C99A47]/60 hover:text-[#E6C17A]"
+                title={isEnglish ? 'Open IoT camera & device console' : 'Mở camera & điều khiển thiết bị IoT'}
               >
                 <Cpu className="size-3 text-cyan-400" />
                 <span>{dev.name}</span>
@@ -1645,7 +1648,7 @@ export function SharedGateCheckInHistoryPanel({ eventId, localRecentTickets = []
                 ) : (
                   <WifiOff className="size-3 text-slate-400" />
                 )}
-              </span>
+              </Link>
             ))}
           </div>
         </div>

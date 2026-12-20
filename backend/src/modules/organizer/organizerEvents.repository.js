@@ -246,6 +246,22 @@ class OrganizerEventsRepository {
         e.sales_blocks,
         e.pending_revision,
         e.cancel_request,
+        (
+          SELECT json_build_object(
+            'id', rr.id,
+            'scope', rr.scope,
+            'status', rr.status,
+            'affected_sessions_count', rr.affected_sessions_count,
+            'affected_tickets_count', rr.affected_tickets_count,
+            'response_deadline', rr.response_deadline,
+            'created_at', rr.created_at
+          )
+          FROM event_reschedule_requests rr
+          WHERE rr.event_id = e.id
+            AND rr.status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
+          ORDER BY rr.created_at DESC
+          LIMIT 1
+        ) AS active_reschedule_request,
         e.refund_obligation_status,
         e.version,
         e.start_time,
@@ -848,11 +864,41 @@ class OrganizerEventsRepository {
   }
 
   async deleteTicketType(ticketTypeId, sessionId) {
-    const { rowCount } = await db.query(
-      'DELETE FROM ticket_types WHERE id = $1 AND event_session_id = $2',
-      [ticketTypeId, sessionId],
-    );
-    return rowCount > 0;
+    const client = await db.getClient();
+    try {
+      await client.query('BEGIN');
+      const { rows: blockingCheck } = await client.query(
+        `
+        SELECT 1 FROM order_items oi WHERE oi.ticket_type_id = $1
+        UNION ALL
+        SELECT 1 FROM tickets t WHERE t.ticket_type_id = $1
+        UNION ALL
+        SELECT 1 FROM ticket_holds th WHERE th.ticket_type_id = $1 AND th.status = 'ACTIVE' AND th.expires_at > NOW()
+        LIMIT 1
+        `,
+        [ticketTypeId],
+      );
+      if (blockingCheck.length > 0) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+
+      await client.query(
+        `DELETE FROM ticket_holds WHERE ticket_type_id = $1 AND (status != 'ACTIVE' OR expires_at <= NOW())`,
+        [ticketTypeId],
+      );
+      const { rowCount } = await client.query(
+        'DELETE FROM ticket_types WHERE id = $1 AND event_session_id = $2',
+        [ticketTypeId, sessionId],
+      );
+      await client.query('COMMIT');
+      return rowCount > 0;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async findTicketType(sessionId, ticketTypeId) {

@@ -47,9 +47,15 @@ export async function checkTicketAvailability(payload) {
 }
 
 
-export async function holdSeats(payload, idempotencyKey = null) {
-  const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}
-  const response = await http.post('/events/availability/hold', payload, { headers })
+export async function holdSeats(payload, idempotencyKey = null, captchaToken = null) {
+  const headers = {}
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
+  if (captchaToken) headers['x-turnstile-token'] = captchaToken
+  const response = await http.post(
+    '/events/availability/hold',
+    captchaToken ? { ...payload, captcha_token: captchaToken } : payload,
+    { headers }
+  )
   return response.data.data
 }
 

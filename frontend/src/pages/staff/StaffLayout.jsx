@@ -1,4 +1,4 @@
-import { BarChart3, CalendarCheck, LayoutDashboard, QrCode, Ticket, UserCircle, UserPlus } from 'lucide-react'
+import { BarChart3, CalendarCheck, Cpu, LayoutDashboard, QrCode, Ticket, UserCircle, UserPlus } from 'lucide-react'
 import { getStoredUser, getUserRoles, isAdminUser } from '@/lib/auth.js'
 import { ProfileAvatar } from '@/pages/shared/ProfileAvatar.jsx'
 import { RolePortalLayout } from '@/pages/shared/RolePortalLayout.jsx'
@@ -17,6 +17,7 @@ const navSections = [
       { label: 'Đặt vé trực tiếp', to: '/staff/direct-booking', icon: Ticket },
       { label: 'Quét vé bằng mã QR', to: '/staff/qr-check-in', icon: QrCode },
       { label: 'Soát vé thủ công', to: '/staff/manual-check-in', icon: UserPlus },
+      { label: 'Thiết bị IoT', to: '/staff/devices', icon: Cpu },
       { label: 'Thống kê soát vé', to: '/staff/check-in-count', icon: BarChart3 },
     ],
   },

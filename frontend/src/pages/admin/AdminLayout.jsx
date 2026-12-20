@@ -6,10 +6,7 @@ import { RolePortalLayout } from '@/pages/shared/RolePortalLayout.jsx'
 const navSections = [
   {
     label: 'Tổng quan',
-    items: [
-      { label: 'Bảng điều khiển', to: '/admin', icon: LayoutDashboard, end: true },
-      { label: 'Giám sát Server', to: '/admin/server-health', icon: Activity },
-    ],
+    items: [{ label: 'Bảng điều khiển', to: '/admin', icon: LayoutDashboard, end: true }],
   },
   {
     label: 'Quản lý người dùng',
@@ -24,7 +21,6 @@ const navSections = [
     items: [
       { label: 'Loại sự kiện', to: '/admin/events/categories', icon: Tags },
       { label: 'Duyệt sự kiện', to: '/admin/events/review', icon: Calendar },
-      { label: 'Thiết bị Check-in', to: '/admin/devices', icon: Cpu },
     ],
   },
   {
@@ -33,6 +29,13 @@ const navSections = [
       { label: 'Tài chính', to: '/admin/platform-fee', icon: CreditCard },
       { label: 'Quản lý khiếu nại', to: '/admin/disputes', icon: ShieldAlert },
       { label: 'Gói dịch vụ', to: '/admin/plans', icon: BriefcaseBusiness },
+    ],
+  },
+  {
+    label: 'Hệ thống',
+    items: [
+      { label: 'Thiết bị Check-in', to: '/admin/devices', icon: Cpu },
+      { label: 'Giám sát Server', to: '/admin/server-health', icon: Activity },
     ],
   },
 ]

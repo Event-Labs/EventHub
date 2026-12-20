@@ -108,14 +108,11 @@ function venueLine(venue) {
 }
 
 function qrPayload(ticket) {
-  return JSON.stringify({
-    type: 'EVENTHUB_TICKET',
-    ticket_code: ticket.ticket_code || ticket.qr_code || ticket.id,
-  })
+  return String(ticket.ticket_code || ticket.qr_code || ticket.id || '').trim().toUpperCase()
 }
 
 function qrImageSrc(ticket) {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=12&data=${encodeURIComponent(qrPayload(ticket))}`
+  return `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=12&ecc=L&data=${encodeURIComponent(qrPayload(ticket))}`
 }
 
 const SEAT_WIDTH = 32

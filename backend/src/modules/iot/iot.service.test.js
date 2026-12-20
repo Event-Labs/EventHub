@@ -483,6 +483,7 @@ describe('IoT Check-in Device Flow', () => {
         success: true,
         result: 'VERIFIED',
         ticket_code: 'TCK-001',
+        ticket_status: 'VALID',
         event_code: 'tech-2026',
         message: 'Ve hop le',
         device_config: {
@@ -525,6 +526,7 @@ describe('IoT Check-in Device Flow', () => {
         success: true,
         result: 'OK',
         ticket_code: 'TCK-001',
+        ticket_status: 'VALID',
         event_code: 'tech-2026',
         message: 'Check-in thanh cong',
         device_config: {

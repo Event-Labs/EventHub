@@ -32,6 +32,41 @@ class EventsAdminRepository {
         e.pending_revision,
         e.revision_history,
         e.cancel_request,
+        (
+          SELECT COALESCE(json_agg(
+            json_build_object(
+              'id', rr.id,
+              'scope', rr.scope,
+              'status', rr.status,
+              'reason_code', rr.reason_code,
+              'affected_sessions_count', rr.affected_sessions_count,
+              'affected_tickets_count', rr.affected_tickets_count,
+              'created_at', rr.created_at
+            )
+            ORDER BY rr.created_at DESC
+          ), '[]'::json)
+          FROM event_reschedule_requests rr
+          WHERE rr.event_id = e.id
+        ) AS reschedule_requests,
+        (
+          SELECT json_build_object(
+            'id', rr.id,
+            'scope', rr.scope,
+            'status', rr.status,
+            'reason_code', rr.reason_code,
+            'reason_note', rr.reason_note,
+            'affected_sessions_count', rr.affected_sessions_count,
+            'affected_tickets_count', rr.affected_tickets_count,
+            'affected_orders_count', rr.affected_orders_count,
+            'affected_customers_count', rr.affected_customers_count,
+            'created_at', rr.created_at
+          )
+          FROM event_reschedule_requests rr
+          WHERE rr.event_id = e.id
+            AND rr.status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
+          ORDER BY rr.created_at DESC
+          LIMIT 1
+        ) AS active_reschedule_request,
         e.approval_status,
         e.review_note,
         o.user_id AS organizer_user_id,

@@ -14,7 +14,30 @@ const SALES_BLOCK_REASONS = {
   REFUND_OVERDUE: 'REFUND_OVERDUE',
   CANCELLATION_REQUESTED: 'CANCELLATION_REQUESTED',
   CANCELLING: 'CANCELLING',
+  RESCHEDULE_REQUESTED: 'RESCHEDULE_REQUESTED',
 };
+
+function isScopedSalesBlock(b) {
+  if (!b) return false;
+  if (b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) return true;
+  if (b.metadata?.scope === 'SEATS') return true;
+  if (b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids)) return true;
+  return false;
+}
+
+/**
+ * Checks if a specific session is blocked by any active session-scoped or event-wide sales block
+ */
+function isSessionSalesBlocked(salesBlocks, sessionId) {
+  const active = getActiveSalesBlocks(salesBlocks);
+  return active.some((b) => {
+    if (b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids)) {
+      return sessionId && b.metadata.session_ids.map(String).includes(String(sessionId));
+    }
+    if (isScopedSalesBlock(b)) return false;
+    return true;
+  });
+}
 
 /**
  * Gets currently active sales blocks (released_at is null)
@@ -30,9 +53,7 @@ function getActiveSalesBlocks(salesBlocks) {
 function isSalesPaused(salesBlocks, salesStatus) {
   if (salesStatus === 'PAUSED' || salesStatus === 'CLOSED') return true;
   const active = getActiveSalesBlocks(salesBlocks);
-  const activeEventBlocks = active.filter(
-    (b) => !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) && !(b.metadata?.scope === 'SEATS')
-  );
+  const activeEventBlocks = active.filter((b) => !isScopedSalesBlock(b));
   return activeEventBlocks.length > 0;
 }
 
@@ -42,13 +63,18 @@ function isSalesPaused(salesBlocks, salesStatus) {
 function addSalesBlock(currentBlocks, { reason, source, createdBy, metadata = {} }) {
   const blocks = Array.isArray(currentBlocks) ? [...currentBlocks] : [];
   const isSpecific = metadata?.scope === 'SPECIFIC' && metadata?.ticket_type_id;
+  const isSessions = metadata?.scope === 'SESSIONS' && metadata?.reschedule_request_id;
   const existingActive = blocks.find((b) => {
     if (b.reason !== reason || b.released_at) return false;
     const bSpecific = b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id;
+    const bSessions = b.metadata?.scope === 'SESSIONS' && b.metadata?.reschedule_request_id;
     if (isSpecific) {
       return bSpecific && String(b.metadata.ticket_type_id) === String(metadata.ticket_type_id);
     }
-    return !bSpecific;
+    if (isSessions) {
+      return bSessions && String(b.metadata.reschedule_request_id) === String(metadata.reschedule_request_id);
+    }
+    return !bSpecific && !bSessions;
   });
   if (existingActive) {
     return { updatedBlocks: blocks, isChanged: false, block: existingActive };
@@ -67,6 +93,33 @@ function addSalesBlock(currentBlocks, { reason, source, createdBy, metadata = {}
 
   blocks.push(newBlock);
   return { updatedBlocks: blocks, isChanged: true, block: newBlock };
+}
+
+/**
+ * Releases a session-scoped reschedule sales block by reschedule_request_id
+ */
+function releaseRescheduleSalesBlock(currentBlocks, { rescheduleRequestId, releasedBy }) {
+  const blocks = Array.isArray(currentBlocks) ? [...currentBlocks] : [];
+  let isChanged = false;
+  const updatedBlocks = blocks.map((b) => {
+    if (
+      b &&
+      !b.released_at &&
+      b.reason === SALES_BLOCK_REASONS.RESCHEDULE_REQUESTED &&
+      b.metadata?.scope === 'SESSIONS' &&
+      String(b.metadata?.reschedule_request_id) === String(rescheduleRequestId)
+    ) {
+      isChanged = true;
+      return {
+        ...b,
+        released_by: releasedBy || null,
+        released_at: new Date().toISOString(),
+      };
+    }
+    return b;
+  });
+  const remainingActive = updatedBlocks.filter((b) => !b.released_at);
+  return { updatedBlocks, remainingActive, isChanged };
 }
 
 /**
@@ -123,9 +176,7 @@ function computeSalesStatus({ status, salesBlocks, currentSalesStatus }) {
   }
 
   const active = getActiveSalesBlocks(salesBlocks);
-  const activeEventBlocks = active.filter(
-    (b) => !(b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) && !(b.metadata?.scope === 'SEATS')
-  );
+  const activeEventBlocks = active.filter((b) => !isScopedSalesBlock(b));
   if (activeEventBlocks.length > 0) {
     return 'PAUSED';
   }
@@ -554,10 +605,13 @@ function classifyEventChanges(currentEvent, payload, { hasFinancialOrders = fals
 
 module.exports = {
   SALES_BLOCK_REASONS,
+  isScopedSalesBlock,
+  isSessionSalesBlocked,
   getActiveSalesBlocks,
   isSalesPaused,
   addSalesBlock,
   releaseSalesBlock,
+  releaseRescheduleSalesBlock,
   computeSalesStatus,
   appendAuditTrail,
   calculateMinQuota,

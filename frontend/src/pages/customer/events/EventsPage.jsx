@@ -361,7 +361,7 @@ export function EventsPage() {
         )}
       </form>
 
-      <section>
+      <section className="relative z-10">
         <SectionHeader
           title={isEnglish ? 'Events List' : 'Danh sách Sự kiện'}
           description={pagination ? (isEnglish ? `${pagination.total} matching events` : `${pagination.total} sự kiện phù hợp`) : (isEnglish ? 'Loading events...' : 'Đang tải sự kiện')}
@@ -392,38 +392,59 @@ export function EventsPage() {
           ))}
         </div>
 
-        {!eventsQuery.isLoading && !eventsQuery.isError && pagination?.total_pages > 1 && (
-          <nav className="mt-10 flex flex-wrap items-center justify-center gap-2" aria-label={isEnglish ? 'Event pagination' : 'Phân trang sự kiện'}>
-            <button type="button" onClick={() => changePage(pagination.page - 1)} disabled={pagination.page === 1} className="grid size-10 place-items-center rounded-full border border-border-soft bg-panel text-white transition hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40" aria-label={isEnglish ? 'Previous page' : 'Trang trước'}>
-              <ChevronLeft className="size-5" />
-            </button>
-            {getPaginationItems(pagination.page, pagination.total_pages).map((item) => {
-              if (typeof item === 'string') {
+        {!eventsQuery.isLoading && !eventsQuery.isError && Number(pagination?.total_pages) > 1 && (() => {
+          const currentPage = Math.max(1, Number(pagination.page) || 1)
+          const totalPages = Math.max(1, Number(pagination.total_pages) || 1)
+          return (
+            <nav className="relative z-10 mt-10 flex flex-wrap items-center justify-center gap-2" aria-label={isEnglish ? 'Event pagination' : 'Phân trang sự kiện'}>
+              <button
+                type="button"
+                onClick={() => changePage(currentPage - 1)}
+                disabled={currentPage <= 1}
+                className="grid size-10 shrink-0 place-items-center rounded-full border border-white/20 bg-[#151d34] text-white transition hover:border-[#E6C17A] hover:text-[#E6C17A] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                aria-label={isEnglish ? 'Previous page' : 'Trang trước'}
+              >
+                <ChevronLeft className="size-5" />
+              </button>
+              {getPaginationItems(currentPage, totalPages).map((item) => {
+                if (typeof item === 'string') {
+                  return (
+                    <span key={item} className="grid size-10 shrink-0 place-items-center text-sm font-bold text-slate-400 select-none" aria-hidden="true">
+                      ...
+                    </span>
+                  )
+                }
+                const pageNumber = item
+                const isActive = currentPage === pageNumber
                 return (
-                  <span key={item} className="grid size-10 place-items-center text-sm font-bold text-slate-500 select-none" aria-hidden="true">
-                    ...
-                  </span>
+                  <button
+                    key={pageNumber}
+                    type="button"
+                    onClick={() => changePage(pageNumber)}
+                    className={`grid size-10 shrink-0 place-items-center rounded-full text-sm font-bold transition cursor-pointer ${
+                      isActive
+                        ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-black shadow-[0_0_16px_rgba(201,154,71,0.5)]'
+                        : 'border border-white/20 bg-[#151d34] text-white hover:border-[#E6C17A] hover:text-[#E6C17A]'
+                    }`}
+                    aria-current={isActive ? 'page' : undefined}
+                    aria-label={isEnglish ? `Page ${pageNumber}` : `Trang ${pageNumber}`}
+                  >
+                    {pageNumber}
+                  </button>
                 )
-              }
-              const pageNumber = item
-              return (
-                <button
-                  key={pageNumber}
-                  type="button"
-                  onClick={() => changePage(pageNumber)}
-                  className={`size-10 rounded-full text-sm font-bold transition ${pagination.page === pageNumber ? 'bg-primary text-slate-950' : 'border border-border-soft bg-panel text-white hover:border-primary hover:text-primary'}`}
-                  aria-current={pagination.page === pageNumber ? 'page' : undefined}
-                  aria-label={isEnglish ? `Page ${pageNumber}` : `Trang ${pageNumber}`}
-                >
-                  {pageNumber}
-                </button>
-              )
-            })}
-            <button type="button" onClick={() => changePage(pagination.page + 1)} disabled={pagination.page === pagination.total_pages} className="grid size-10 place-items-center rounded-full border border-border-soft bg-panel text-white transition hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40" aria-label={isEnglish ? 'Next page' : 'Trang sau'}>
-              <ChevronRight className="size-5" />
-            </button>
-          </nav>
-        )}
+              })}
+              <button
+                type="button"
+                onClick={() => changePage(currentPage + 1)}
+                disabled={currentPage >= totalPages}
+                className="grid size-10 shrink-0 place-items-center rounded-full border border-white/20 bg-[#151d34] text-white transition hover:border-[#E6C17A] hover:text-[#E6C17A] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                aria-label={isEnglish ? 'Next page' : 'Trang sau'}
+              >
+                <ChevronRight className="size-5" />
+              </button>
+            </nav>
+          )
+        })()}
       </section>
     </div>
   )

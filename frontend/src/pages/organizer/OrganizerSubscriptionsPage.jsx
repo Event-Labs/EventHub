@@ -32,6 +32,7 @@ export function OrganizerSubscriptionsPage() {
   })
 
   const handlePayment = async () => {
+    if (!selectedPlan || isDowngradePlan(currentPlan, selectedPlan)) return
     setIsProcessing(true)
     setError('')
     try {
@@ -59,6 +60,7 @@ export function OrganizerSubscriptionsPage() {
   const activePlans = plans.filter((plan) => plan.is_active)
   const currentPlan = currentPlanData?.active ? currentPlanData.plan : null
   const daysRemaining = currentPlanData?.days_remaining ?? null
+  const isSelectedDowngrade = isDowngradePlan(currentPlan, selectedPlan)
 
   return (
     <OrganizerPage
@@ -157,7 +159,9 @@ export function OrganizerSubscriptionsPage() {
             >
               <X className="size-5" />
             </button>
-            <h3 className="mb-1 text-2xl font-black text-[#F5EBDD]">Xác nhận đăng ký</h3>
+            <h3 className="mb-1 text-2xl font-black text-[#F5EBDD]">
+              {isSelectedDowngrade ? 'Thông tin chuyển gói' : 'Xác nhận đăng ký'}
+            </h3>
             <p className="mb-5 text-sm text-[#F5EBDD]/70">
               Bạn đang chọn gói <strong className="text-[#E6C17A] font-bold">{selectedPlan.name}</strong>
             </p>
@@ -189,25 +193,37 @@ export function OrganizerSubscriptionsPage() {
                 </span>
               </div>
               <div className="flex justify-between border-t border-[#1B365D] pt-2">
-                <span className="font-bold text-[#F5EBDD]">Tổng thanh toán</span>
+                <span className="font-bold text-[#F5EBDD]">
+                  {isSelectedDowngrade ? 'Giá gói' : 'Tổng thanh toán'}
+                </span>
                 <span className="text-xl font-black text-[#E6C17A]">
                   {selectedPlan.price === 0 ? 'Miễn phí' : formatMoney(selectedPlan.price)}
                 </span>
               </div>
             </div>
 
-            <button
-              onClick={handlePayment}
-              disabled={isProcessing}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#C99A47] via-[#E6C17A] to-[#C99A47] hover:brightness-110 text-[#0D1B2A] py-3 text-sm font-black shadow-lg shadow-[#C99A47]/30 transition-all hover:scale-[1.01] disabled:opacity-60 disabled:cursor-not-allowed"
-            >
-              {isProcessing && <Loader2 className="size-4 animate-spin text-[#0D1B2A]" />}
-              {isProcessing
-                ? 'Đang xử lý...'
-                : selectedPlan.price === 0
-                  ? 'Kích hoạt ngay'
-                  : 'Tiến hành thanh toán PayOS'}
-            </button>
+            {isSelectedDowngrade ? (
+              <button
+                type="button"
+                onClick={() => setSelectedPlan(null)}
+                className="flex w-full items-center justify-center rounded-xl border border-[#2A4878] bg-[#1B365D] py-3 text-sm font-bold text-[#F5EBDD] transition hover:bg-[#1B365D]/80 cursor-pointer"
+              >
+                Đóng
+              </button>
+            ) : (
+              <button
+                onClick={handlePayment}
+                disabled={isProcessing}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#C99A47] via-[#E6C17A] to-[#C99A47] hover:brightness-110 text-[#0D1B2A] py-3 text-sm font-black shadow-lg shadow-[#C99A47]/30 transition-all hover:scale-[1.01] disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {isProcessing && <Loader2 className="size-4 animate-spin text-[#0D1B2A]" />}
+                {isProcessing
+                  ? 'Đang xử lý...'
+                  : selectedPlan.price === 0
+                    ? 'Kích hoạt ngay'
+                    : 'Tiến hành thanh toán PayOS'}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -409,13 +425,22 @@ function SubscriptionChangeWarning({ currentPlan, selectedPlan }) {
 
   if (selectedPrice < currentPrice) {
     return (
-      <div className="mb-4 rounded-xl border border-[#C99A47]/40 bg-[#1B365D]/60 px-3 py-2 text-sm font-semibold text-[#E6C17A]">
-        Hạ cấp cần kiểm tra quota và áp dụng ở chu kỳ tiếp theo. Nếu chưa được mở tự động, vui lòng liên hệ quản trị viên để lên lịch chuyển gói.
+      <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-sm font-semibold text-warning">
+        <AlertTriangle className="size-4 shrink-0 mt-0.5 text-warning" />
+        <span>
+          Hạ cấp gói sẽ được áp dụng ở chu kỳ tiếp theo. Hệ thống tạm thời chưa mở thao tác hạ cấp tự động, vui lòng liên hệ quản trị viên để được kiểm tra quota và lên lịch chuyển gói.
+        </span>
       </div>
     )
   }
 
   return null
+}
+
+function isDowngradePlan(currentPlan, plan) {
+  if (!currentPlan || !plan) return false
+  if (String(currentPlan.subscription_id) === String(plan.id)) return false
+  return Number(plan.price || 0) < Number(currentPlan.price || 0)
 }
 
 // ─── Current Plan Detail with Countdown ────────────────────────────────────

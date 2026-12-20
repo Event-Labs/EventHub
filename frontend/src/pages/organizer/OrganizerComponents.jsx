@@ -9,7 +9,7 @@ import AnimatedNumber from '@/components/AnimatedNumber.jsx'
 /**
  * OrganizerPage – page-level layout wrapper
  */
-export function OrganizerPage({ title, description, backLink, backLabel, backAction, action, actionTo, onAction, children }) {
+export function OrganizerPage({ title, titleExtra, description, backLink, backLabel, backAction, action, actionTo, onAction, children }) {
   const { isEnglish, t } = useLanguage()
   const actionIsElement = isValidElement(action)
   const displayBackLabel = backLabel || (isEnglish ? 'Back' : 'Quay lại')
@@ -29,9 +29,12 @@ export function OrganizerPage({ title, description, backLink, backLabel, backAct
             </Link>
           )}
           {backAction}
-          <h1 className="font-display text-3xl font-black tracking-tight">
-            {renderCosmicTitle(title)}
-          </h1>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="font-display text-3xl font-black tracking-tight">
+              {renderCosmicTitle(title)}
+            </h1>
+            {titleExtra}
+          </div>
         </div>
         {actionIsElement && action}
         {!actionIsElement && action && actionTo && (

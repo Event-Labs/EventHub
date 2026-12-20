@@ -35,6 +35,7 @@ const NAV_LABEL_MAP = {
   'Tài chính': { vi: 'Tài chính', en: 'Finance' },
   'Quản lý khiếu nại': { vi: 'Quản lý khiếu nại', en: 'Complaints' },
   'Gói dịch vụ': { vi: 'Gói dịch vụ', en: 'Service Plans' },
+  'Hệ thống': { vi: 'Hệ thống', en: 'System' },
   'Hồ sơ': { vi: 'Hồ sơ', en: 'Profile' },
   'Sự kiện': { vi: 'Sự kiện', en: 'Events' },
   'Tất cả sự kiện': { vi: 'Tất cả sự kiện', en: 'All Events' },
@@ -821,6 +822,7 @@ function PortalNotificationBell({ theme, portalRole: passedRole }) {
     queryKey: ['notifications', 'portal-nav', portalRole],
     queryFn: () => fetchNotifications({ limit: 10, target_role: portalRole }),
     enabled: Boolean(token),
+    refetchInterval: 20000,
   })
 
   // Defensive filtering: strictly enforce that only notifications matching portalRole are displayed
@@ -864,13 +866,16 @@ function PortalNotificationBell({ theme, portalRole: passedRole }) {
     }
     setNotificationOpen(false)
 
-    let target = `/notifications#notification-${notification.id}`
-    if (portalRole === 'ADMIN') {
-      target = `/admin/notifications#notification-${notification.id}`
-    } else if (portalRole === 'ORGANIZER') {
-      target = `/organizer/notifications#notification-${notification.id}`
-    } else if (portalRole === 'STAFF') {
-      target = `/staff/notifications#notification-${notification.id}`
+    const actionUrl = notification?.metadata?.action_url
+    let target = actionUrl || `/notifications#notification-${notification.id}`
+    if (!actionUrl) {
+      if (portalRole === 'ADMIN') {
+        target = `/admin/notifications#notification-${notification.id}`
+      } else if (portalRole === 'ORGANIZER') {
+        target = `/organizer/notifications#notification-${notification.id}`
+      } else if (portalRole === 'STAFF') {
+        target = `/staff/notifications#notification-${notification.id}`
+      }
     }
 
     navigate(target)

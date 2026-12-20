@@ -591,6 +591,7 @@ class EventsRepository {
         sm.custom_stage_height,
         sm.config AS seat_map_config
       FROM session_seats ss
+      JOIN event_sessions es ON es.id = ss.event_session_id
       JOIN seats s ON s.id = ss.seat_id
       JOIN seat_maps sm ON sm.id = s.seat_map_id
       LEFT JOIN seat_types st ON st.id = s.seat_type_id
@@ -604,6 +605,7 @@ class EventsRepository {
       ) seat_ticket_types ON true
       ${ticketTypeJoin}
       WHERE ss.event_session_id = $1
+        AND (es.seat_map_id IS NULL OR s.seat_map_id = es.seat_map_id)
         ${ticketTypeWhere}
       ORDER BY s.row_label ASC, s.seat_number ASC
       `,
@@ -681,6 +683,9 @@ class EventsRepository {
           e.status AS event_status,
           e.visibility,
           e.approval_status,
+          e.display_state,
+          e.sales_status,
+          e.sales_blocks,
           e.deleted_at,
           e.seating_rules
         FROM requested r
@@ -778,7 +783,10 @@ class EventsRepository {
             )
           ) FILTER (WHERE selected_seats.session_seat_id IS NOT NULL),
           '[]'::json
-        ) AS selected_seats
+        ) AS selected_seats,
+        ti.display_state,
+        ti.sales_status,
+        ti.sales_blocks
       FROM ticket_info ti
       LEFT JOIN unseated_usage uu ON uu.ticket_type_id = ti.ticket_type_id
       LEFT JOIN selected_seats ON selected_seats.ticket_type_id = ti.ticket_type_id
@@ -803,6 +811,9 @@ class EventsRepository {
         ti.event_status,
         ti.visibility,
         ti.approval_status,
+        ti.display_state,
+        ti.sales_status,
+        ti.sales_blocks,
         ti.deleted_at,
         ti.seating_rules,
         uu.sold_quantity,
@@ -1202,15 +1213,21 @@ class EventsRepository {
             if (b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) {
               return String(b.metadata.ticket_type_id) === String(item.ticket_type_id);
             }
+            if (b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids)) {
+              return b.metadata.session_ids.map(String).includes(String(ticketType.event_session_id));
+            }
             if (b.metadata?.scope === 'SEATS') return false;
             return true;
           });
 
         if (isTicketPaused) {
-          const SYSTEM_CODES = ['ORGANIZER_PAUSE', 'HIDE', 'SUSPENDED', 'ADMIN_PAUSE', 'REFUND_OVERDUE', 'CANCELLATION_REQUESTED', 'CANCELLING'];
+          const SYSTEM_CODES = ['ORGANIZER_PAUSE', 'HIDE', 'SUSPENDED', 'ADMIN_PAUSE', 'REFUND_OVERDUE', 'CANCELLATION_REQUESTED', 'CANCELLING', 'RESCHEDULE_REQUESTED'];
           const relevantBlocks = activeBlocks.filter((b) => {
             if (b.metadata?.scope === 'SPECIFIC' && b.metadata?.ticket_type_id) {
               return String(b.metadata.ticket_type_id) === String(item.ticket_type_id);
+            }
+            if (b.metadata?.scope === 'SESSIONS' && Array.isArray(b.metadata?.session_ids)) {
+              return b.metadata.session_ids.map(String).includes(String(ticketType.event_session_id));
             }
             if (b.metadata?.scope === 'SEATS') return false;
             return true;
@@ -1375,12 +1392,12 @@ class EventsRepository {
               seat.status === 'HELD' &&
               seat.held_until &&
               new Date(seat.held_until).getTime() > now &&
-              String(seat.held_by) !== String(userId);
+              (String(seat.held_by) !== String(userId) || Boolean(seat.order_id));
 
             if (
               seat.is_disabled ||
               seat.has_paid_ticket ||
-              seat.status === 'SOLD' ||
+              ['SOLD', 'BLOCKED', 'BOOKED', 'LOCKED'].includes(seat.status) ||
               heldByOther ||
               (requiresMapping && !seat.mapped_ticket_type_id)
             ) {
@@ -1467,16 +1484,23 @@ class EventsRepository {
         );
       }
 
-      // Reserve seats in session_seats
+      // Reserve seats in session_seats (strict status guard to avoid clobbering BLOCKED/SOLD/order-bound seats)
       if (newSeatIds.length > 0) {
-        await client.query(
+        const seatLockRes = await client.query(
           `
           UPDATE session_seats
           SET status = 'HELD', held_by = $2, held_until = $3, order_id = NULL
           WHERE id = ANY($1::uuid[])
+            AND (
+              status = 'AVAILABLE'
+              OR (status = 'HELD' AND (held_until <= now() OR (held_by = $2 AND order_id IS NULL)))
+            )
           `,
           [newSeatIds, userId, expiresAt],
         );
+        if (seatLockRes.rowCount !== newSeatIds.length) {
+          throw new AppError('Một hoặc nhiều ghế bạn chọn hiện không khả dụng.', 409, ErrorCodes.ORDER_TICKET_UNAVAILABLE);
+        }
       }
 
       // Insert new rows into ticket_holds

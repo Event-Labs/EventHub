@@ -1,10 +1,12 @@
 const iotService = require('./iot.service');
+const iotLiveHub = require('./iotLiveHub');
 const {
   registerDeviceSchema,
   pairingStatusQuerySchema,
   heartbeatSchema,
   scanTicketSchema,
   deviceHistoryQuerySchema,
+  commandAckSchema,
 } = require('./iot.validation');
 const { extractClientIp } = require('./iot.utils');
 
@@ -80,6 +82,40 @@ class IotController {
     } catch (err) {
       return handleIotError(err, res);
     }
+  };
+
+  commandStream = (req, res) => {
+    iotLiveHub.registerCommandStream(req.device.id, req, res);
+  };
+
+  commandAck = (req, res) => {
+    try {
+      const cmdId = String(req.params.cmdId || '').trim();
+      if (!cmdId) {
+        return res.status(400).json({ success: false, message: 'Missing cmdId' });
+      }
+      const payload = commandAckSchema.parse(req.body || {});
+      iotLiveHub.resolveCommandAck(req.device.id, cmdId, payload);
+      return res.status(200).json({ success: true });
+    } catch (err) {
+      return handleIotError(err, res);
+    }
+  };
+
+  ingestStreamFrame = (req, res) => {
+    const frameBuf = Buffer.isBuffer(req.body) ? req.body : null;
+    if (!frameBuf || frameBuf.length < 4) {
+      return res.status(400).json({ success: false, message: 'Invalid JPEG frame' });
+    }
+
+    const qrBox = iotLiveHub.parseQrBoxHeader(req.get('X-Qr-Box'));
+
+    const { viewerCount, active } = iotLiveHub.ingestStreamFrame(req.device.id, frameBuf, qrBox);
+    return res.status(200).json({
+      success: true,
+      clients: viewerCount,
+      active,
+    });
   };
 }
 
