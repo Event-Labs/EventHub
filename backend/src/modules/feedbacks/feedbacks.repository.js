@@ -37,6 +37,7 @@ class FeedbacksRepository {
         COALESCE(time_summary.start_time, e.start_time) AS start_time,
         COALESCE(time_summary.end_time, e.end_time) AS end_time,
         e.status,
+        e.display_state,
         e.approval_status,
         e.deleted_at
       FROM events e
@@ -174,16 +175,61 @@ class FeedbacksRepository {
       SELECT
         e.id,
         e.title,
-        e.slug,
-        e.end_time,
+        COALESCE(time_summary.start_time, e.start_time) AS start_time,
+        COALESCE(time_summary.end_time, e.end_time) AS end_time,
         e.status,
-        COUNT(f.id)::int AS feedback_count,
-        ROUND(AVG(f.rating)::numeric, 2) AS average_rating
+        e.display_state,
+        e.approval_status,
+        e.thumbnail_url,
+        c.name AS category_name
       FROM events e
-      LEFT JOIN event_feedbacks f ON f.event_id = e.id
-      WHERE e.organizer_id = $1 AND e.deleted_at IS NULL
-      GROUP BY e.id
-      ORDER BY e.end_time DESC
+      LEFT JOIN event_categories c ON c.id = e.category_id
+      LEFT JOIN LATERAL (
+        SELECT MIN(es.start_time) AS start_time, MAX(es.end_time) AS end_time
+        FROM event_sessions es
+        WHERE es.event_id = e.id
+      ) time_summary ON true
+      WHERE e.organizer_id = $1
+        AND e.deleted_at IS NULL
+        AND e.status NOT IN ('DRAFT', 'PENDING_REVIEW')
+        AND (
+          e.status = 'CANCELLED'
+          OR e.display_state IN ('HIDDEN_BY_ORGANIZER', 'SUSPENDED_BY_ADMIN')
+          OR (e.status = 'HIDDEN' AND COALESCE(e.approval_status::text, '') <> 'REJECTED')
+          OR (
+            e.status = 'PUBLISHED'
+            AND COALESCE(time_summary.start_time, e.start_time) IS NOT NULL
+            AND COALESCE(time_summary.start_time, e.start_time) <= now()
+            AND COALESCE(
+              time_summary.end_time,
+              e.end_time,
+              COALESCE(time_summary.start_time, e.start_time) + INTERVAL '4 hours'
+            ) >= now()
+          )
+          OR (
+            e.status = 'PUBLISHED'
+            AND COALESCE(
+              time_summary.end_time,
+              e.end_time,
+              COALESCE(time_summary.start_time, e.start_time) + INTERVAL '4 hours'
+            ) < now()
+          )
+          OR (
+            e.status = 'COMPLETED'
+            AND (
+              COALESCE(
+                time_summary.end_time,
+                e.end_time,
+                COALESCE(time_summary.start_time, e.start_time) + INTERVAL '4 hours'
+              ) < now()
+              OR (
+                COALESCE(e.approval_status::text, '') <> 'APPROVED'
+                AND COALESCE(time_summary.end_time, e.end_time, time_summary.start_time, e.start_time) IS NULL
+              )
+            )
+          )
+        )
+      ORDER BY COALESCE(time_summary.start_time, e.start_time, time_summary.end_time, e.end_time) DESC NULLS LAST, e.updated_at DESC
       `,
       [organizerId],
     );
