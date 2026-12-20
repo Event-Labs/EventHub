@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { AlertCircle, CheckCircle2, Clock3, XCircle } from 'lucide-react'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 
 const getAutoLocale = () =>
@@ -24,32 +23,54 @@ function fmtRatePercent(rate) {
 
 export function TicketStatusOverviewPanel({
   dashboard = {},
-  isSingleEvent = false,
   checkinStats = null,
 }) {
   const [hoveredSegment, setHoveredSegment] = useState(null)
 
-  const used = Number(checkinStats?.overall?.checked_in ?? dashboard?.checked_in_tickets ?? 0)
-  const valid = Number(checkinStats?.overall?.valid ?? dashboard?.valid_tickets ?? 0)
-  const cancelled = Number(checkinStats?.overall?.cancelled ?? dashboard?.cancelled_tickets ?? 0)
+  const used = Number(dashboard?.checked_in_tickets ?? checkinStats?.overall?.checked_in ?? 0)
+  const valid = Number(dashboard?.valid_tickets ?? checkinStats?.overall?.valid ?? 0)
+  const cancelled = Number(dashboard?.cancelled_tickets ?? checkinStats?.overall?.cancelled ?? 0)
 
   // Denominator 1: Valid tickets (strictly excludes cancelled tickets)
   const validTickets = used + valid
   const checkinRateOfValid = validTickets > 0 ? (used / validTickets) * 100 : 0
+  const notCheckedInRateOfValid = validTickets > 0 ? (valid / validTickets) * 100 : 0
 
   // Denominator 2: Total issued tickets (for 100% stacked bar)
-  const totalIssued = Math.max(
-    Number(dashboard?.issued_tickets || 0),
-    used + valid + cancelled,
-    validTickets,
-    1
-  )
+  const totalIssued = used + valid + cancelled
+  const barDenominator = Math.max(totalIssued, 1)
 
-  const pctUsed = totalIssued > 0 ? (used / totalIssued) * 100 : 0
-  const pctValid = totalIssued > 0 ? (valid / totalIssued) * 100 : 0
-  const pctCancelled = totalIssued > 0 ? (cancelled / totalIssued) * 100 : 0
+  const pctUsed = totalIssued > 0 ? (used / barDenominator) * 100 : 0
+  const pctValid = totalIssued > 0 ? (valid / barDenominator) * 100 : 0
+  const pctCancelled = totalIssued > 0 ? (cancelled / barDenominator) * 100 : 0
 
-  const { isEnglish, t } = useLanguage()
+  const { isEnglish } = useLanguage()
+
+  const ticketUnit = isEnglish ? 'tickets' : 'vé'
+  const validLabel = isEnglish ? 'valid tickets' : 'vé hợp lệ'
+  const issuedLabel = isEnglish ? 'of total issued' : 'tổng phát hành'
+
+  const tooltipContent = {
+    checked_in: {
+      dotClass: 'bg-[#10B981]',
+      pillClass:
+        'border-emerald-500/40 bg-slate-950/95 text-emerald-300 [html.light_&]:bg-white [html.light_&]:border-emerald-300 [html.light_&]:text-emerald-700',
+      text: `${isEnglish ? 'Checked In' : 'Đã check-in'}: ${fmtNumber(used)} ${ticketUnit} (${fmtRatePercent(checkinRateOfValid)} ${validLabel})`,
+    },
+    not_checked_in: {
+      dotClass: 'bg-[#3B82F6]',
+      pillClass:
+        'border-blue-500/40 bg-slate-950/95 text-blue-300 [html.light_&]:bg-white [html.light_&]:border-blue-300 [html.light_&]:text-blue-700',
+      text: `${isEnglish ? 'Not Checked In' : 'Chưa check-in'}: ${fmtNumber(valid)} ${ticketUnit} (${fmtRatePercent(notCheckedInRateOfValid)} ${validLabel})`,
+    },
+    cancelled: {
+      dotClass: 'bg-[#F43F5E]',
+      pillClass:
+        'border-rose-500/40 bg-slate-950/95 text-rose-300 [html.light_&]:bg-white [html.light_&]:border-rose-300 [html.light_&]:text-rose-700',
+      text: `${isEnglish ? 'Cancelled' : 'Đã hủy'}: ${fmtNumber(cancelled)} ${ticketUnit} (${fmtRatePercent(pctCancelled)} ${issuedLabel})`,
+    },
+  }
+  const activeTooltip = hoveredSegment ? tooltipContent[hoveredSegment] : null
 
   const cards = [
     {
@@ -114,56 +135,55 @@ export function TicketStatusOverviewPanel({
 
       {/* ── 100% Stacked Bar ── */}
       <div className="relative mb-2">
+        {activeTooltip && (
+          <div className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 -translate-x-1/2 whitespace-nowrap animate-in fade-in duration-150">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-bold shadow-lg ${activeTooltip.pillClass}`}
+            >
+              <span className={`size-2 shrink-0 rounded-full ${activeTooltip.dotClass}`} />
+              <span>{activeTooltip.text}</span>
+            </span>
+          </div>
+        )}
+
         <div className="flex h-4 w-full overflow-hidden rounded-full bg-slate-900/90 p-0.5 border border-white/10 [html.light_&]:bg-[#E8DCCB] [html.light_&]:border-[#C99A47]/20 shadow-inner">
           {pctUsed > 0 && (
             <div
+              tabIndex={0}
               onMouseEnter={() => setHoveredSegment('checked_in')}
               onMouseLeave={() => setHoveredSegment(null)}
-              className="h-full bg-[#10B981] first:rounded-l-full last:rounded-r-full transition-all duration-300 cursor-pointer hover:brightness-110"
+              onFocus={() => setHoveredSegment('checked_in')}
+              onBlur={() => setHoveredSegment(null)}
+              onPointerDown={() => setHoveredSegment('checked_in')}
+              className="h-full bg-[#10B981] first:rounded-l-full last:rounded-r-full transition-all duration-300 cursor-pointer hover:brightness-110 focus:outline-none"
               style={{ width: `${pctUsed}%` }}
             />
           )}
           {pctValid > 0 && (
             <div
+              tabIndex={0}
               onMouseEnter={() => setHoveredSegment('not_checked_in')}
               onMouseLeave={() => setHoveredSegment(null)}
-              className="h-full bg-[#3B82F6] first:rounded-l-full last:rounded-r-full transition-all duration-300 cursor-pointer hover:brightness-110"
+              onFocus={() => setHoveredSegment('not_checked_in')}
+              onBlur={() => setHoveredSegment(null)}
+              onPointerDown={() => setHoveredSegment('not_checked_in')}
+              className="h-full bg-[#3B82F6] first:rounded-l-full last:rounded-r-full transition-all duration-300 cursor-pointer hover:brightness-110 focus:outline-none"
               style={{ width: `${pctValid}%` }}
             />
           )}
           {pctCancelled > 0 && (
             <div
+              tabIndex={0}
               onMouseEnter={() => setHoveredSegment('cancelled')}
               onMouseLeave={() => setHoveredSegment(null)}
-              className="h-full bg-[#F43F5E] first:rounded-l-full last:rounded-r-full transition-all duration-300 cursor-pointer hover:brightness-110"
+              onFocus={() => setHoveredSegment('cancelled')}
+              onBlur={() => setHoveredSegment(null)}
+              onPointerDown={() => setHoveredSegment('cancelled')}
+              className="h-full bg-[#F43F5E] first:rounded-l-full last:rounded-r-full transition-all duration-300 cursor-pointer hover:brightness-110 focus:outline-none"
               style={{ width: `${pctCancelled}%` }}
             />
           )}
         </div>
-
-        {/* Hover Segment Tooltip floating right above */}
-        {hoveredSegment && (
-          <div className="mt-2 text-center text-xs animate-in fade-in duration-200">
-            {hoveredSegment === 'checked_in' && (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-slate-900/90 px-3 py-1 font-bold text-emerald-400 shadow-md">
-                <span className="size-2 rounded-full bg-[#10B981]" />
-                Đã check-in: {fmtNumber(used)} vé ({fmtRatePercent(pctUsed)} tổng vé · {fmtRatePercent(checkinRateOfValid)} vé hợp lệ)
-              </span>
-            )}
-            {hoveredSegment === 'not_checked_in' && (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-slate-900/90 px-3 py-1 font-bold text-blue-400 shadow-md">
-                <span className="size-2 rounded-full bg-[#3B82F6]" />
-                Chưa check-in: {fmtNumber(valid)} vé ({fmtRatePercent(pctValid)} tổng vé · {fmtRatePercent(validTickets > 0 ? (valid / validTickets) * 100 : 0)} vé hợp lệ)
-              </span>
-            )}
-            {hoveredSegment === 'cancelled' && (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-slate-900/90 px-3 py-1 font-bold text-rose-400 shadow-md">
-                <span className="size-2 rounded-full bg-[#F43F5E]" />
-                Đã hủy: {fmtNumber(cancelled)} vé ({fmtRatePercent(pctCancelled)} tổng vé)
-              </span>
-            )}
-          </div>
-        )}
       </div>
 
       {/* ── Three Summary Metric Cards ── */}
