@@ -30,9 +30,7 @@ import {
 import { DateRangeFilter, getDateRange, getDateRangeLabel } from '@/components/DateRangeFilter.jsx'
 import { fetchOrganizerEvents } from '@/services/organizerEvents.js'
 import {
-  fetchCheckinStats,
   fetchRevenueStats,
-  fetchTicketSalesAnalytics,
   generateFinancialSummary,
 } from '@/services/organizerOrders.js'
 import { fetchCurrentPlan } from '@/services/subscriptions.js'
@@ -1121,10 +1119,10 @@ export function OrganizerDashboardPage() {
   const [currentPlan, setCurrentPlan] = useState(null)
   const [stats, setStats] = useState(null)
   const [comparisonStats, setComparisonStats] = useState(null)
-  const [ticketSales, setTicketSales] = useState(null)
-  const [singleEventCheckin, setSingleEventCheckin] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const pendingEventAutoRangeRef = useRef(true)
+  const skipNextLoadRef = useRef(false)
 
   // AI Executive Advisor State
   const [financialSummary, setFinancialSummary] = useState(null)
@@ -1152,30 +1150,46 @@ export function OrganizerDashboardPage() {
       .finally(() => setEventsLoading(false))
   }, [])
 
-  // 2. Load stats, ticket analytics, and checkin data
+  const handleSelectEvent = useCallback((nextEventId) => {
+    const normalizedId = nextEventId || ''
+    skipNextLoadRef.current = false
+    pendingEventAutoRangeRef.current = true
+    setSelectedEventId(normalizedId)
+  }, [])
+
+  // 2. Load stats
   const loadStats = useCallback(async () => {
+    if (skipNextLoadRef.current) {
+      skipNextLoadRef.current = false
+      return
+    }
+
     setLoading(true)
     setError('')
     try {
+      const shouldAutoRange = Boolean(pendingEventAutoRangeRef.current)
       const range = getDateRange(datePreset, { from: customFrom, to: customTo })
-      const params = { dateFrom: range.dateFrom, dateTo: range.dateTo }
-      if (selectedEventId) params.eventId = selectedEventId
+      const params = shouldAutoRange
+        ? (selectedEventId ? { eventId: selectedEventId } : {})
+        : {
+            dateFrom: range.dateFrom,
+            dateTo: range.dateTo,
+            ...(selectedEventId ? { eventId: selectedEventId } : {}),
+          }
 
-      const promises = [fetchRevenueStats(params)]
-
-      // If single event is chosen, fetch detailed ticket analytics & checkin stats
-      if (selectedEventId) {
-        promises.push(fetchTicketSalesAnalytics(params).catch(() => null))
-        promises.push(fetchCheckinStats(selectedEventId).catch(() => null))
-      } else {
-        promises.push(Promise.resolve(null))
-        promises.push(Promise.resolve(null))
-      }
-
-      const [data, salesData, checkinData] = await Promise.all(promises)
+      const data = await fetchRevenueStats(params)
       setStats(data)
-      setTicketSales(salesData)
-      setSingleEventCheckin(checkinData)
+
+      if (shouldAutoRange) {
+        pendingEventAutoRangeRef.current = false
+        const autoRange = data?.applied_date_range
+        if (autoRange?.from_date && autoRange?.to_date) {
+          skipNextLoadRef.current = true
+          setDatePreset('custom')
+          setCustomFrom(autoRange.from_date)
+          setCustomTo(autoRange.to_date)
+        }
+      }
 
       // Comparison stats if enabled
       if (comparison.enabled) {
@@ -1281,10 +1295,10 @@ export function OrganizerDashboardPage() {
   // Tiers for single event view
   const singleEventTiers = useMemo(() => {
     if (!selectedEventId) return []
-    if (ticketSales?.by_ticket_type?.length) return ticketSales.by_ticket_type
+    if (stats?.ticket_tiers?.length) return stats.ticket_tiers
     if (financialSummary?.intelligence?.tier_breakdown?.length) return financialSummary.intelligence.tier_breakdown
     return []
-  }, [selectedEventId, ticketSales, financialSummary])
+  }, [selectedEventId, stats, financialSummary])
 
   const avgOrderValue = Number(overall.total_orders || 0) > 0
     ? Math.round(Number(overall.gross_revenue || 0) / Number(overall.total_orders))
@@ -1342,7 +1356,7 @@ export function OrganizerDashboardPage() {
           <OrganizerEventPicker
             events={events}
             selectedEventId={selectedEventId}
-            onSelectEvent={setSelectedEventId}
+            onSelectEvent={handleSelectEvent}
             loading={eventsLoading}
           />
 
@@ -1365,9 +1379,21 @@ export function OrganizerDashboardPage() {
                 },
               })
             }}
-            onPresetChange={setDatePreset}
-            onCustomFromChange={setCustomFrom}
-            onCustomToChange={setCustomTo}
+            onPresetChange={(val) => {
+              pendingEventAutoRangeRef.current = false
+              skipNextLoadRef.current = false
+              setDatePreset(val)
+            }}
+            onCustomFromChange={(val) => {
+              pendingEventAutoRangeRef.current = false
+              skipNextLoadRef.current = false
+              setCustomFrom(val)
+            }}
+            onCustomToChange={(val) => {
+              pendingEventAutoRangeRef.current = false
+              skipNextLoadRef.current = false
+              setCustomTo(val)
+            }}
             onComparisonChange={setComparison}
             compact
           />
@@ -1456,7 +1482,7 @@ export function OrganizerDashboardPage() {
 
             <HeroKpiCard
               label={isEnglish ? 'Tickets Sold' : 'Vé đã bán'}
-              value={`${fmtNumber(dashboard.issued_tickets)} ${isEnglish ? 'tickets' : 'vé'}`}
+              value={`${fmtNumber(dashboard.valid_tickets_total ?? (Number(dashboard.checked_in_tickets || 0) + Number(dashboard.valid_tickets || 0)))} ${isEnglish ? 'tickets' : 'vé'}`}
               sub={isEnglish ? `Out of ${fmtNumber(dashboard.total_capacity)} available tickets` : `Trên tổng ${fmtNumber(dashboard.total_capacity)} vé khả dụng`}
               tone="emerald"
             />
@@ -1466,7 +1492,7 @@ export function OrganizerDashboardPage() {
               value={fmtRatePercent(dashboard.occupancy_rate)}
               sub={
                 Number(dashboard.total_capacity) > 0
-                  ? (isEnglish ? `Seat occupancy performance (${fmtNumber(dashboard.issued_tickets)} / ${fmtNumber(dashboard.total_capacity)})` : `Hiệu suất tiêu thụ chỗ ngồi (${fmtNumber(dashboard.issued_tickets)} / ${fmtNumber(dashboard.total_capacity)})`)
+                  ? (isEnglish ? `Seat occupancy performance (${fmtNumber(dashboard.valid_tickets_total ?? (Number(dashboard.checked_in_tickets || 0) + Number(dashboard.valid_tickets || 0)))} / ${fmtNumber(dashboard.total_capacity)})` : `Hiệu suất tiêu thụ chỗ ngồi (${fmtNumber(dashboard.valid_tickets_total ?? (Number(dashboard.checked_in_tickets || 0) + Number(dashboard.valid_tickets || 0)))} / ${fmtNumber(dashboard.total_capacity)})`)
                   : (isEnglish ? 'Seat occupancy performance' : 'Hiệu suất tiêu thụ chỗ ngồi')
               }
               progressBar={dashboard.occupancy_rate}
@@ -1750,13 +1776,13 @@ export function OrganizerDashboardPage() {
                   {/* Horizontal Bar Chart for Event Revenue Comparison */}
                   <EventRevenueBarChart
                     eventsRevenue={byEvent}
-                    onSelectEvent={(id) => setSelectedEventId(id)}
+                    onSelectEvent={handleSelectEvent}
                   />
 
                   {/* Detailed Event Revenue Table */}
                   <EventsPerformanceTable
                     eventsRevenue={byEvent}
-                    onDrillDownEvent={(id) => setSelectedEventId(id)}
+                    onDrillDownEvent={handleSelectEvent}
                   />
                 </OrganizerPanel>
               )}
@@ -1768,7 +1794,6 @@ export function OrganizerDashboardPage() {
               <TicketStatusOverviewPanel
                 dashboard={dashboard}
                 isSingleEvent={Boolean(selectedEventId)}
-                checkinStats={singleEventCheckin}
               />
 
               {/* In Portfolio Mode: Show Portfolio Health & Next Event */}
