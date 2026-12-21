@@ -34,11 +34,13 @@ function mapOrganizerEvent(row) {
   return {
     id: row.id,
     title: row.title,
-    slug: row.slug,
+    start_time: row.start_time,
     end_time: row.end_time,
     status: row.status,
-    feedback_count: row.feedback_count,
-    average_rating: row.average_rating ? Number(row.average_rating) : null,
+    display_state: row.display_state,
+    approval_status: row.approval_status,
+    thumbnail_url: row.thumbnail_url,
+    category_name: row.category_name,
   };
 }
 
@@ -152,9 +154,11 @@ class FeedbacksService {
       event: {
         id: event.id,
         title: event.title,
-        slug: event.slug,
+        start_time: event.start_time,
         end_time: event.end_time,
         status: event.status,
+        display_state: event.display_state,
+        approval_status: event.approval_status,
       },
       summary: {
         total_feedbacks: total,

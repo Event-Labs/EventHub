@@ -702,7 +702,138 @@ class OrganizerOrdersRepository {
    * - Daily revenue for last 30 days (for chart)
    */
   async getRevenueStats(organizerId, { eventId, dateFrom, dateTo } = {}) {
-    const baseConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')"];
+    let effectiveDateFrom = dateFrom || null;
+    let effectiveDateTo = dateTo || null;
+    let appliedDateRange = null;
+
+    if (!effectiveDateFrom && !effectiveDateTo) {
+      const formatVnYmd = (value) => {
+        if (!value) return null;
+        const d = new Date(value);
+        if (Number.isNaN(d.getTime())) return null;
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Ho_Chi_Minh',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(d);
+      };
+
+      const boundsRes = eventId
+        ? await db.query(
+            `
+            SELECT
+              (
+                SELECT MIN(o.created_at)
+                FROM orders o
+                WHERE o.organizer_id = $1
+                  AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')
+                  AND EXISTS (
+                    SELECT 1
+                    FROM order_items oi
+                    JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+                    JOIN event_sessions es ON es.id = tt.event_session_id
+                    WHERE oi.order_id = o.id
+                      AND es.event_id = $2
+                  )
+              ) AS first_sale_at,
+              (
+                SELECT MAX(o.created_at)
+                FROM orders o
+                WHERE o.organizer_id = $1
+                  AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')
+                  AND EXISTS (
+                    SELECT 1
+                    FROM order_items oi
+                    JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+                    JOIN event_sessions es ON es.id = tt.event_session_id
+                    WHERE oi.order_id = o.id
+                      AND es.event_id = $2
+                  )
+              ) AS last_sale_at,
+              COALESCE(time_summary.start_time, e.start_time, e.created_at) AS event_start_at,
+              COALESCE(
+                time_summary.end_time,
+                e.end_time,
+                COALESCE(time_summary.start_time, e.start_time) + INTERVAL '4 hours'
+              ) AS event_end_at
+            FROM events e
+            LEFT JOIN LATERAL (
+              SELECT MIN(es.start_time) AS start_time, MAX(es.end_time) AS end_time
+              FROM event_sessions es
+              WHERE es.event_id = e.id
+            ) time_summary ON true
+            WHERE e.id = $2
+              AND e.organizer_id = $1
+              AND e.deleted_at IS NULL
+            LIMIT 1
+            `,
+            [organizerId, eventId],
+          )
+        : await db.query(
+            `
+            SELECT
+              (
+                SELECT MIN(o.created_at)
+                FROM orders o
+                WHERE o.organizer_id = $1
+                  AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')
+              ) AS first_sale_at,
+              (
+                SELECT MAX(o.created_at)
+                FROM orders o
+                WHERE o.organizer_id = $1
+                  AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')
+              ) AS last_sale_at,
+              (
+                SELECT MIN(e.created_at)
+                FROM events e
+                WHERE e.organizer_id = $1
+                  AND e.deleted_at IS NULL
+              ) AS event_start_at,
+              GREATEST(
+                COALESCE((
+                  SELECT MAX(o.created_at)
+                  FROM orders o
+                  WHERE o.organizer_id = $1
+                    AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')
+                ), NOW()),
+                NOW()
+              ) AS event_end_at
+            `,
+            [organizerId],
+          );
+
+      const bounds = boundsRes.rows[0];
+      if (bounds) {
+        const rawFrom = bounds.first_sale_at || bounds.event_start_at || new Date();
+        const rawToCandidate = bounds.event_end_at || bounds.last_sale_at || new Date();
+        const fromDateObj = new Date(rawFrom);
+        const toDateObj = new Date(rawToCandidate);
+        const normalizedTo =
+          !Number.isNaN(fromDateObj.getTime()) &&
+          !Number.isNaN(toDateObj.getTime()) &&
+          toDateObj < fromDateObj
+            ? fromDateObj
+            : toDateObj;
+
+        const fromYmd = formatVnYmd(fromDateObj);
+        const toYmd = formatVnYmd(normalizedTo) || fromYmd;
+
+        if (fromYmd && toYmd) {
+          effectiveDateFrom = `${fromYmd}T00:00:00.000+07:00`;
+          effectiveDateTo = `${toYmd}T23:59:59.999+07:00`;
+          appliedDateRange = {
+            date_from: effectiveDateFrom,
+            date_to: effectiveDateTo,
+            from_date: fromYmd,
+            to_date: toYmd,
+          };
+        }
+      }
+    }
+
+    const baseConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')"];
     const params = [organizerId];
     let idx = 2;
 
@@ -711,30 +842,30 @@ class OrganizerOrdersRepository {
       params.push(eventId);
       idx += 1;
     }
-    if (dateFrom) {
+    if (effectiveDateFrom) {
       baseConditions.push(`o.created_at >= $${idx}`);
-      params.push(dateFrom);
+      params.push(effectiveDateFrom);
       idx += 1;
     }
-    if (dateTo) {
+    if (effectiveDateTo) {
       baseConditions.push(`o.created_at <= $${idx}`);
-      params.push(dateTo);
+      params.push(effectiveDateTo);
       idx += 1;
     }
 
     const whereClause = baseConditions.join(' AND ');
 
-    const periodConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')"];
+    const periodConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')"];
     const periodParams = [organizerId];
     let periodIdx = 2;
-    if (dateFrom) {
+    if (effectiveDateFrom) {
       periodConditions.push(`o.created_at >= $${periodIdx}`);
-      periodParams.push(dateFrom);
+      periodParams.push(effectiveDateFrom);
       periodIdx += 1;
     }
-    if (dateTo) {
+    if (effectiveDateTo) {
       periodConditions.push(`o.created_at <= $${periodIdx}`);
-      periodParams.push(dateTo);
+      periodParams.push(effectiveDateTo);
     }
 
     const { rows: subscriptionTableRows } = await db.query(
@@ -747,14 +878,14 @@ class OrganizerOrdersRepository {
       const subscriptionConditions = ['spo.organizer_id = $1', "spo.status = 'PAID'"];
       const subscriptionParams = [organizerId];
       let subscriptionIdx = 2;
-      if (dateFrom) {
+      if (effectiveDateFrom) {
         subscriptionConditions.push(`spo.paid_at >= $${subscriptionIdx}`);
-        subscriptionParams.push(dateFrom);
+        subscriptionParams.push(effectiveDateFrom);
         subscriptionIdx += 1;
       }
-      if (dateTo) {
+      if (effectiveDateTo) {
         subscriptionConditions.push(`spo.paid_at <= $${subscriptionIdx}`);
-        subscriptionParams.push(dateTo);
+        subscriptionParams.push(effectiveDateTo);
       }
 
       const subscriptionCostRes = await db.query(
@@ -861,10 +992,10 @@ class OrganizerOrdersRepository {
         WHERE oi.order_id = o.id
       ) oi_cnt ON true
       WHERE o.organizer_id = $1
-        AND o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')
+        AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')
         ${eventId ? `AND e.id = $${params.indexOf(eventId) + 1}` : ''}
-        ${dateFrom ? `AND o.created_at >= $${params.indexOf(dateFrom) + 1}` : ''}
-        ${dateTo ? `AND o.created_at <= $${params.indexOf(dateTo) + 1}` : ''}
+        ${effectiveDateFrom ? `AND o.created_at >= $${params.indexOf(effectiveDateFrom) + 1}` : ''}
+        ${effectiveDateTo ? `AND o.created_at <= $${params.indexOf(effectiveDateTo) + 1}` : ''}
       GROUP BY e.id, e.title, e.status, e.start_time
       ORDER BY ticket_net_revenue DESC
       `,
@@ -873,8 +1004,8 @@ class OrganizerOrdersRepository {
 
     // Daily revenue for last 30 days (or filtered range)
     const dailyParams = [organizerId];
-    const dailyFrom = dateFrom || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-    const dailyTo = dateTo || new Date().toISOString();
+    const dailyFrom = effectiveDateFrom || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const dailyTo = effectiveDateTo || new Date().toISOString();
     dailyParams.push(dailyFrom, dailyTo);
     if (eventId) dailyParams.push(eventId);
 
@@ -904,7 +1035,7 @@ class OrganizerOrdersRepository {
         WHERE oi.order_id = o.id
       ) oi_cnt ON true
       WHERE o.organizer_id = $1
-        AND o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')
+        AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')
         AND o.created_at >= $2
         AND o.created_at <= $3
         ${eventId ? `AND ev_ref.event_id = $4` : ''}
@@ -958,29 +1089,101 @@ class OrganizerOrdersRepository {
     );
 
     const ticketOpsParams = [organizerId];
-    if (eventId) ticketOpsParams.push(eventId);
+    let ticketOpsIdx = 2;
+    let ticketOpsEventClause = '';
+    if (eventId) {
+      ticketOpsEventClause = `AND e.id = $${ticketOpsIdx}`;
+      ticketOpsParams.push(eventId);
+      ticketOpsIdx += 1;
+    }
+    const ticketOpsOrderDateConditions = [];
+    if (effectiveDateFrom) {
+      ticketOpsOrderDateConditions.push(`o.created_at >= $${ticketOpsIdx}`);
+      ticketOpsParams.push(effectiveDateFrom);
+      ticketOpsIdx += 1;
+    }
+    if (effectiveDateTo) {
+      ticketOpsOrderDateConditions.push(`o.created_at <= $${ticketOpsIdx}`);
+      ticketOpsParams.push(effectiveDateTo);
+      ticketOpsIdx += 1;
+    }
+    const ticketOpsOrderDateSql = ticketOpsOrderDateConditions.length
+      ? `AND ${ticketOpsOrderDateConditions.join(' AND ')}`
+      : '';
+
     const ticketOpsRes = await db.query(
       `
       SELECT
-        COUNT(t.id)::int AS issued_tickets,
+        COUNT(t.id) FILTER (WHERE t.status IN ('USED', 'VALID', 'REFUND_PENDING', 'REFUND_REQUESTED', 'CANCELLED', 'REFUNDED'))::int AS issued_tickets,
         COUNT(t.id) FILTER (WHERE t.status = 'USED')::int AS checked_in_tickets,
-        COUNT(t.id) FILTER (WHERE t.status = 'VALID')::int AS valid_tickets,
-        COUNT(t.id) FILTER (WHERE t.status = 'CANCELLED')::int AS cancelled_tickets
+        COUNT(t.id) FILTER (WHERE t.status IN ('VALID', 'REFUND_PENDING', 'REFUND_REQUESTED'))::int AS valid_tickets,
+        COUNT(t.id) FILTER (WHERE t.status IN ('CANCELLED', 'REFUNDED'))::int AS cancelled_tickets
       FROM tickets t
       JOIN events e ON e.id = t.event_id
       WHERE e.organizer_id = $1
         AND e.deleted_at IS NULL
-        ${eventId ? 'AND e.id = $2' : ''}
+        ${ticketOpsEventClause}
         AND EXISTS (
           SELECT 1
           FROM orders o
           JOIN order_items oi ON oi.order_id = o.id
           WHERE oi.id = t.order_item_id
-            AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+            AND o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')
+            ${ticketOpsOrderDateSql}
         )
       `,
       ticketOpsParams,
     );
+
+    let ticketTiers = [];
+    if (eventId) {
+      const tierParams = [organizerId, eventId];
+      let tierIdx = 3;
+      const tierDateConditions = [];
+      if (effectiveDateFrom) {
+        tierDateConditions.push(`o.created_at >= $${tierIdx}`);
+        tierParams.push(effectiveDateFrom);
+        tierIdx += 1;
+      }
+      if (effectiveDateTo) {
+        tierDateConditions.push(`o.created_at <= $${tierIdx}`);
+        tierParams.push(effectiveDateTo);
+        tierIdx += 1;
+      }
+      const tierDateSql = tierDateConditions.length ? `AND ${tierDateConditions.join(' AND ')}` : '';
+
+      const ticketTiersRes = await db.query(
+        `
+        SELECT
+          tt.id                                                  AS ticket_type_id,
+          tt.name                                                AS ticket_type_name,
+          tt.price                                               AS unit_price,
+          tt.quantity                                            AS capacity,
+          es.session_name                                        AS session_name,
+          COALESCE(SUM(oi.quantity) FILTER (WHERE o.id IS NOT NULL), 0)::int AS sold_quantity,
+          COALESCE(SUM(oi.final_price) FILTER (WHERE o.id IS NOT NULL), 0)::numeric AS revenue,
+          CASE WHEN tt.quantity > 0
+            THEN ROUND((COALESCE(SUM(oi.quantity) FILTER (WHERE o.id IS NOT NULL), 0)::numeric / tt.quantity) * 100, 1)
+            ELSE 0
+          END                                                    AS occupancy_rate
+        FROM ticket_types tt
+        JOIN event_sessions es ON es.id = tt.event_session_id
+        JOIN events e ON e.id = es.event_id
+        LEFT JOIN order_items oi ON oi.ticket_type_id = tt.id
+        LEFT JOIN orders o ON o.id = oi.order_id
+          AND o.organizer_id = $1
+          AND o.status IN ('PAID', 'CONFIRMED')
+          ${tierDateSql}
+        WHERE e.organizer_id = $1
+          AND e.deleted_at IS NULL
+          AND e.id = $2
+        GROUP BY tt.id, tt.name, tt.price, tt.quantity, es.session_name
+        ORDER BY sold_quantity DESC, tt.price DESC
+        `,
+        tierParams,
+      );
+      ticketTiers = ticketTiersRes.rows;
+    }
 
     const nextEventRes = await db.query(
       `
@@ -1078,14 +1281,14 @@ class OrganizerOrdersRepository {
       const dailySubscriptionConditions = ['spo.organizer_id = $1', "spo.status = 'PAID'"];
       const dailySubscriptionParams = [organizerId];
       let dailySubscriptionIdx = 2;
-      if (dateFrom) {
+      if (effectiveDateFrom) {
         dailySubscriptionConditions.push(`spo.paid_at >= $${dailySubscriptionIdx}`);
-        dailySubscriptionParams.push(dateFrom);
+        dailySubscriptionParams.push(effectiveDateFrom);
         dailySubscriptionIdx += 1;
       }
-      if (dateTo) {
+      if (effectiveDateTo) {
         dailySubscriptionConditions.push(`spo.paid_at <= $${dailySubscriptionIdx}`);
-        dailySubscriptionParams.push(dateTo);
+        dailySubscriptionParams.push(effectiveDateTo);
       }
 
       const dailySubscriptionRes = await db.query(
@@ -1133,11 +1336,14 @@ class OrganizerOrdersRepository {
       },
       by_event: byEvent,
       daily_revenue: dailyRevenue,
+      ticket_tiers: ticketTiers,
+      applied_date_range: appliedDateRange,
       dashboard: {
         ...dashboard,
         ...capacity,
         ...ticketOps,
-        occupancy_rate: totalCapacity > 0 ? (issuedTickets / totalCapacity) * 100 : 0,
+        valid_tickets_total: validCheckinDenominator,
+        occupancy_rate: totalCapacity > 0 ? (validCheckinDenominator / totalCapacity) * 100 : 0,
         checkin_rate: validCheckinDenominator > 0 ? (checkedInTickets / validCheckinDenominator) * 100 : 0,
         next_event: nextEventRes.rows[0] || null,
       },
@@ -1158,7 +1364,144 @@ class OrganizerOrdersRepository {
    * - Daily sales trend (for chart)
    */
   async getTicketSalesAnalytics(organizerId, { eventId, dateFrom, dateTo } = {}) {
-    const baseConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED', 'CONFIRMED')"];
+    let effectiveDateFrom = dateFrom || null;
+    let effectiveDateTo = dateTo || null;
+    let appliedDateRange = null;
+
+    if (!effectiveDateFrom && !effectiveDateTo) {
+      const formatVnYmd = (value) => {
+        if (!value) return null;
+        const d = new Date(value);
+        if (Number.isNaN(d.getTime())) return null;
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Ho_Chi_Minh',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(d);
+      };
+
+      const boundsRes = eventId
+        ? await db.query(
+            `
+            SELECT
+              (
+                SELECT MIN(o.created_at)
+                FROM orders o
+                WHERE o.organizer_id = $1
+                  AND o.status IN ('PAID', 'CONFIRMED')
+                  AND EXISTS (
+                    SELECT 1
+                    FROM order_items oi
+                    JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+                    JOIN event_sessions es ON es.id = tt.event_session_id
+                    WHERE oi.order_id = o.id
+                      AND es.event_id = $2
+                  )
+              ) AS first_sale_at,
+              (
+                SELECT MAX(o.created_at)
+                FROM orders o
+                WHERE o.organizer_id = $1
+                  AND o.status IN ('PAID', 'CONFIRMED')
+                  AND EXISTS (
+                    SELECT 1
+                    FROM order_items oi
+                    JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+                    JOIN event_sessions es ON es.id = tt.event_session_id
+                    WHERE oi.order_id = o.id
+                      AND es.event_id = $2
+                  )
+              ) AS last_sale_at,
+              COALESCE(time_summary.start_time, e.start_time, e.created_at) AS event_start_at,
+              COALESCE(
+                time_summary.end_time,
+                e.end_time,
+                COALESCE(time_summary.start_time, e.start_time) + INTERVAL '4 hours'
+              ) AS event_end_at
+            FROM events e
+            LEFT JOIN LATERAL (
+              SELECT MIN(es.start_time) AS start_time, MAX(es.end_time) AS end_time
+              FROM event_sessions es
+              WHERE es.event_id = e.id
+            ) time_summary ON true
+            WHERE e.id = $2
+              AND e.organizer_id = $1
+              AND e.deleted_at IS NULL
+            LIMIT 1
+            `,
+            [organizerId, eventId],
+          )
+        : await db.query(
+            `
+            SELECT
+              (
+                SELECT MIN(o.created_at)
+                FROM orders o
+                WHERE o.organizer_id = $1
+                  AND o.status IN ('PAID', 'CONFIRMED')
+              ) AS first_sale_at,
+              (
+                SELECT MAX(o.created_at)
+                FROM orders o
+                WHERE o.organizer_id = $1
+                  AND o.status IN ('PAID', 'CONFIRMED')
+              ) AS last_sale_at,
+              (
+                SELECT MIN(e.created_at)
+                FROM events e
+                WHERE e.organizer_id = $1
+                  AND e.deleted_at IS NULL
+              ) AS event_start_at,
+              GREATEST(
+                COALESCE((
+                  SELECT MAX(o.created_at)
+                  FROM orders o
+                  WHERE o.organizer_id = $1
+                    AND o.status IN ('PAID', 'CONFIRMED')
+                ), NOW()),
+                NOW()
+              ) AS event_end_at
+            `,
+            [organizerId],
+          );
+
+      const bounds = boundsRes.rows[0];
+      if (bounds) {
+        const rawFrom = bounds.first_sale_at || bounds.event_start_at || new Date();
+        let rawToCandidate = bounds.last_sale_at || bounds.event_end_at || new Date();
+        if (bounds.last_sale_at && bounds.event_end_at) {
+          rawToCandidate =
+            new Date(bounds.last_sale_at) > new Date(bounds.event_end_at)
+              ? bounds.last_sale_at
+              : bounds.event_end_at;
+        }
+        const fromDateObj = new Date(rawFrom);
+        const toDateObj = new Date(rawToCandidate);
+        const normalizedTo =
+          !Number.isNaN(fromDateObj.getTime()) &&
+          !Number.isNaN(toDateObj.getTime()) &&
+          toDateObj < fromDateObj
+            ? fromDateObj
+            : toDateObj;
+
+        const fromYmd = formatVnYmd(fromDateObj);
+        const toYmd = formatVnYmd(normalizedTo) || fromYmd;
+
+        if (fromYmd && toYmd) {
+          effectiveDateFrom = `${fromYmd}T00:00:00.000+07:00`;
+          effectiveDateTo = `${toYmd}T23:59:59.999+07:00`;
+          appliedDateRange = {
+            date_from: effectiveDateFrom,
+            date_to: effectiveDateTo,
+            from_date: fromYmd,
+            to_date: toYmd,
+          };
+        }
+      }
+    }
+
+    const baseConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED', 'REFUNDED')"];
     const params = [organizerId];
     let idx = 2;
 
@@ -1167,14 +1510,14 @@ class OrganizerOrdersRepository {
       params.push(eventId);
       idx += 1;
     }
-    if (dateFrom) {
+    if (effectiveDateFrom) {
       baseConditions.push(`o.created_at >= $${idx}`);
-      params.push(dateFrom);
+      params.push(effectiveDateFrom);
       idx += 1;
     }
-    if (dateTo) {
+    if (effectiveDateTo) {
       baseConditions.push(`o.created_at <= $${idx}`);
-      params.push(dateTo);
+      params.push(effectiveDateTo);
       idx += 1;
     }
 
@@ -1228,10 +1571,10 @@ class OrganizerOrdersRepository {
         tt.quantity                                            AS capacity,
         e.title                                                AS event_title,
         es.session_name                                        AS session_name,
-        COALESCE(SUM(oi.quantity), 0)::int                     AS sold_quantity,
-        COALESCE(SUM(oi.final_price), 0)::numeric              AS revenue,
+        COALESCE(SUM(oi.quantity) FILTER (WHERE o.id IS NOT NULL), 0)::int AS sold_quantity,
+        COALESCE(SUM(oi.final_price) FILTER (WHERE o.id IS NOT NULL), 0)::numeric AS revenue,
         CASE WHEN tt.quantity > 0
-          THEN ROUND((COALESCE(SUM(oi.quantity), 0)::numeric / tt.quantity) * 100, 1)
+          THEN ROUND((COALESCE(SUM(oi.quantity) FILTER (WHERE o.id IS NOT NULL), 0)::numeric / tt.quantity) * 100, 1)
           ELSE 0
         END                                                    AS occupancy_rate
       FROM ticket_types tt
@@ -1247,8 +1590,8 @@ class OrganizerOrdersRepository {
           JOIN event_sessions es2 ON es2.id = tt2.event_session_id
           WHERE oi2.order_id = o.id AND es2.event_id = $${params.indexOf(eventId) + 1}
         )` : ''}
-        ${dateFrom ? `AND o.created_at >= $${params.indexOf(dateFrom) + 1}` : ''}
-        ${dateTo   ? `AND o.created_at <= $${params.indexOf(dateTo) + 1}`   : ''}
+        ${effectiveDateFrom ? `AND o.created_at >= $${params.indexOf(effectiveDateFrom) + 1}` : ''}
+        ${effectiveDateTo   ? `AND o.created_at <= $${params.indexOf(effectiveDateTo) + 1}`   : ''}
       WHERE e.organizer_id = $1
         AND e.deleted_at IS NULL
         ${eventId ? `AND e.id = $${params.indexOf(eventId) + 1}` : ''}
@@ -1272,8 +1615,8 @@ class OrganizerOrdersRepository {
            JOIN event_sessions es2 ON es2.id = tt2.event_session_id
            WHERE es2.event_id = e.id), 0
         )::int                                                 AS total_capacity,
-        COALESCE(SUM(oi.quantity), 0)::int                     AS sold_quantity,
-        COALESCE(SUM(oi.final_price), 0)::numeric              AS revenue,
+        COALESCE(SUM(oi.quantity) FILTER (WHERE o.id IS NOT NULL), 0)::int AS sold_quantity,
+        COALESCE(SUM(oi.final_price) FILTER (WHERE o.id IS NOT NULL), 0)::numeric AS revenue,
         COUNT(DISTINCT o.id)::int                              AS total_orders
       FROM events e
       LEFT JOIN event_sessions es ON es.id = (
@@ -1286,8 +1629,8 @@ class OrganizerOrdersRepository {
       LEFT JOIN orders o ON o.id = oi.order_id
         AND o.organizer_id = $1
         AND o.status IN ('PAID', 'CONFIRMED')
-        ${dateFrom ? `AND o.created_at >= $${params.indexOf(dateFrom) + 1}` : ''}
-        ${dateTo   ? `AND o.created_at <= $${params.indexOf(dateTo) + 1}`   : ''}
+        ${effectiveDateFrom ? `AND o.created_at >= $${params.indexOf(effectiveDateFrom) + 1}` : ''}
+        ${effectiveDateTo   ? `AND o.created_at <= $${params.indexOf(effectiveDateTo) + 1}`   : ''}
       WHERE e.organizer_id = $1
         AND e.deleted_at IS NULL
         ${eventId ? `AND e.id = $${params.indexOf(eventId) + 1}` : ''}
@@ -1299,8 +1642,8 @@ class OrganizerOrdersRepository {
 
     // Daily sales trend
     const dailyParams = [organizerId];
-    const dailyFrom = dateFrom || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-    const dailyTo   = dateTo   || new Date().toISOString();
+    const dailyFrom = effectiveDateFrom || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const dailyTo   = effectiveDateTo   || new Date().toISOString();
     dailyParams.push(dailyFrom, dailyTo);
     if (eventId) dailyParams.push(eventId);
 
@@ -1392,6 +1735,7 @@ class OrganizerOrdersRepository {
       by_ticket_type: byTicketTypeRes.rows,
       by_event:        byEvent,
       daily_sales:     dailyRes.rows,
+      applied_date_range: appliedDateRange,
     };
   }
 }

@@ -49,6 +49,9 @@ export function OrganizerEventPicker({
   allowAll = true,
   placeholder = 'Chọn sự kiện...',
   showCalendarIcon = false,
+  statusResolver = getEventOperationalStatus,
+  customTabs = null,
+  showTabsScrollbar = false,
 }) {
   const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -126,19 +129,31 @@ export function OrganizerEventPicker({
   const enrichedEvents = useMemo(() => {
     return events.map((ev) => ({
       ...ev,
-      _opStatus: getEventOperationalStatus(ev),
+      _opStatus: statusResolver(ev),
     }))
-  }, [events])
+  }, [events, statusResolver])
 
   // Counts by tab
   const counts = useMemo(() => {
+    if (Array.isArray(customTabs) && customTabs.length > 0) {
+      const res = { ALL: enrichedEvents.length }
+      customTabs.forEach((tab) => {
+        if (tab.key !== 'ALL') res[tab.key] = 0
+      })
+      enrichedEvents.forEach((ev) => {
+        const g = ev._opStatus?.group
+        if (g && res[g] !== undefined) res[g] += 1
+      })
+      return res
+    }
+
     const res = { ALL: enrichedEvents.length, RUNNING: 0, UPCOMING: 0, ENDED: 0, DRAFT: 0 }
     enrichedEvents.forEach((ev) => {
       const g = ev._opStatus.group || 'UPCOMING'
       if (res[g] !== undefined) res[g] += 1
     })
     return res
-  }, [enrichedEvents])
+  }, [enrichedEvents, customTabs])
 
   // Filtered list based on search and active tab
   const filteredEvents = useMemo(() => {
@@ -180,6 +195,13 @@ export function OrganizerEventPicker({
   const { isEnglish, t } = useLanguage()
 
   const tabs = useMemo(() => {
+    if (Array.isArray(customTabs) && customTabs.length > 0) {
+      return customTabs.map((tab) => ({
+        ...tab,
+        count: counts[tab.key] || 0,
+      }))
+    }
+
     const list = [
       { key: 'ALL', label: isEnglish ? 'All' : 'Tất cả', count: counts.ALL },
       { key: 'RUNNING', label: isEnglish ? 'Happening Now' : 'Đang diễn ra', count: counts.RUNNING, isLive: true },
@@ -190,7 +212,7 @@ export function OrganizerEventPicker({
       list.push({ key: 'DRAFT', label: isEnglish ? 'Draft & Pending' : 'Bản nháp & Chờ duyệt', count: counts.DRAFT })
     }
     return list
-  }, [counts, isEnglish])
+  }, [counts, isEnglish, customTabs])
 
   const displayLabel = label === 'Phạm vi sự kiện' ? (isEnglish ? 'Event Scope' : 'Phạm vi sự kiện') : (isEnglish && VI_TO_EN[label] ? VI_TO_EN[label] : label)
   const displayPlaceholder = placeholder === 'Chọn sự kiện...' ? (isEnglish ? 'Select event...' : 'Chọn sự kiện...') : placeholder
@@ -298,7 +320,21 @@ export function OrganizerEventPicker({
             </div>
 
             {/* Segmented Status Tabs */}
-            <div className="mb-2.5 flex items-center gap-1 overflow-x-auto pb-1 text-[11px] font-bold no-scrollbar">
+            <div
+              onWheel={(e) => {
+                if (!showTabsScrollbar || e.deltaY === 0) return
+                const el = e.currentTarget
+                if (el.scrollWidth > el.clientWidth) {
+                  el.scrollLeft += e.deltaY
+                  e.preventDefault()
+                }
+              }}
+              className={`mb-2.5 flex items-center gap-1 overflow-x-auto text-[11px] font-bold ${
+                showTabsScrollbar
+                  ? 'pb-2 [scrollbar-width:thin] [scrollbar-color:rgba(201,154,71,0.7)_rgba(255,255,255,0.08)] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-white/10 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#C99A47]/70 hover:[&::-webkit-scrollbar-thumb]:bg-[#E6C17A] [html.light_&]:[&::-webkit-scrollbar-track]:bg-[#C99A47]/15 [html.light_&]:[&::-webkit-scrollbar-thumb]:bg-[#C99A47]/65'
+                  : 'pb-1 no-scrollbar'
+              }`}
+            >
               {tabs.map((tab) => {
                 const active = activeTab === tab.key
                 return (

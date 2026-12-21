@@ -253,6 +253,34 @@ function SalesRevenueComboChart({ data = [], dateRangeLabel = '' }) {
     return () => observer.disconnect()
   }, [])
 
+  const height = 230
+  const safeData = data || []
+  const maxTickets = Math.max(...safeData.map((d) => Number(d.tickets_sold || 0)), 1)
+  const maxRevenue = Math.max(...safeData.map((d) => Number(d.revenue || 0)), 1)
+
+  // Deduplicated integer ticks for left Y-axis (Tickets)
+  const leftTicks = useMemo(() => {
+    if (maxTickets <= 4) {
+      return Array.from({ length: maxTickets + 1 }, (_, i) => ({
+        val: i,
+        yPos: height - (i / maxTickets) * (height - 45),
+      }))
+    }
+    const raw = [0, 0.25, 0.5, 0.75, 1].map((pct) => ({
+      val: Math.round(pct * maxTickets),
+      yPos: height - pct * (height - 45),
+    }))
+    return raw.filter((item, index, self) => index === self.findIndex((t) => t.val === item.val))
+  }, [maxTickets, height])
+
+  // Ticks for right Y-axis (Revenue)
+  const rightTicks = useMemo(() => {
+    return [0, 0.25, 0.5, 0.75, 1].map((pct) => ({
+      val: fmtNumber(Math.round(pct * maxRevenue)),
+      yPos: height - pct * (height - 45),
+    }))
+  }, [maxRevenue, height])
+
   if (!data || data.length === 0) {
     return (
       <div className="flex h-56 flex-col items-center justify-center gap-2 rounded-2xl border border-white/5 bg-slate-950/40 text-center text-sm text-slate-400 [html.light_&]:bg-[#FAF4EB]">
@@ -267,13 +295,10 @@ function SalesRevenueComboChart({ data = [], dateRangeLabel = '' }) {
     )
   }
 
-  const height = 230
   const totalTickets = data.reduce((s, d) => s + Number(d.tickets_sold || 0), 0)
   const totalRevenue = data.reduce((s, d) => s + Number(d.revenue || 0), 0)
   const totalOrders = data.reduce((s, d) => s + Number(d.orders || 0), 0)
 
-  const maxTickets = Math.max(...data.map((d) => Number(d.tickets_sold || 0)), 1)
-  const maxRevenue = Math.max(...data.map((d) => Number(d.revenue || 0)), 1)
   const peakDay = [...data].sort((a, b) => Number(b.tickets_sold || 0) - Number(a.tickets_sold || 0))[0]
 
   const count = data.length
@@ -299,29 +324,6 @@ function SalesRevenueComboChart({ data = [], dateRangeLabel = '' }) {
       y: height - yRatio * (height - 45) - 10,
     }
   })
-
-  // Deduplicated integer ticks for left Y-axis (Tickets)
-  const leftTicks = useMemo(() => {
-    if (maxTickets <= 4) {
-      return Array.from({ length: maxTickets + 1 }, (_, i) => ({
-        val: i,
-        yPos: height - (i / maxTickets) * (height - 45),
-      }))
-    }
-    const raw = [0, 0.25, 0.5, 0.75, 1].map((pct) => ({
-      val: Math.round(pct * maxTickets),
-      yPos: height - pct * (height - 45),
-    }))
-    return raw.filter((item, index, self) => index === self.findIndex((t) => t.val === item.val))
-  }, [maxTickets, height])
-
-  // Ticks for right Y-axis (Revenue)
-  const rightTicks = useMemo(() => {
-    return [0, 0.25, 0.5, 0.75, 1].map((pct) => ({
-      val: fmtNumber(Math.round(pct * maxRevenue)),
-      yPos: height - pct * (height - 45),
-    }))
-  }, [maxRevenue, height])
 
   const hoveredItem = hoveredIndex !== null ? data[hoveredIndex] : null
 
@@ -2022,6 +2024,8 @@ export function OrganizerTicketSalesPage() {
   const [comparisonAnalytics, setComparisonAnalytics] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const pendingEventAutoRangeRef = useRef(true)
+  const skipNextLoadRef = useRef(false)
 
   // Load current subscription plan
   useEffect(() => {
@@ -2053,15 +2057,44 @@ export function OrganizerTicketSalesPage() {
       .finally(() => setEventsLoading(false))
   }, [initialEventId])
 
+  const handleSelectEvent = useCallback((nextEventId) => {
+    const normalizedId = nextEventId || ''
+    skipNextLoadRef.current = false
+    pendingEventAutoRangeRef.current = true
+    setSelectedEventId(normalizedId)
+  }, [])
+
   const loadAnalytics = useCallback(async () => {
+    if (skipNextLoadRef.current) {
+      skipNextLoadRef.current = false
+      return
+    }
+
     setLoading(true)
     setError('')
     try {
+      const shouldAutoRange = Boolean(pendingEventAutoRangeRef.current)
       const range = getDateRange(datePreset, { from: customFrom, to: customTo })
-      const params = { dateFrom: range.dateFrom, dateTo: range.dateTo }
-      if (selectedEventId) params.eventId = selectedEventId
+      const params = shouldAutoRange
+        ? (selectedEventId ? { eventId: selectedEventId } : {})
+        : {
+            dateFrom: range.dateFrom,
+            dateTo: range.dateTo,
+            ...(selectedEventId ? { eventId: selectedEventId } : {}),
+          }
       const data = await fetchTicketSalesAnalytics(params)
       setAnalytics(data)
+
+      if (shouldAutoRange) {
+        pendingEventAutoRangeRef.current = false
+        const autoRange = data?.applied_date_range
+        if (autoRange?.from_date && autoRange?.to_date) {
+          skipNextLoadRef.current = true
+          setDatePreset('custom')
+          setCustomFrom(autoRange.from_date)
+          setCustomTo(autoRange.to_date)
+        }
+      }
 
       if (comparison.enabled) {
         const compRange = getDateRange('custom', { from: comparison.from, to: comparison.to })
@@ -2126,7 +2159,7 @@ export function OrganizerTicketSalesPage() {
           <OrganizerEventPicker
             events={events}
             selectedEventId={selectedEventId}
-            onSelectEvent={setSelectedEventId}
+            onSelectEvent={handleSelectEvent}
             loading={eventsLoading}
           />
 

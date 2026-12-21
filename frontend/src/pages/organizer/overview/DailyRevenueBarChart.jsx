@@ -37,6 +37,19 @@ function fmtNumber(n) {
   return Number(n || 0).toLocaleString(getAutoLocale())
 }
 
+function toLocalYmd(value) {
+  if (!value) return ''
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return value.trim()
+  }
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
 function fmtDateVi(dateStr) {
   if (!dateStr) return '—'
   const d = new Date(dateStr)
@@ -123,20 +136,35 @@ export function DailyRevenueBarChart({
   // 1. Fill continuous timeline for all dates in range
   const continuousDailySeries = useMemo(() => {
     if (!dateFrom || !dateTo) {
-      return (dailyRevenue || []).map((item) => ({
-        ...item,
-        gross_revenue: Number(item.gross_revenue || 0),
-        tickets_sold: Number(item.tickets_sold || 0),
-        orders: Number(item.orders || 0),
-        dayFormatted: typeof item.day === 'string' ? item.day.slice(5).replace('-', '/') : '',
-      }))
+      return (dailyRevenue || []).map((item) => {
+        const ymd = toLocalYmd(item.day)
+        const label = ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}` : ''
+        return {
+          ...item,
+          gross_revenue: Number(item.gross_revenue || 0),
+          tickets_sold: Number(item.tickets_sold || 0),
+          orders: Number(item.orders || 0),
+          dayFormatted: label,
+          axisLabel: label,
+        }
+      })
     }
 
     const map = new Map()
     for (const item of dailyRevenue || []) {
-      if (!item.day) continue
-      const key = typeof item.day === 'string' ? item.day.slice(0, 10) : new Date(item.day).toISOString().slice(0, 10)
-      map.set(key, item)
+      const key = toLocalYmd(item.day)
+      if (!key) continue
+      const prev = map.get(key)
+      if (prev) {
+        map.set(key, {
+          ...prev,
+          gross_revenue: Number(prev.gross_revenue || 0) + Number(item.gross_revenue || 0),
+          tickets_sold: Number(prev.tickets_sold || 0) + Number(item.tickets_sold || 0),
+          orders: Number(prev.orders || 0) + Number(item.orders || 0),
+        })
+      } else {
+        map.set(key, item)
+      }
     }
 
     const start = new Date(dateFrom)
@@ -164,6 +192,7 @@ export function DailyRevenueBarChart({
       list.push({
         day: key,
         dayFormatted: `${dd}/${mm}`,
+        axisLabel: `${dd}/${mm}`,
         dateLabel: fmtDateVi(key),
         gross_revenue: gross,
         tickets_sold: tickets,
@@ -205,6 +234,7 @@ export function DailyRevenueBarChart({
       weekly.push({
         day: first.day,
         dayFormatted: `${first.dayFormatted} - ${last.dayFormatted}`,
+        axisLabel: first.dayFormatted,
         dateLabel: `Tuần: ${first.dayFormatted} - ${last.dayFormatted}`,
         gross_revenue: weekGross,
         tickets_sold: weekTickets,
@@ -242,16 +272,7 @@ export function DailyRevenueBarChart({
     }))
   }, [chartData, maxVal, activeMetric])
 
-  // Dynamic X-axis interval
-  const tickInterval = useMemo(() => {
-    if (effectiveGranularity === 'weekly') return 0
-    if (chartData.length <= 10) return 0
-    if (chartData.length <= 20) return 1
-    if (chartData.length <= 35) return 2
-    return Math.ceil(chartData.length / 10)
-  }, [chartData.length, effectiveGranularity])
-
-  const { isEnglish, t } = useLanguage()
+  const { isEnglish } = useLanguage()
 
   const metricMeta = {
     gross_revenue: {
@@ -358,7 +379,7 @@ export function DailyRevenueBarChart({
       {/* ── Vertical Bar Chart Container ── */}
       <div className="h-[260px] w-full">
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={finalSeries} margin={{ top: 18, right: 12, left: -10, bottom: 0 }}>
+          <BarChart data={finalSeries} margin={{ top: 18, right: 12, left: -10, bottom: 4 }}>
             <defs>
               {/* Normal warm amber/yellow gradient */}
               <linearGradient id="normalBarGradient" x1="0" y1="0" x2="0" y2="1">
@@ -383,13 +404,15 @@ export function DailyRevenueBarChart({
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.06)" />
 
             <XAxis
-              dataKey="dayFormatted"
+              dataKey="axisLabel"
               stroke="#64748B"
               fontSize={11}
               tickLine={false}
               axisLine={{ stroke: 'rgba(255,255,255,0.1)' }}
-              interval={tickInterval}
-              minTickGap={16}
+              interval="preserveStartEnd"
+              minTickGap={28}
+              tickMargin={8}
+              padding={{ left: 8, right: 8 }}
             />
 
             <YAxis
