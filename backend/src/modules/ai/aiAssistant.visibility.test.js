@@ -1178,6 +1178,29 @@ describe('AI Chatbot Event Visibility & Ended Event Handling', () => {
       return JSON.parse(decodeURIComponent(match[1]));
     };
 
+    test('asks for missing buyer details before the user proceeds to booking', async () => {
+      setupMultiTierEvent();
+      userService.getProfile.mockResolvedValue({
+        id: 'user-cims',
+        full_name: 'CIMS',
+        email: 'cimscinema@gmail.com',
+        phone: ''
+      });
+
+      const reply = await aiService.chat(
+        'user-cims',
+        'đặt giúp tôi 1 vé sự kiện Vietnam Acoustic Nights 2029',
+        [],
+        {}
+      );
+      const proposal = parseProposal(reply);
+
+      expect(proposal.buyerInfoComplete).toBe(false);
+      expect(proposal.missingBuyerFields).toContain('phone');
+      expect(reply.content).toContain('số điện thoại');
+      expect(reply.content).toContain('nhập trên trang đặt vé');
+    });
+
     test('"đổi hạng ghế khác" and "đổi loại ghế khác" switch ticket tiers instead of switching rows or same-row seats', async () => {
       setupMultiTierEvent();
       const history = [];
