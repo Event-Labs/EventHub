@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, Star } from 'lucide-react'
-import { useEffect, useState, useMemo } from 'react'
+import { Star } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import {
   fetchOrganizerFeedbackEvents,
   fetchOrganizerFeedbackReport,
@@ -9,22 +10,78 @@ import {
   OrganizerPage,
   OrganizerPanel,
   OrganizerTable,
-  resolveStatusConfig,
 } from './OrganizerComponents.jsx'
 import { OrganizerEventPicker } from './OrganizerEventPicker.jsx'
 
-const EVENT_STATUS_LABELS = {
-  PUBLISHED: 'Đã xuất bản',
-  DRAFT: 'Bản nháp',
-  PENDING_REVIEW: 'Chờ duyệt',
-  HIDDEN: 'Đã ẩn',
-  CANCELLED: 'Đã hủy',
-  COMPLETED: 'Đã kết thúc',
-}
+function getFeedbackEventStatus(ev) {
+  if (!ev) {
+    return {
+      key: 'ALL',
+      label: '—',
+      badgeClass: 'bg-slate-700 text-slate-300',
+      dotClass: 'bg-slate-400',
+      group: 'ENDED',
+    }
+  }
 
-function getEventStatusLabel(status) {
-  if (!status) return '—'
-  return EVENT_STATUS_LABELS[status] || resolveStatusConfig(status).label || status
+  if (ev.status === 'CANCELLED') {
+    return {
+      key: 'CANCELLED',
+      label: 'Đã hủy',
+      badgeClass: 'border-rose-500/30 bg-rose-500/10 text-rose-300',
+      dotClass: 'bg-rose-400',
+      group: 'CANCELLED',
+    }
+  }
+
+  if (ev.display_state === 'SUSPENDED_BY_ADMIN') {
+    return {
+      key: 'SUSPENDED',
+      label: 'Bị đình chỉ (Admin)',
+      badgeClass: 'border-rose-600/40 bg-rose-900/30 text-rose-300',
+      dotClass: 'bg-rose-500',
+      group: 'HIDDEN',
+    }
+  }
+
+  if (ev.display_state === 'HIDDEN_BY_ORGANIZER' || ev.status === 'HIDDEN') {
+    return {
+      key: 'HIDDEN',
+      label: 'Đã ẩn',
+      badgeClass:
+        'border-zinc-500/30 bg-zinc-800/60 text-zinc-400 [html.light_&]:bg-zinc-100 [html.light_&]:text-zinc-600 [html.light_&]:border-zinc-300',
+      dotClass: 'bg-zinc-400',
+      group: 'HIDDEN',
+    }
+  }
+
+  const now = new Date()
+  const start = ev.start_time ? new Date(ev.start_time) : null
+  const end = ev.end_time
+    ? new Date(ev.end_time)
+    : start
+      ? new Date(start.getTime() + 4 * 3600000)
+      : null
+
+  if (start && end && now >= start && now <= end) {
+    return {
+      key: 'RUNNING',
+      label: 'Đang diễn ra',
+      badgeClass: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+      dotClass: 'bg-emerald-400 animate-pulse',
+      isLive: true,
+      group: 'RUNNING',
+    }
+  }
+
+  return {
+    key: 'ENDED',
+    label: 'Đã kết thúc',
+    badgeClass:
+      'border-purple-500/40 bg-purple-500/20 text-purple-300 shadow-[0_0_10px_rgba(168,85,247,0.2)] [html.light_&]:bg-[#f3e8ff] [html.light_&]:text-[#6b21a8] [html.light_&]:border-[#a855f7]',
+    dotClass: 'bg-purple-400',
+    group: 'ENDED',
+  }
 }
 
 function RatingStars({ value }) {
@@ -43,34 +100,56 @@ function RatingStars({ value }) {
 
 export function OrganizerFeedbackReportPage() {
   const [eventId, setEventId] = useState('')
+  const { isEnglish } = useLanguage()
+
+  const feedbackTabs = useMemo(
+    () => [
+      { key: 'ALL', label: isEnglish ? 'All' : 'Tất cả' },
+      {
+        key: 'RUNNING',
+        label: isEnglish ? 'Happening Now' : 'Đang diễn ra',
+        isLive: true,
+      },
+      { key: 'HIDDEN', label: isEnglish ? 'Hidden' : 'Đã ẩn' },
+      { key: 'ENDED', label: isEnglish ? 'Ended' : 'Đã kết thúc' },
+      { key: 'CANCELLED', label: isEnglish ? 'Cancelled' : 'Đã hủy' },
+    ],
+    [isEnglish],
+  )
 
   const eventsQuery = useQuery({
     queryKey: ['organizer-feedback-events'],
     queryFn: fetchOrganizerFeedbackEvents,
   })
 
-  const events = useMemo(
-    () =>
-      (eventsQuery.data || []).filter(
-        (e) =>
-          ['PUBLISHED', 'COMPLETED', 'CANCELLED'].includes(e.status) ||
-          Number(e.feedback_count || 0) > 0 ||
-          (e.status !== 'DRAFT' && e.status !== 'PENDING_REVIEW') ||
-          !e.status
-      ),
-    [eventsQuery.data],
-  )
+  const events = useMemo(() => eventsQuery.data || [], [eventsQuery.data])
 
-  useEffect(() => {
-    if (!eventId && events.length > 0) {
-      setEventId(events[0].id)
+  const selectedEventId = useMemo(() => {
+    if (events.length === 0) return ''
+    if (eventId && events.some((e) => e.id === eventId)) return eventId
+
+    const endedEvents = events.filter(
+      (e) => getFeedbackEventStatus(e).group === 'ENDED',
+    )
+    if (endedEvents.length > 0) {
+      const getEndedTimestamp = (ev) => {
+        const raw = ev.end_time || ev.start_time
+        const ts = raw ? new Date(raw).getTime() : 0
+        return Number.isNaN(ts) ? 0 : ts
+      }
+      const latestEnded = endedEvents.reduce((latest, curr) =>
+        getEndedTimestamp(curr) > getEndedTimestamp(latest) ? curr : latest,
+      )
+      return latestEnded.id
     }
+
+    return events[0].id
   }, [events, eventId])
 
   const reportQuery = useQuery({
-    queryKey: ['organizer-feedback-report', eventId],
-    queryFn: () => fetchOrganizerFeedbackReport(eventId),
-    enabled: Boolean(eventId),
+    queryKey: ['organizer-feedback-report', selectedEventId],
+    queryFn: () => fetchOrganizerFeedbackReport(selectedEventId),
+    enabled: Boolean(selectedEventId),
   })
 
   const report = reportQuery.data
@@ -89,22 +168,25 @@ export function OrganizerFeedbackReportPage() {
           <p className="text-sm text-error">Không thể tải danh sách sự kiện.</p>
         ) : events.length === 0 ? (
           <p className="text-sm text-muted">
-            Bạn chưa có sự kiện nào trong hệ thống.
+            Chưa có sự kiện nào đang diễn ra, đã ẩn hoặc đã kết thúc.
           </p>
         ) : (
           <OrganizerEventPicker
             events={events}
-            selectedEventId={eventId}
+            selectedEventId={selectedEventId}
             onSelectEvent={setEventId}
             loading={eventsQuery.isLoading}
             label="Chọn sự kiện"
             allowAll={false}
             placeholder="Chọn sự kiện để xem báo cáo phản hồi..."
+            statusResolver={getFeedbackEventStatus}
+            customTabs={feedbackTabs}
+            showTabsScrollbar
           />
         )}
       </div>
 
-      {reportQuery.isLoading && eventId && (
+      {reportQuery.isLoading && selectedEventId && (
         <OrganizerPanel className="animate-pulse">Đang tải báo cáo...</OrganizerPanel>
       )}
 
@@ -130,7 +212,7 @@ export function OrganizerFeedbackReportPage() {
             />
             <Kpi
               label="Trạng thái sự kiện"
-              value={getEventStatusLabel(report.event?.status)}
+              value={report.event ? getFeedbackEventStatus(report.event).label : '—'}
             />
           </div>
 
