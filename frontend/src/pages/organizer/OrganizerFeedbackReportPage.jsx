@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { Star } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { ChevronLeft, ChevronRight, Star } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
+import { getPaginationItems } from '@/utils/pagination.js'
 import {
   fetchOrganizerFeedbackEvents,
   fetchOrganizerFeedbackReport,
@@ -100,7 +101,10 @@ function RatingStars({ value }) {
 
 export function OrganizerFeedbackReportPage() {
   const [eventId, setEventId] = useState('')
+  const [ratingFilter, setRatingFilter] = useState('ALL')
+  const [page, setPage] = useState(1)
   const { isEnglish } = useLanguage()
+  const PAGE_SIZE = 8
 
   const feedbackTabs = useMemo(
     () => [
@@ -155,6 +159,27 @@ export function OrganizerFeedbackReportPage() {
   const report = reportQuery.data
   const summary = report?.summary
   const distribution = summary?.distribution || {}
+  const feedbacks = useMemo(() => report?.feedbacks || [], [report?.feedbacks])
+  const filteredFeedbacks = useMemo(() => {
+    if (ratingFilter === 'ALL') return feedbacks
+    return feedbacks.filter((item) => Number(item.rating) === Number(ratingFilter))
+  }, [feedbacks, ratingFilter])
+  const totalPages = Math.max(1, Math.ceil(filteredFeedbacks.length / PAGE_SIZE))
+  const paginatedFeedbacks = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE
+    return filteredFeedbacks.slice(start, start + PAGE_SIZE)
+  }, [filteredFeedbacks, page])
+
+  useEffect(() => {
+    setRatingFilter('ALL')
+    setPage(1)
+  }, [selectedEventId])
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(1)
+    }
+  }, [totalPages, page])
 
   return (
     <OrganizerPage
@@ -241,9 +266,49 @@ export function OrganizerFeedbackReportPage() {
             </div>
           </OrganizerPanel>
 
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-muted mr-1">
+              {isEnglish ? 'Filter by rating:' : 'Lọc theo đánh giá:'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setRatingFilter('ALL')
+                setPage(1)
+              }}
+              className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                ratingFilter === 'ALL'
+                  ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-black shadow-md shadow-[#C99A47]/30'
+                  : 'border border-border-soft/40 bg-panel-soft text-subtle hover:border-tertiary hover:text-tertiary'
+              }`}
+            >
+              {isEnglish ? `All (${feedbacks.length})` : `Tất cả (${feedbacks.length})`}
+            </button>
+            {[5, 4, 3, 2, 1].map((star) => {
+              const active = ratingFilter === String(star)
+              return (
+                <button
+                  key={star}
+                  type="button"
+                  onClick={() => {
+                    setRatingFilter(String(star))
+                    setPage(1)
+                  }}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                    active
+                      ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-black shadow-md shadow-[#C99A47]/30'
+                      : 'border border-border-soft/40 bg-panel-soft text-subtle hover:border-tertiary hover:text-tertiary'
+                  }`}
+                >
+                  {star}★ ({distribution[star] || 0})
+                </button>
+              )
+            })}
+          </div>
+
           <OrganizerTable
             headers={['Khách hàng', 'Đánh giá', 'Nội dung', 'Thời gian']}
-            rows={(report.feedbacks || []).map((item) => [
+            rows={paginatedFeedbacks.map((item) => [
               <div key="user" className="text-content">
                 <p className="font-semibold">{item.user?.full_name || '—'}</p>
                 <p className="text-xs text-muted">{item.user?.email}</p>
@@ -258,9 +323,70 @@ export function OrganizerFeedbackReportPage() {
             ])}
           />
 
-          {report.feedbacks?.length === 0 && (
+          {totalPages > 1 && (
+            <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-3 px-2 py-3 border-t border-white/5">
+              <span className="text-xs text-subtle font-medium">
+                {isEnglish
+                  ? `Showing ${(page - 1) * PAGE_SIZE + 1} - ${Math.min(page * PAGE_SIZE, filteredFeedbacks.length)} of ${filteredFeedbacks.length} feedbacks`
+                  : `Hiển thị ${(page - 1) * PAGE_SIZE + 1} - ${Math.min(page * PAGE_SIZE, filteredFeedbacks.length)} trong tổng số ${filteredFeedbacks.length} phản hồi`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="grid size-8 place-items-center rounded-xl border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  title={isEnglish ? 'Previous page' : 'Trang trước'}
+                >
+                  <ChevronLeft className="size-4" />
+                </button>
+                {getPaginationItems(page, totalPages).map((item) => {
+                  if (typeof item === 'string') {
+                    return (
+                      <span
+                        key={item}
+                        className="grid size-8 place-items-center text-xs font-bold text-slate-500 select-none"
+                        aria-hidden="true"
+                      >
+                        ...
+                      </span>
+                    )
+                  }
+                  const pNum = item
+                  return (
+                    <button
+                      key={pNum}
+                      type="button"
+                      onClick={() => setPage(pNum)}
+                      className={`size-8 rounded-xl text-xs font-bold transition cursor-pointer ${page === pNum
+                          ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-black shadow-md shadow-[#C99A47]/30'
+                          : 'border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary'
+                        }`}
+                    >
+                      {pNum}
+                    </button>
+                  )
+                })}
+                <button
+                  type="button"
+                  className="grid size-8 place-items-center rounded-xl border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  title={isEnglish ? 'Next page' : 'Trang kế tiếp'}
+                >
+                  <ChevronRight className="size-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {filteredFeedbacks.length === 0 && (
             <p className="mt-4 text-sm text-muted text-center py-4 bg-panel-soft/30 rounded-xl border border-border-soft/20">
-              Chưa có phản hồi nào cho sự kiện này.
+              {ratingFilter !== 'ALL'
+                ? isEnglish
+                  ? `No ${ratingFilter}★ feedbacks for this event.`
+                  : `Không có phản hồi ${ratingFilter}★ nào cho sự kiện này.`
+                : 'Chưa có phản hồi nào cho sự kiện này.'}
             </p>
           )}
         </>
