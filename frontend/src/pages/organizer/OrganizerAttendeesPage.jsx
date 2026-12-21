@@ -28,6 +28,8 @@ import AnimatedNumber from '@/components/AnimatedNumber.jsx'
 import { OrganizerEventPicker } from './OrganizerEventPicker.jsx'
 import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 
+const EVENT_PICKER_PRIORITY = ['RUNNING', 'ENDED', 'UPCOMING', 'HIDDEN', 'DRAFT', 'CANCELLED']
+
 // ─── Constants ───────────────────────────────────────────────────────────────
 
 const TICKET_STATUSES = [
@@ -271,6 +273,7 @@ export function OrganizerAttendeesPage() {
             label="Chọn sự kiện"
             allowAll={false}
             placeholder="Chọn sự kiện để xem người tham dự..."
+            priorityOrder={EVENT_PICKER_PRIORITY}
           />
         )}
       </div>

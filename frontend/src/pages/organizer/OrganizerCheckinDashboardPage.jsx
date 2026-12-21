@@ -27,6 +27,8 @@ import { TicketTypeStackedBarChart } from './checkin/TicketTypeStackedBarChart.j
 import { CheckinTrendLineChart } from './checkin/CheckinTrendLineChart.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 
+const EVENT_PICKER_PRIORITY = ['RUNNING', 'ENDED', 'UPCOMING', 'HIDDEN', 'DRAFT', 'CANCELLED']
+
 function fmtDateTime(iso) {
   if (!iso) return '—'
   return new Date(iso).toLocaleString('vi-VN', {
@@ -579,6 +581,7 @@ export function OrganizerCheckinDashboardPage() {
               allowAll={false}
               showCalendarIcon={false}
               placeholder={isEnglish ? 'Select an event to monitor check-in...' : 'Chọn sự kiện để theo dõi check-in...'}
+              priorityOrder={EVENT_PICKER_PRIORITY}
             />
           )}
         </div>

@@ -14,6 +14,8 @@ import {
 } from './OrganizerComponents.jsx'
 import { OrganizerEventPicker } from './OrganizerEventPicker.jsx'
 
+const FEEDBACK_EVENT_PRIORITY = ['RUNNING', 'ENDED', 'HIDDEN', 'CANCELLED']
+
 function getFeedbackEventStatus(ev) {
   if (!ev) {
     return {
@@ -114,8 +116,8 @@ export function OrganizerFeedbackReportPage() {
         label: isEnglish ? 'Happening Now' : 'Đang diễn ra',
         isLive: true,
       },
-      { key: 'HIDDEN', label: isEnglish ? 'Hidden' : 'Đã ẩn' },
       { key: 'ENDED', label: isEnglish ? 'Ended' : 'Đã kết thúc' },
+      { key: 'HIDDEN', label: isEnglish ? 'Hidden' : 'Đã ẩn' },
       { key: 'CANCELLED', label: isEnglish ? 'Cancelled' : 'Đã hủy' },
     ],
     [isEnglish],
@@ -207,6 +209,7 @@ export function OrganizerFeedbackReportPage() {
             statusResolver={getFeedbackEventStatus}
             customTabs={feedbackTabs}
             showTabsScrollbar
+            priorityOrder={FEEDBACK_EVENT_PRIORITY}
           />
         )}
       </div>
