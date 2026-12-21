@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { Armchair, Building2, ExternalLink, Eye, Layers, MapPin, Pencil, Search, Trash2, X } from 'lucide-react'
+import { Armchair, Building2, ChevronLeft, ChevronRight, ExternalLink, Eye, Layers, MapPin, Pencil, Search, Trash2, X } from 'lucide-react'
 import { ConfirmModal, OrganizerPage } from './OrganizerComponents.jsx'
 import {
   createVenue,
@@ -14,6 +14,8 @@ import {
 import { parseOpenCageAddress, reverseGeocode, searchAddress, forwardGeocode } from '@/services/opencage.js'
 import { getApiMessage } from '@/lib/messages.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
+import { useLanguage } from '@/i18n/LanguageContext.jsx'
+import { getPaginationItems } from '@/utils/pagination.js'
 
 const DEFAULT_CENTER = { lat: 21.0285, lng: 105.8542 }
 
@@ -806,16 +808,20 @@ function VenueCard({ venue, onDetail, onEdit, onDelete }) {
 }
 
 export function OrganizerVenuesPage() {
+  const { isEnglish } = useLanguage()
   const toast = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
   const [venues, setVenues] = useState([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
   const [modalOpen, setModalOpen] = useState(false)
   const [detailModalOpen, setDetailModalOpen] = useState(false)
   const [editVenue, setEditVenue] = useState(null)
   const [detailVenue, setDetailVenue] = useState(null)
   const [venueToDelete, setVenueToDelete] = useState(null)
+
+  const PAGE_SIZE = 8
 
   const loadVenues = useCallback(async () => {
     setLoading(true)
@@ -844,14 +850,28 @@ export function OrganizerVenuesPage() {
     }
   }, [searchParams, setSearchParams])
 
-  const filtered = venues.filter((v) => {
-    const q = search.toLowerCase()
-    return (
-      v.name?.toLowerCase().includes(q) ||
-      v.city?.toLowerCase().includes(q) ||
-      v.address_line?.toLowerCase().includes(q)
-    )
-  })
+  const filtered = useMemo(() => {
+    return venues.filter((v) => {
+      const q = search.toLowerCase()
+      return (
+        v.name?.toLowerCase().includes(q) ||
+        v.city?.toLowerCase().includes(q) ||
+        v.address_line?.toLowerCase().includes(q)
+      )
+    })
+  }, [venues, search])
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const paginatedVenues = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE
+    return filtered.slice(start, start + PAGE_SIZE)
+  }, [filtered, page])
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(1)
+    }
+  }, [totalPages, page])
 
   function openCreate() {
     setEditVenue(null)
@@ -899,7 +919,10 @@ export function OrganizerVenuesPage() {
             className="h-10 w-full rounded-xl border border-white/15 bg-[#0d172e] pl-10 pr-3 text-sm font-normal text-white outline-none focus:border-[#E6C17A] focus:ring-2 focus:ring-[#E6C17A]/20 placeholder:text-white/40 [html.light_&]:bg-white [html.light_&]:border-[#C99A47]/35 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-[#536b88] transition-all"
             placeholder="Tìm theo tên, thành phố..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setPage(1)
+            }}
           />
         </div>
       </div>
@@ -920,17 +943,76 @@ export function OrganizerVenuesPage() {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {filtered.map((venue) => (
-            <VenueCard
-              key={venue.id}
-              venue={venue}
-              onDetail={openDetail}
-              onEdit={openEdit}
-              onDelete={(v) => setVenueToDelete(v)}
-            />
-          ))}
-        </div>
+        <>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {paginatedVenues.map((venue) => (
+              <VenueCard
+                key={venue.id}
+                venue={venue}
+                onDetail={openDetail}
+                onEdit={openEdit}
+                onDelete={(v) => setVenueToDelete(v)}
+              />
+            ))}
+          </div>
+
+          {totalPages > 1 && (
+            <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-3 px-2 py-3 border-t border-white/5">
+              <span className="text-xs text-subtle font-medium">
+                {isEnglish
+                  ? `Showing ${(page - 1) * PAGE_SIZE + 1} - ${Math.min(page * PAGE_SIZE, filtered.length)} of ${filtered.length} venues`
+                  : `Hiển thị ${(page - 1) * PAGE_SIZE + 1} - ${Math.min(page * PAGE_SIZE, filtered.length)} trong tổng số ${filtered.length} địa điểm`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="grid size-8 place-items-center rounded-xl border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  title={isEnglish ? 'Previous page' : 'Trang trước'}
+                >
+                  <ChevronLeft className="size-4" />
+                </button>
+                {getPaginationItems(page, totalPages).map((item) => {
+                  if (typeof item === 'string') {
+                    return (
+                      <span
+                        key={item}
+                        className="grid size-8 place-items-center text-xs font-bold text-slate-500 select-none"
+                        aria-hidden="true"
+                      >
+                        ...
+                      </span>
+                    )
+                  }
+                  const pNum = item
+                  return (
+                    <button
+                      key={pNum}
+                      type="button"
+                      onClick={() => setPage(pNum)}
+                      className={`size-8 rounded-xl text-xs font-bold transition cursor-pointer ${page === pNum
+                          ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-black shadow-md shadow-[#C99A47]/30'
+                          : 'border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary'
+                        }`}
+                    >
+                      {pNum}
+                    </button>
+                  )
+                })}
+                <button
+                  type="button"
+                  className="grid size-8 place-items-center rounded-xl border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  title={isEnglish ? 'Next page' : 'Trang kế tiếp'}
+                >
+                  <ChevronRight className="size-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       <VenueDetailModal
