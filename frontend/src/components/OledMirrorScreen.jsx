@@ -364,6 +364,12 @@ export function OledMirrorScreen({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
+    if (!wifiConnected) {
+      ctx.fillStyle = '#04060c'
+      ctx.fillRect(0, 0, OLED_WIDTH, OLED_HEIGHT)
+      return
+    }
+
     const fb = createFramebuffer()
 
     /* ---- Top Bar (y = 0..15): Network Status (verbatim oled_ssd1306.c) ---- */
@@ -549,22 +555,6 @@ export function OledMirrorScreen({
               <ChevronRight className="size-3" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setHistoryMode((v) => !v)
-              setHistoryIdx(0)
-            }}
-            className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] font-bold transition-colors ${
-              historyMode
-                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-300 [html.light_&]:border-sky-400 [html.light_&]:bg-sky-100 [html.light_&]:text-sky-800'
-                : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10 [html.light_&]:border-slate-300 [html.light_&]:bg-white [html.light_&]:text-slate-700'
-            }`}
-            title={isEnglish ? 'Toggle hardware BOOT history screen' : 'Chuyển chế độ màn hình BOOT lịch sử'}
-          >
-            <RotateCcw className="size-2.5" />
-            <span>{historyMode ? (isEnglish ? 'Main View' : 'Màn hình chính') : 'BOOT: Lịch sử'}</span>
-          </button>
         </div>
       </div>
 
