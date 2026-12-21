@@ -1358,6 +1358,7 @@ export function OrganizerDashboardPage() {
             selectedEventId={selectedEventId}
             onSelectEvent={handleSelectEvent}
             loading={eventsLoading}
+            showTabsScrollbar
           />
 
           {/* Date Range Filter */}

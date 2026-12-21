@@ -30,7 +30,7 @@ function getFeedbackEventStatus(ev) {
       label: 'Đã hủy',
       badgeClass: 'border-rose-500/30 bg-rose-500/10 text-rose-300',
       dotClass: 'bg-rose-400',
-      group: 'ENDED',
+      group: 'CANCELLED',
     }
   }
 
@@ -112,6 +112,7 @@ export function OrganizerFeedbackReportPage() {
       },
       { key: 'HIDDEN', label: isEnglish ? 'Hidden' : 'Đã ẩn' },
       { key: 'ENDED', label: isEnglish ? 'Ended' : 'Đã kết thúc' },
+      { key: 'CANCELLED', label: isEnglish ? 'Cancelled' : 'Đã hủy' },
     ],
     [isEnglish],
   )
@@ -126,6 +127,22 @@ export function OrganizerFeedbackReportPage() {
   const selectedEventId = useMemo(() => {
     if (events.length === 0) return ''
     if (eventId && events.some((e) => e.id === eventId)) return eventId
+
+    const endedEvents = events.filter(
+      (e) => getFeedbackEventStatus(e).group === 'ENDED',
+    )
+    if (endedEvents.length > 0) {
+      const getEndedTimestamp = (ev) => {
+        const raw = ev.end_time || ev.start_time
+        const ts = raw ? new Date(raw).getTime() : 0
+        return Number.isNaN(ts) ? 0 : ts
+      }
+      const latestEnded = endedEvents.reduce((latest, curr) =>
+        getEndedTimestamp(curr) > getEndedTimestamp(latest) ? curr : latest,
+      )
+      return latestEnded.id
+    }
+
     return events[0].id
   }, [events, eventId])
 
@@ -164,6 +181,7 @@ export function OrganizerFeedbackReportPage() {
             placeholder="Chọn sự kiện để xem báo cáo phản hồi..."
             statusResolver={getFeedbackEventStatus}
             customTabs={feedbackTabs}
+            showTabsScrollbar
           />
         )}
       </div>
