@@ -3831,8 +3831,8 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
         }
 
         // BUYER INFO MUST ALWAYS BE FROM THE LOGGED-IN ACCOUNT PROFILE:
-        const buyerName = userProfile?.full_name || 'Khách hàng';
-        const buyerEmail = userProfile?.email || '';
+        const buyerName = userProfile?.full_name?.trim() || '';
+        const buyerEmail = userProfile?.email?.trim() || '';
         const buyerPhone = validPhone; // NEVER use hallucinated args.buyerPhone!
 
         const allUserText = userMessages;
@@ -3923,7 +3923,13 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
         );
 
         let instruction = '';
-        if (hasSeatMap) {
+        const missingBuyerFields = [
+          !buyerName && 'họ tên',
+          !buyerEmail && 'email'
+        ].filter(Boolean);
+        if (missingBuyerFields.length > 0) {
+          instruction = `Khách đã chọn vé nhưng thông tin người mua còn thiếu ${missingBuyerFields.join(', ')}. Eve hãy hỏi khách cung cấp thông tin còn thiếu trong đoạn chat; nếu khách không muốn gửi tại đây, hướng dẫn nhấn nút bên dưới để tự nhập trên trang đặt vé. Tuyệt đối không tự điền hoặc bịa thông tin. Dán CHÍNH XÁC action tag sau ở cuối câu trả lời: \n${actionTag}`;
+        } else if (hasSeatMap) {
           instruction = `Tuyệt đối KHÔNG BẢO KHÁCH HÀNG COPY MÃ. Hãy nói vui vẻ: "Eve đã ghi nhận thông tin người tham gia cho bạn rồi nhé! Bạn nhấn vào nút bên dưới để chọn đúng ${quantity} vị trí ghế ưng ý trên sơ đồ, sau đó hệ thống sẽ tự động đưa bạn đến thẳng trang thanh toán nha! 🎭✨" và dán CHÍNH XÁC đoạn mã sau vào cuối câu trả lời: \n${actionTag}`;
         } else {
           instruction = `Tuyệt đối KHÔNG BẢO KHÁCH HÀNG COPY MÃ. Hãy nói "Eve đã tạo thông tin vé giúp bạn rồi nè! Bạn nhấn vào nút bên dưới để chuyển thẳng đến trang xác nhận và thanh toán vé nha! 🎉" và dán CHÍNH XÁC đoạn mã sau vào cuối câu trả lời: \n${actionTag}`;
@@ -4001,8 +4007,13 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
           ? userProfile.phone.trim()
           : '';
         const buyerPhone = profilePhone || userChatPhone || '';
-        const buyerName = userProfile?.full_name || 'Khách hàng';
-        const buyerEmail = userProfile?.email || '';
+        const buyerName = userProfile?.full_name?.trim() || '';
+        const buyerEmail = userProfile?.email?.trim() || '';
+        const missingBuyerFields = [
+          !buyerName && 'name',
+          !buyerEmail && 'email',
+          !buyerPhone && 'phone'
+        ].filter(Boolean);
 
         const resolved = await resolveEventStateAndDetail(identifier, userId);
         if (resolved.state === 'ENDED') {
@@ -4469,6 +4480,8 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
               email: buyerEmail,
               phone: buyerPhone
             },
+            buyerInfoComplete: missingBuyerFields.length === 0,
+            missingBuyerFields,
             attendees: collectedAttendees.slice(0, quantity),
             isAttendeesComplete,
             holdExpiresAt,
@@ -4542,6 +4555,8 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
               email: buyerEmail,
               phone: buyerPhone
             },
+            buyerInfoComplete: missingBuyerFields.length === 0,
+            missingBuyerFields,
             attendees: collectedAttendees.slice(0, quantity),
             isAttendeesComplete,
             holdExpiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
@@ -4559,7 +4574,14 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
 
         const labelType = proposalData.seats.length > 0 ? 'các vị trí ghế' : 'các loại vé';
         let instruction = '';
-        if (requireAttendeeInfo && !isAttendeesComplete) {
+        if (missingBuyerFields.length > 0) {
+          const fieldLabels = missingBuyerFields.map((field) => ({
+            name: 'họ tên',
+            email: 'email',
+            phone: 'số điện thoại'
+          })[field]);
+          instruction = `Eve đã chọn trước ${labelType}: [${seatSummary}], tổng tiền ${proposalData.totalAmount.toLocaleString('vi-VN')}đ. Thông tin người mua còn thiếu: ${fieldLabels.join(', ')}. Eve hãy hỏi khách cung cấp các thông tin còn thiếu trong đoạn chat; nếu khách không muốn gửi trong chat, hướng dẫn nhấn nút bên dưới để nhập trực tiếp trên trang đặt vé. ${requireAttendeeInfo && !isAttendeesComplete ? `Sự kiện cũng yêu cầu thông tin check-in cho từng người tham gia; hiện đã có ${collectedAttendees.length}/${quantity} người, cần hỏi thêm ${quantity - collectedAttendees.length} người.` : ''} TUYỆT ĐỐI không dán mã hay URL.`;
+        } else if (requireAttendeeInfo && !isAttendeesComplete) {
           const needed = quantity - collectedAttendees.length;
           instruction = `Eve đã chọn trước ${labelType}: [${seatSummary}], tổng tiền ${proposalData.totalAmount.toLocaleString('vi-VN')}đ. Tuy nhiên, sự kiện này CÓ YÊU CẦU thông tin check-in vé của từng người tham gia. Hiện tại khách đã có ${collectedAttendees.length}/${quantity} người. Eve hãy vui vẻ thông báo ${labelType} đã chọn, và nhẹ nhàng xin Họ tên + Email cho ${needed} người còn lại (gợi ý khách có thể nhắn "dùng thông tin của tôi" nếu tự đi một mình). TUYỆT ĐỐI không dán mã hay URL.`;
         } else {
@@ -4571,7 +4593,11 @@ TUYỆT ĐỐI KHÔNG tự ý mở sơ đồ chọn ghế hoặc dán action tag
           proposal: {
             seats: seatSummary,
             totalAmount: proposalData.totalAmount,
-            note: proposalData.note
+            note: proposalData.note,
+            buyerInfoComplete: proposalData.buyerInfoComplete,
+            missingBuyerFields: proposalData.missingBuyerFields,
+            requireAttendeeInfo: proposalData.requireAttendeeInfo,
+            isAttendeesComplete: proposalData.isAttendeesComplete
           },
           instruction
         };
@@ -5880,9 +5906,29 @@ Bạn hãy xác nhận đã chuyển sang sự kiện "${activeEvent.title}", gi
               : '';
             const noteStr = directToolRes.proposal?.note ? `\n\n📌 **${directToolRes.proposal.note}**` : '';
             const eventTitle = isEn && (eventDetail?.title_en || activeEvent.title_en) ? (eventDetail?.title_en || activeEvent.title_en) : (eventDetail?.title || activeEvent.title);
+            const missingBuyerFields = directToolRes.proposal?.missingBuyerFields || [];
+            const missingBuyerLabels = {
+              name: isEn ? 'full name' : 'họ tên',
+              email: 'email',
+              phone: isEn ? 'phone number' : 'số điện thoại'
+            };
+            const buyerInfoPrompt = missingBuyerFields.length > 0
+              ? (isEn
+                ? `\n\nTo complete the booking, Eve still needs your ${missingBuyerFields.map((field) => missingBuyerLabels[field]).join(', ')}. You can provide it here, or use the button below to enter it on the booking page.`
+                : `\n\nĐể hoàn tất đặt vé, Eve còn thiếu ${missingBuyerFields.map((field) => missingBuyerLabels[field]).join(', ')}. Bạn có thể gửi thông tin tại đây, hoặc nhấn nút bên dưới để nhập trên trang đặt vé.`)
+              : '';
+            const missingAttendeeInfo = Boolean(
+              directToolRes.proposal?.requireAttendeeInfo && !directToolRes.proposal?.isAttendeesComplete
+            );
+            const attendeeInfoPrompt = missingAttendeeInfo
+              ? (isEn
+                ? '\n\nThis event also requires the full name and email for each attendee. Please provide the missing attendee details here, or use the button below to complete them on the booking page.'
+                : '\n\nSự kiện cũng yêu cầu họ tên và email của từng người tham gia. Bạn vui lòng cung cấp thông tin còn thiếu tại đây, hoặc nhấn nút bên dưới để nhập trên trang đặt vé.')
+              : '';
+            const hasMissingBookingInfo = missingBuyerFields.length > 0 || missingAttendeeInfo;
             const directReply = isEn
-              ? `Eve has created a Smart Booking Proposal for **${eventTitle}** (Quantity: ${effQty} ${effQty > 1 ? 'tickets' : 'ticket'}) ${seatsStr}${totalStr}.${noteStr}\n\nPlease review the details on the proposal card below and click **"Confirm & Proceed to Payment"** to hold your seats. If you would like to change your seating or choose from the seat map, Eve is always happy to assist you.\n\n${toolExecutionContext.lastGeneratedActionTag}`
-              : `Dạ Eve đã tạo Đề Xuất Đặt Vé cho sự kiện **${activeEvent.title}** (Số lượng: ${effQty} vé) ${seatsStr}${totalStr} rồi nhé.${noteStr}\n\nBạn hãy kiểm tra lại thông tin trên thẻ đề xuất bên dưới và nhấn nút **"Xác nhận & Đi tới Thanh toán"** để giữ chỗ nha. Nếu bạn muốn đổi vị trí ghế hoặc tự chọn trên sơ đồ, Eve luôn sẵn lòng hỗ trợ bạn.\n\n${toolExecutionContext.lastGeneratedActionTag}`;
+              ? `Eve has created a Smart Booking Proposal for **${eventTitle}** (Quantity: ${effQty} ${effQty > 1 ? 'tickets' : 'ticket'}) ${seatsStr}${totalStr}.${noteStr}${buyerInfoPrompt}${attendeeInfoPrompt}\n\nPlease review the details on the proposal card below${hasMissingBookingInfo ? ' and provide the missing details here, or use the button to complete them on the booking page' : ' and click **"Confirm & Proceed to Payment"** to hold your seats'}. If you would like to change your seating or choose from the seat map, Eve is always happy to assist you.\n\n${toolExecutionContext.lastGeneratedActionTag}`
+              : `Dạ Eve đã tạo Đề Xuất Đặt Vé cho sự kiện **${activeEvent.title}** (Số lượng: ${effQty} vé) ${seatsStr}${totalStr} rồi nhé.${noteStr}${buyerInfoPrompt}${attendeeInfoPrompt}\n\nBạn hãy kiểm tra thông tin trên thẻ đề xuất bên dưới${hasMissingBookingInfo ? ' và gửi thông tin còn thiếu tại đây, hoặc nhấn nút để nhập trên trang đặt vé' : ' rồi nhấn nút **"Xác nhận & Đi tới Thanh toán"** để giữ chỗ nha'}. Nếu bạn muốn đổi vị trí ghế hoặc tự chọn trên sơ đồ, Eve luôn sẵn lòng hỗ trợ bạn.\n\n${toolExecutionContext.lastGeneratedActionTag}`;
 
             this._logConversationSample(messages, directReply);
             return {

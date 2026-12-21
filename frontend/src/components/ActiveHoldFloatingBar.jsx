@@ -126,11 +126,11 @@ export function ActiveHoldFloatingBar() {
     setIsCancelling(true)
     try {
       await cancelActiveHold(eventId)
-      clearBookingDraft(cart?.eventId)
+      clearBookingDraft(cart?.eventId, { reason: 'cancelled' })
       setCart(null)
       toast.success(isEnglish ? 'Hold reservation cancelled successfully.' : 'Đã hủy giữ chỗ thành công.')
     } catch {
-      clearBookingDraft(cart?.eventId)
+      clearBookingDraft(cart?.eventId, { reason: 'cancelled' })
       setCart(null)
       toast.info(isEnglish ? 'Reservation ended.' : 'Lượt giữ chỗ đã kết thúc.')
     } finally {

@@ -147,11 +147,20 @@ export function saveBookingDraft(cart, source = 'booking-flow') {
   } catch { }
 }
 
-export function clearBookingDraft(eventId = null) {
+export function clearBookingDraft(eventId = null, { reason = 'cleared' } = {}) {
   if (typeof window === 'undefined') return
+  let clearedHoldExpiresAt = null
   try {
     if (eventId) {
-      window.localStorage.removeItem(getEventDraftKey(eventId))
+      const eventDraftKey = getEventDraftKey(eventId)
+      const eventDraftRaw = eventDraftKey ? window.localStorage.getItem(eventDraftKey) : null
+      if (eventDraftRaw) {
+        try {
+          const eventDraft = JSON.parse(eventDraftRaw)
+          clearedHoldExpiresAt = eventDraft?.holdExpiresAt || eventDraft?.hold_expires_at || null
+        } catch { }
+      }
+      if (eventDraftKey) window.localStorage.removeItem(eventDraftKey)
     }
     const mainRaw = window.localStorage.getItem(BOOKING_DRAFT_KEY)
     if (mainRaw) {
@@ -163,6 +172,7 @@ export function clearBookingDraft(eventId = null) {
           String(mainCart?.eventId) === String(eventId) ||
           String(mainCart?.eventSlug) === String(eventId)
         ) {
+          clearedHoldExpiresAt = mainCart?.holdExpiresAt || mainCart?.hold_expires_at || clearedHoldExpiresAt
           window.localStorage.removeItem(BOOKING_DRAFT_KEY)
           if (mainCart?.eventId) {
             window.localStorage.removeItem(getEventDraftKey(mainCart.eventId))
@@ -194,7 +204,9 @@ export function clearBookingDraft(eventId = null) {
     keysToRemove.forEach((k) => window.localStorage.removeItem(k))
 
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('eventhub-booking-draft-cleared', { detail: { eventId } }))
+      window.dispatchEvent(new CustomEvent('eventhub-booking-draft-cleared', {
+        detail: { eventId, reason, holdExpiresAt: clearedHoldExpiresAt }
+      }))
     }
   } catch { }
 }
