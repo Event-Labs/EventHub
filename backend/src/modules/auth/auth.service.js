@@ -217,30 +217,75 @@ class AuthService {
     }
 
     async consumeOtpChallenge(type, challengeId, otp) {
-        const challenge = await authRepository.getOtpChallenge(type, challengeId);
-        if (!challenge) {
+        const { client: redisClient } = require('../../infrastructure/redis/redis.client');
+        const key = `auth_otp:${type}:${challengeId}`;
+        const otpHash = this.hashToken(String(otp));
+
+        const lua = `
+          local raw = redis.call('GET', KEYS[1])
+          if not raw then return { 'NOT_FOUND' } end
+          local data = cjson.decode(raw)
+          local attempts = tonumber(data.attempts or 0)
+          if attempts >= 5 then
+            redis.call('DEL', KEYS[1])
+            return { 'MAX_ATTEMPTS' }
+          end
+          if data.otpHash ~= ARGV[1] then
+            data.attempts = attempts + 1
+            if data.attempts >= 5 then
+              redis.call('DEL', KEYS[1])
+              return { 'MAX_ATTEMPTS' }
+            end
+            local ttl = redis.call('TTL', KEYS[1])
+            if ttl < 1 then ttl = 60 end
+            redis.call('SET', KEYS[1], cjson.encode(data), 'EX', ttl)
+            return { 'WRONG_OTP' }
+          end
+          redis.call('DEL', KEYS[1])
+          return { 'OK', raw }
+        `;
+
+        let res;
+        try {
+            res = await redisClient.eval(lua, { keys: [key], arguments: [otpHash] });
+        } catch {
+            res = null;
+        }
+        if (!Array.isArray(res)) {
+            const challenge = await authRepository.getOtpChallenge(type, challengeId);
+            if (!challenge) res = ['NOT_FOUND'];
+            else if (new Date(challenge.expiresAt).getTime() < Date.now()) {
+                await authRepository.deleteOtpChallenge(type, challengeId);
+                res = ['EXPIRED'];
+            } else if (Number(challenge.attempts || 0) >= 5) {
+                await authRepository.deleteOtpChallenge(type, challengeId);
+                res = ['MAX_ATTEMPTS'];
+            } else if (otpHash !== challenge.otpHash) {
+                await authRepository.saveOtpChallenge(type, challengeId, {
+                    ...challenge,
+                    attempts: Number(challenge.attempts || 0) + 1,
+                }, new Date(challenge.expiresAt));
+                res = ['WRONG_OTP'];
+            } else {
+                await authRepository.deleteOtpChallenge(type, challengeId);
+                res = ['OK', JSON.stringify(challenge)];
+            }
+        }
+
+        const status = Array.isArray(res) ? res[0] : null;
+        if (status === 'NOT_FOUND' || status === 'EXPIRED') {
             throw new AppError('Ma OTP khong hop le hoac da het han', 400, ErrorCodes.AUTH_INVALID_TOKEN);
         }
-
-        if (new Date(challenge.expiresAt).getTime() < Date.now()) {
-            await authRepository.deleteOtpChallenge(type, challengeId);
-            throw new AppError('Ma OTP da het han', 400, ErrorCodes.AUTH_INVALID_TOKEN);
-        }
-
-        if (Number(challenge.attempts || 0) >= 5) {
-            await authRepository.deleteOtpChallenge(type, challengeId);
+        if (status === 'MAX_ATTEMPTS') {
             throw new AppError('Ban da nhap sai OTP qua so lan cho phep', 400, ErrorCodes.AUTH_INVALID_TOKEN);
         }
-
-        if (this.hashToken(String(otp)) !== challenge.otpHash) {
-            await authRepository.saveOtpChallenge(type, challengeId, {
-                ...challenge,
-                attempts: Number(challenge.attempts || 0) + 1,
-            }, new Date(challenge.expiresAt));
+        if (status === 'WRONG_OTP') {
             throw new AppError('Ma OTP khong chinh xac', 400, ErrorCodes.AUTH_INVALID_TOKEN);
         }
-
-        await authRepository.deleteOtpChallenge(type, challengeId);
+        const challenge = JSON.parse(res[1]);
+        if (challenge.expiresAt && new Date(challenge.expiresAt).getTime() < Date.now()) {
+            throw new AppError('Ma OTP da het han', 400, ErrorCodes.AUTH_INVALID_TOKEN);
+        }
         return challenge;
     }
 

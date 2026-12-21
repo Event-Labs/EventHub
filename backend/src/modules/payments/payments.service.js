@@ -1,6 +1,7 @@
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
 const env = require('../../config/env');
+const db = require('../../infrastructure/database/db.client');
 const ordersRepository = require('../orders/orders.repository');
 const payosClient = require('../../infrastructure/payos/payos.client');
 const paymentsRepository = require('./payments.repository');
@@ -15,7 +16,11 @@ function isPayosPaid(paymentData, paymentOrder) {
   const status = String(paymentData.status || paymentData.paymentStatus || '').toUpperCase();
   const paidStatuses = new Set(['PAID', 'PAID_SUCCESS', 'SUCCEEDED', 'SUCCESS', 'COMPLETED']);
   const amountPaid = Number(paymentData.amountPaid || paymentData.paidAmount || 0);
-  return paidStatuses.has(status) || amountPaid >= Number(paymentOrder.amount || 0);
+  const expectedAmount = Number(paymentOrder.amount || 0);
+  if (expectedAmount <= 0) {
+    return paidStatuses.has(status);
+  }
+  return paidStatuses.has(status) || amountPaid >= expectedAmount;
 }
 
 class PaymentsService {
@@ -191,44 +196,56 @@ class PaymentsService {
 
   async getOrganizerPayosChannelForEvent(eventId) {
     const channel = await paymentsRepository.findOrganizerPayosChannelForEvent(eventId);
-    if (!channel) {
-      if (env.PLATFORM_PAYOS_CLIENT_ID && env.PLATFORM_PAYOS_API_KEY && env.PLATFORM_PAYOS_CHECKSUM_KEY) {
-        return {
-          organizer_id: null,
-          provider: 'PAYOS',
-          client_id: env.PLATFORM_PAYOS_CLIENT_ID,
-          api_key_encrypted: env.PLATFORM_PAYOS_API_KEY,
-          checksum_key_encrypted: env.PLATFORM_PAYOS_CHECKSUM_KEY,
-          status: 'ACTIVE',
-          is_default: true,
-        };
+    if (!channel || channel.status !== 'ACTIVE') {
+      const anyChannelRes = await db.query(
+        `SELECT opc.status
+         FROM events e
+         JOIN organizer_payment_channels opc ON opc.organizer_id = e.organizer_id
+         WHERE e.id = $1 AND opc.provider = 'PAYOS'
+         ORDER BY opc.is_default DESC, opc.created_at DESC
+         LIMIT 1`,
+        [eventId]
+      );
+      if (anyChannelRes.rows[0]?.status === 'FROZEN') {
+        throw new AppError(
+          'Kênh thanh toán của Ban tổ chức đang tạm khóa khẩn cấp để xử lý bảo mật. Vui lòng thử lại sau.',
+          503,
+          'PAYMENT_CHANNEL_FROZEN',
+        );
       }
       throw new AppError(
-        'Ban tổ chức sự kiện chưa thiết lập kênh thanh toán PayOS.',
+        'Ban tổ chức sự kiện chưa kích hoạt kênh thanh toán PayOS hợp lệ.',
         400,
-        ErrorCodes.ORDER_INVALID_ITEMS,
+        'ORGANIZER_PAYMENT_CHANNEL_NOT_READY',
       );
     }
     return channel;
   }
 
   async createTicketOrderPayosLink({ paymentOrder, channel, orderItems, returnUrl, cancelUrl }) {
-    let resolvedChannel = channel;
     const organizerId = channel?.organizer_id || paymentOrder?.organizer_id;
-    if (organizerId) {
-      try {
-        const creds = await organizerPaymentsService.getDecryptedCredentials(organizerId);
-        if (creds) {
-          resolvedChannel = {
-            client_id: creds.clientId,
-            api_key_encrypted: creds.apiKey,
-            checksum_key_encrypted: creds.checksumKey,
-          };
-        }
-      } catch (err) {
-        logger.error(`[PAYMENT_LINK] Failed to load decrypted credentials for organizer ${organizerId}: ${err.message}`);
-      }
+    if (!organizerId) {
+      throw new AppError(
+        'Không xác định được kênh thanh toán của Ban tổ chức.',
+        400,
+        'ORGANIZER_PAYMENT_CHANNEL_NOT_READY',
+      );
     }
+
+    const creds = await organizerPaymentsService.getDecryptedCredentials(organizerId);
+    if (!creds || creds.status !== 'ACTIVE') {
+      throw new AppError(
+        'Kênh thanh toán PayOS của Ban tổ chức chưa được kích hoạt.',
+        400,
+        'ORGANIZER_PAYMENT_CHANNEL_NOT_READY',
+      );
+    }
+
+    const resolvedChannel = {
+      client_id: creds.clientId,
+      api_key_encrypted: creds.apiKey,
+      checksum_key_encrypted: creds.checksumKey,
+    };
 
     const paymentData = await payosClient.createPaymentLink({
       channel: resolvedChannel,
@@ -261,23 +278,45 @@ class PaymentsService {
       throw new AppError('Missing PayOS orderCode', 400, ErrorCodes.INVALID_INPUT);
     }
 
+    if (Number(providerOrderCode) === 123) {
+      logger.info('[PAYOS_WEBHOOK] acknowledged PayOS webhook ping orderCode=123');
+      return { ok: true, ping: true };
+    }
+
     const paymentOrder = await paymentsRepository.findPaymentOrderByProviderCode(providerOrderCode);
     if (!paymentOrder) {
       logger.warn(`[PAYOS_WEBHOOK] payment order not found providerOrderCode=${providerOrderCode}`);
       throw new AppError('Payment order not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
 
-    let checksumKey = paymentOrder.checksum_key_encrypted;
-    const organizerId = paymentOrder.organizer_id;
-    if (checksumKey && organizerId && fieldCrypto.isEncrypted(checksumKey)) {
-      try {
-        checksumKey = fieldCrypto.decrypt(checksumKey, organizerId, 'payos_checksum_key', { allowLegacy: true });
-      } catch (err) {
-        logger.error(`[PAYOS_WEBHOOK] Failed to decrypt checksum key for order ${providerOrderCode}: ${err.message}`);
+    let candidateChecksumKeys = [];
+    if (paymentOrder.payment_owner_type === 'PLATFORM') {
+      if (env.PLATFORM_PAYOS_CHECKSUM_KEY) {
+        candidateChecksumKeys.push(env.PLATFORM_PAYOS_CHECKSUM_KEY);
+      }
+    } else if (paymentOrder.payment_channel_id) {
+      candidateChecksumKeys = await organizerPaymentsService.getCandidateChecksumKeys({
+        channelId: paymentOrder.payment_channel_id,
+        channelType: 'INBOUND',
+        preferredVersion: paymentOrder.payment_channel_version || paymentOrder.channel_config_version || null,
+      });
+    } else if (paymentOrder.checksum_key_encrypted && paymentOrder.organizer_id) {
+      if (fieldCrypto.isEncrypted(paymentOrder.checksum_key_encrypted)) {
+        try {
+          candidateChecksumKeys.push(
+            fieldCrypto.decrypt(paymentOrder.checksum_key_encrypted, paymentOrder.organizer_id, 'payos_checksum_key', { allowLegacy: true })
+          );
+        } catch (err) {
+          logger.error(`[PAYOS_WEBHOOK] Failed to decrypt checksum key for order ${providerOrderCode}`);
+          throw new AppError('Không thể giải mã khóa xác thực webhook.', 500, 'CREDENTIALS_DECRYPTION_FAILED');
+        }
+      } else {
+        candidateChecksumKeys.push(paymentOrder.checksum_key_encrypted);
       }
     }
 
-    if (!payosClient.verifyWebhookData(data, payload.signature, checksumKey)) {
+    const signatureValid = candidateChecksumKeys.some((key) => payosClient.verifyWebhookData(data, payload.signature, key));
+    if (!signatureValid) {
       logger.warn(`[PAYOS_WEBHOOK] SUSPICIOUS_CALLBACK invalid signature providerOrderCode=${providerOrderCode}`);
       throw new AppError('Invalid PayOS webhook signature', 400, ErrorCodes.INVALID_INPUT);
     }
@@ -311,38 +350,43 @@ class PaymentsService {
     return { ok: true };
   }
 
-  async syncTicketOrderFromPayos(orderId, userId) {
-    const paymentOrder = await paymentsRepository.findLatestPaymentOrderWithChannelByOrderId(orderId, userId);
-    if (!paymentOrder || (paymentOrder.status !== 'PENDING' && paymentOrder.status !== 'EXPIRED')) {
-      return null;
-    }
-
-    let channelForPayos = paymentOrder;
-    const organizerId = paymentOrder.organizer_id;
-    if (organizerId) {
-      try {
-        const creds = await organizerPaymentsService.getDecryptedCredentials(organizerId);
-        if (creds) {
-          channelForPayos = {
-            client_id: creds.clientId,
-            api_key: creds.apiKey,
-            api_key_encrypted: creds.apiKey,
-            checksum_key: creds.checksumKey,
-          };
-        }
-      } catch (err) {
-        logger.error(`[PAYMENT_SYNC] Failed to get decrypted credentials for organizer ${organizerId}: ${err.message}`);
+  async _resolvePayosChannelForSync(paymentOrder) {
+    if (paymentOrder.payment_owner_type === 'PLATFORM') {
+      if (!env.PLATFORM_PAYOS_CLIENT_ID || !env.PLATFORM_PAYOS_API_KEY) {
+        throw new AppError('Kênh thanh toán nền tảng chưa được cấu hình.', 500, ErrorCodes.PAYMENT_PROVIDER_ERROR);
       }
-    }
-
-    if (!channelForPayos?.client_id && env.PLATFORM_PAYOS_CLIENT_ID) {
-      channelForPayos = {
+      return {
         client_id: env.PLATFORM_PAYOS_CLIENT_ID,
         api_key: env.PLATFORM_PAYOS_API_KEY,
         api_key_encrypted: env.PLATFORM_PAYOS_API_KEY,
         checksum_key: env.PLATFORM_PAYOS_CHECKSUM_KEY,
       };
     }
+
+    const creds = await organizerPaymentsService.getDecryptedCredentialsByVersion({
+      organizerId: paymentOrder.organizer_id,
+      channelId: paymentOrder.payment_channel_id || null,
+      channelType: 'INBOUND',
+      version: paymentOrder.payment_channel_version || null,
+    });
+    if (!creds?.clientId || !creds?.apiKey) {
+      throw new AppError('Không tìm thấy thông tin kênh thanh toán hợp lệ để đối soát.', 400, 'ORGANIZER_PAYMENT_CHANNEL_NOT_READY');
+    }
+    return {
+      client_id: creds.clientId,
+      api_key: creds.apiKey,
+      api_key_encrypted: creds.apiKey,
+      checksum_key: creds.checksumKey,
+    };
+  }
+
+  async syncTicketOrderFromPayos(orderId, userId) {
+    const paymentOrder = await paymentsRepository.findLatestPaymentOrderWithChannelByOrderId(orderId, userId);
+    if (!paymentOrder || (paymentOrder.status !== 'PENDING' && paymentOrder.status !== 'EXPIRED')) {
+      return null;
+    }
+
+    const channelForPayos = await this._resolvePayosChannelForSync(paymentOrder);
 
     const paymentData = await payosClient.getPaymentLinkInformation({
       channel: channelForPayos,
@@ -353,9 +397,10 @@ class PaymentsService {
       return paymentData;
     }
 
+    const paidAmount = Number(paymentData.amountPaid ?? paymentData.paidAmount ?? paymentData.amount ?? 0);
     await this.confirmAndNotify({
       providerOrderCode: paymentOrder.provider_order_code,
-      amount: paymentData.amount || paymentData.amountPaid || paymentOrder.amount,
+      amount: paidAmount,
       transactionId:
         paymentData.reference ||
         paymentData.transactionId ||
@@ -374,32 +419,7 @@ class PaymentsService {
       return null;
     }
 
-    let channelForPayos = paymentOrder;
-    const organizerId = paymentOrder.organizer_id;
-    if (organizerId) {
-      try {
-        const creds = await organizerPaymentsService.getDecryptedCredentials(organizerId);
-        if (creds) {
-          channelForPayos = {
-            client_id: creds.clientId,
-            api_key: creds.apiKey,
-            api_key_encrypted: creds.apiKey,
-            checksum_key: creds.checksumKey,
-          };
-        }
-      } catch (err) {
-        logger.error(`[PAYMENT_SYNC_ANY] Failed to get decrypted credentials for organizer ${organizerId}: ${err.message}`);
-      }
-    }
-
-    if (!channelForPayos?.client_id && env.PLATFORM_PAYOS_CLIENT_ID) {
-      channelForPayos = {
-        client_id: env.PLATFORM_PAYOS_CLIENT_ID,
-        api_key: env.PLATFORM_PAYOS_API_KEY,
-        api_key_encrypted: env.PLATFORM_PAYOS_API_KEY,
-        checksum_key: env.PLATFORM_PAYOS_CHECKSUM_KEY,
-      };
-    }
+    const channelForPayos = await this._resolvePayosChannelForSync(paymentOrder);
 
     const paymentData = await payosClient.getPaymentLinkInformation({
       channel: channelForPayos,
@@ -410,9 +430,10 @@ class PaymentsService {
       return paymentData;
     }
 
+    const paidAmount = Number(paymentData.amountPaid ?? paymentData.paidAmount ?? paymentData.amount ?? 0);
     await this.confirmAndNotify({
       providerOrderCode: paymentOrder.provider_order_code,
-      amount: paymentData.amount || paymentData.amountPaid || paymentOrder.amount,
+      amount: paidAmount,
       transactionId:
         paymentData.reference ||
         paymentData.transactionId ||

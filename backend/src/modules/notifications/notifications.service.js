@@ -538,7 +538,7 @@ class NotificationsService {
 
       const cancellationReason = reason || event.cancel_reason_note || 'Theo yêu cầu từ Ban tổ chức';
 
-      // 1. Fetch attendee orders & refund data for this event
+      // 1. Fetch attendee orders & refund data for this event (deduplicated per order, excluding unpaid/0đ orders from refund amounts)
       const { rows: orderRows } = await db.query(
         `SELECT
           o.id AS order_id,
@@ -547,12 +547,16 @@ class NotificationsService {
           COALESCE(u.email, o.buyer_email) AS email,
           COALESCE(u.full_name, o.buyer_name) AS full_name,
           u.locale AS user_locale,
+          o.status AS order_status,
           o.total_amount,
-          COALESCE(rf.refund_amount, o.total_amount) AS refund_amount,
-          rf.status AS refund_status
+          COALESCE(rf_agg.sum_refund_amount, CASE WHEN o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED') THEN GREATEST(0, o.total_amount - COALESCE(o.refunded_amount, 0)) ELSE 0 END) AS refund_amount
         FROM orders o
         LEFT JOIN users u ON u.id = o.user_id
-        LEFT JOIN refund_requests rf ON rf.order_id = o.id
+        LEFT JOIN LATERAL (
+          SELECT COALESCE(SUM(rf.refund_amount), 0)::numeric AS sum_refund_amount
+          FROM refund_requests rf
+          WHERE rf.order_id = o.id AND rf.status NOT IN ('REJECTED', 'FAILED')
+        ) rf_agg ON TRUE
         WHERE o.id IN (
           SELECT DISTINCT oi.order_id
           FROM order_items oi
@@ -560,7 +564,10 @@ class NotificationsService {
           JOIN event_sessions es ON es.id = tt.event_session_id
           WHERE es.event_id = $1
         )
-        AND o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED', 'CANCELLED')
+        AND (
+          o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')
+          OR (o.status = 'CANCELLED' AND o.total_amount = 0)
+        )
         AND COALESCE(u.email, o.buyer_email) IS NOT NULL`,
         [eventId],
       );
@@ -578,11 +585,15 @@ class NotificationsService {
             user_locale: row.user_locale,
             orders: [],
             totalRefundAmount: 0,
+            hasPaidOrder: false,
           });
         }
         const record = attendeeMap.get(key);
         record.orders.push(row);
-        record.totalRefundAmount += Number(row.refund_amount || row.total_amount || 0);
+        if (Number(row.total_amount || 0) > 0 && ['PAID', 'REFUND_REQUESTED', 'REFUNDED'].includes(row.order_status)) {
+          record.hasPaidOrder = true;
+          record.totalRefundAmount += Number(row.refund_amount || 0);
+        }
       }
 
       // Also ensure any attendee contact from tickets without standard orders is included
@@ -624,9 +635,13 @@ class NotificationsService {
           ? `Event "${event.title}" has been cancelled`
           : `Sự kiện "${event.title}" đã bị hủy`;
         const reasonText = cancellationReason ? (isEn ? ` (Reason: ${cancellationReason})` : ` (Lý do: ${cancellationReason})`) : '';
-        const notifContent = isEn
-          ? `Event "${event.title}" has been officially cancelled${reasonText}. Our system has automatically created a 100% refund request. Please visit "My Tickets" to verify your receiving bank account details.`
-          : `Sự kiện "${event.title}" đã chính thức bị hủy${reasonText}. Hệ thống đã tự động tạo yêu cầu hoàn tiền 100%. Vui lòng vào mục "Vé của tôi" để kiểm tra và cung cấp thông tin tài khoản ngân hàng nhận tiền hoàn.`;
+        const notifContent = att.hasPaidOrder
+          ? (isEn
+              ? `Event "${event.title}" has been officially cancelled${reasonText}. A refund request has been created and is awaiting verification/payout. Please visit "My Tickets" to confirm your receiving bank account details.`
+              : `Sự kiện "${event.title}" đã chính thức bị hủy${reasonText}. Hệ thống đã tạo yêu cầu hoàn tiền (đang chờ xác minh/chi trả). Vui lòng vào mục "Vé của tôi" để kiểm tra và cung cấp thông tin tài khoản ngân hàng nhận tiền hoàn.`)
+          : (isEn
+              ? `Event "${event.title}" has been officially cancelled${reasonText}.`
+              : `Sự kiện "${event.title}" đã chính thức bị hủy${reasonText}.`);
 
         if (att.user_id) {
           await this.createAndDispatch(
@@ -648,9 +663,9 @@ class NotificationsService {
           ).catch((e) => logger.warn(`[NOTIFY_CANCEL_ERR] ${e.message}`));
         } else if (att.email) {
           await sendEmail({
-            to: att.email,
+            email: att.email,
             subject: emailData.subject,
-            text: emailData.text,
+            message: emailData.text,
             html: emailData.html,
           }).catch((e) => logger.warn(`[SEND_GUEST_CANCEL_EMAIL_ERR] ${e.message}`));
         }

@@ -67,7 +67,12 @@ export const STATUS_CONFIG_MAP = {
   REFUND_PROCESSING: { label: 'Đang hoàn tiền (PayOS)', tone: 'amber' },
 
   // ─── Refunds ─────────────────────────────────────────────
-  APPROVED: { label: 'Đã duyệt', tone: 'green' },
+  APPROVED: { label: 'Đã phê duyệt', tone: 'green' },
+  AWAITING_BANK_INFO: { label: 'Chờ bổ sung tài khoản ngân hàng', tone: 'amber' },
+  SUBMITTED: { label: 'Đã chuyển khoản — chờ xác nhận', tone: 'blue' },
+  RECONCILING: { label: 'Đang đối soát giao dịch', tone: 'amber' },
+  REFUND_PENDING: { label: 'Đang chờ hoàn tiền', tone: 'purple' },
+  DISPUTED: { label: 'Đang khiếu nại', tone: 'red' },
   REJECTED: { label: 'Đã từ chối', tone: 'red' },
 
   // ─── Events & Approval ───────────────────────────────────

@@ -3,6 +3,10 @@ const multer = require('multer');
 const organizerEventsController = require('./organizerEvents.controller');
 const reschedulingController = require('../rescheduling/rescheduling.controller');
 const { protect, authorize } = require('../../middlewares/auth.middleware');
+const {
+  sensitiveOtpRequestLimiter,
+  sensitiveOtpVerifyLimiter,
+} = require('../../middlewares/rateLimiter.middleware');
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -18,8 +22,8 @@ router.use(
 
 router.get('/me', organizerEventsController.getMe);
 router.patch('/me', organizerEventsController.updateMe);
-router.post('/me/sensitive-access/start', organizerEventsController.startSensitiveAccess);
-router.post('/me/sensitive-access/verify', organizerEventsController.verifySensitiveAccess);
+router.post('/me/sensitive-access/start', sensitiveOtpRequestLimiter, organizerEventsController.startSensitiveAccess);
+router.post('/me/sensitive-access/verify', sensitiveOtpVerifyLimiter, organizerEventsController.verifySensitiveAccess);
 router.get('/venues', organizerEventsController.getVenues);
 router.get('/occupied-slots', organizerEventsController.getOccupiedSlots);
 router.get('/ai-content-generation/latest', organizerEventsController.getLatestAiContentGeneration);

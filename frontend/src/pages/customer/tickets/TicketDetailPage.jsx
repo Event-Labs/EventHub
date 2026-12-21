@@ -79,7 +79,7 @@ function statusText(ticket, refundRequest, isEnglish = false) {
   if (ticket?.status === 'REFUNDED' || refundRequest?.status === 'REFUNDED' || ticket?.order?.status === 'REFUNDED') {
     return isEnglish ? 'Refunded' : 'Đã hoàn vé'
   }
-  if (ticket?.status === 'REFUND_REQUESTED' || ticket?.status === 'REFUND_PENDING') {
+  if (ticket?.status === 'REFUND_REQUESTED' || ticket?.status === 'REFUND_PENDING' || ticket?.status === 'REFUND_PROCESSING') {
     return isEnglish ? 'Refund Pending' : 'Đang chờ hoàn vé'
   }
   if (ticket?.event?.status === 'CANCELLED') {
@@ -1313,9 +1313,9 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
   const canEditPayout = Boolean(
     currentRefundRequest &&
     currentRefundRequest.bank_account_number &&
-    status !== 'REFUNDED' &&
-    status !== 'REJECTED' &&
-    status !== 'SUBMITTED'
+    !currentRefundRequest.disputed &&
+    ['PENDING', 'APPROVED', 'AWAITING_BANK_INFO', 'FAILED'].includes(status) &&
+    !(status === 'APPROVED' && currentRefundRequest.gateway_refund_ref)
   )
 
   const startEditingPayout = () => {
@@ -1418,16 +1418,29 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
             {isEnglish ? 'Pending Review' : 'Đang chờ duyệt'}
           </span>
         )
+      case 'AWAITING_BANK_INFO':
       case 'CUSTOMER_INPUT':
         return (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-orange-500/40 bg-orange-500/15 px-3.5 py-1 text-xs font-bold text-orange-300 shadow-[0_0_10px_rgba(249,115,22,0.3)] animate-pulse">
-            <Clock3 className="size-3.5" /> {isEnglish ? 'Bank Account Needed' : 'Cần cung cấp STK nhận tiền'}
+            <Clock3 className="size-3.5" /> {isEnglish ? 'Bank Account Needed' : 'Chờ bổ sung tài khoản ngân hàng'}
           </span>
         )
       case 'APPROVED':
         return (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-1 text-xs font-bold text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.28)]">
-            <CheckCircle2 className="size-3.5" /> {isEnglish ? 'Approved (Awaiting Payout)' : 'Đã duyệt (Chờ BTC chuyển tiền)'}
+            <CheckCircle2 className="size-3.5" /> {isEnglish ? 'Approved (Awaiting Payout)' : 'Đã phê duyệt'}
+          </span>
+        )
+      case 'SUBMITTED':
+        return (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/40 bg-sky-500/15 px-3.5 py-1 text-xs font-bold text-sky-300">
+            <Clock3 className="size-3.5" /> {isEnglish ? 'Transferred (Awaiting Confirmation)' : 'Đã chuyển khoản — chờ xác nhận'}
+          </span>
+        )
+      case 'RECONCILING':
+        return (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3.5 py-1 text-xs font-bold text-amber-300">
+            <Clock3 className="size-3.5" /> {isEnglish ? 'Reconciling Transaction' : 'Đang đối soát giao dịch'}
           </span>
         )
       case 'PROCESSING':
@@ -1440,7 +1453,7 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
             <Clock3 className="size-3.5" />
             {currentRefundRequest?.disputed
               ? (isEnglish ? 'Disputed (Under Review)' : 'Đang khiếu nại (Chờ kiểm tra)')
-              : (isEnglish ? 'Processing via PayOS' : 'Đang xử lý hoàn tiền')}
+              : (isEnglish ? 'Transferring' : 'Đang chuyển tiền')}
           </span>
         )
       case 'FAILED':

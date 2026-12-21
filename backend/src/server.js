@@ -24,6 +24,7 @@ const { startAutoReviewScheduler } = require('./modules/admin/autoReview.schedul
 const { startEventLifecycleScheduler } = require('./modules/events/eventLifecycle.scheduler');
 const { startTicketHoldExpirationWorker, stopTicketHoldExpirationWorker } = require('./modules/events/ticketHoldExpiration.worker');
 const { startPaymentReconciliationWorker, stopPaymentReconciliationWorker } = require('./modules/payments/paymentReconciliation.worker');
+const { startPayoutReconciliationWorker, stopPayoutReconciliationWorker } = require('./modules/refunds/payoutReconciliation.worker');
 const admissionWorker = require('./modules/waiting-room/waitingRoom.worker');
 
 const startServer = async () => {
@@ -44,6 +45,10 @@ const startServer = async () => {
             startEventLifecycleScheduler();
             startTicketHoldExpirationWorker();
             startPaymentReconciliationWorker();
+            startPayoutReconciliationWorker();
+            setImmediate(() => {
+                require('./modules/payments/payoutEgress').triggerBackgroundEgressCheck();
+            });
             redisInitPromise.finally(() => {
                 admissionWorker.bootstrapFromDatabase().catch((err) =>
                     logger.warn(`[AdmissionWorker] On-demand bootstrap failed: ${err.message}`)
@@ -56,7 +61,10 @@ const startServer = async () => {
             logger.info('Shutting down gracefully...');
             admissionWorker.stop();
             stopTicketHoldExpirationWorker();
-            stopPaymentReconciliationWorker();
+            await Promise.allSettled([
+                stopPaymentReconciliationWorker(),
+                stopPayoutReconciliationWorker(),
+            ]);
             server.close(async () => {
                 await pool.end();
                 logger.info('Closed all database connections');

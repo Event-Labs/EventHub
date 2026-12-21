@@ -58,28 +58,12 @@ function normalizeIssues(issues) {
 }
 
 const errorMiddleware = (err, req, res, next) => {
-    // Sanitize any sensitive input from error response/logging across all routes
+    // Recursively sanitize sensitive input from request/error objects across all routes
     if (req.body && typeof req.body === 'object') {
-        const sensitiveKeys = [
-            'api_key',
-            'checksum_key',
-            'payout_api_key',
-            'payout_checksum_key',
-            'bank_account_number',
-            'bankAccountNumber',
-            'individual_identity_number',
-            'kyc_ocr_data',
-            'password',
-            'current_password',
-            'new_password',
-            'otp',
-            'refresh_token',
-        ];
-        for (const k of sensitiveKeys) {
-            if (k in req.body && req.body[k]) {
-                req.body[k] = '[REDACTED]';
-            }
-        }
+        req.body = logger.redactValue(req.body);
+    }
+    if (req.headers && typeof req.headers === 'object') {
+        req.headers = logger.redactValue(req.headers);
     }
 
     if (err.name === 'ZodError') {
@@ -103,6 +87,7 @@ const errorMiddleware = (err, req, res, next) => {
     }
 
     if (process.env.NODE_ENV === 'development') {
+        const safeErr = logger.redactValue(err);
         return res.status(err.statusCode).json({
             success: false,
             statusCode: err.statusCode,
@@ -110,13 +95,13 @@ const errorMiddleware = (err, req, res, next) => {
             message: normalizeMessage(err.message),
             ...(err.data !== undefined && err.data !== null ? { data: normalizeIssues(err.data) } : {}),
             stack: err.stack,
-            error: err,
+            error: safeErr,
         });
     }
 
-    // Production error logging
+    // Production error logging (sanitized, never raw Axios config/headers)
     if (err.statusCode === 500) {
-        logger.error('Unexpected Error:', err);
+        logger.error('Unexpected Error:', logger.redactValue(err));
     }
 
     return res.status(err.statusCode).json(

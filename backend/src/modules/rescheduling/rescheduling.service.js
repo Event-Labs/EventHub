@@ -1708,6 +1708,15 @@ class ReschedulingService {
     const affectedSessionIds = items.map((i) => String(i.event_session_id));
 
     for (const item of items) {
+      // NEVER flip session back to UPCOMING if another active reschedule lock exists on this session or if session is CANCELLED
+      const { rows: [otherLock] } = await client.query(
+        `SELECT 1 FROM event_reschedule_session_items
+         WHERE event_session_id = $1 AND reschedule_request_id <> $2 AND is_active_lock = TRUE
+         LIMIT 1`,
+        [item.event_session_id, request.id],
+      );
+      if (otherLock) continue;
+
       const targetSessionStatus =
         item.previous_session_status && item.previous_session_status !== 'CANCELLED' && item.previous_session_status !== 'POSTPONED'
           ? item.previous_session_status
@@ -1966,7 +1975,7 @@ class ReschedulingService {
         [affectedSessionIds],
       );
 
-      // 2) Keep ACCEPTED / EXPIRED / active tickets' seats as SOLD; release ghost SOLD seats from refunded/cancelled tickets
+      // 2) Keep ACCEPTED / EXPIRED / active tickets' seats (and pre-reserved matched new-map seats) as SOLD; release ghost SOLD seats from refunded/cancelled tickets
       await client.query(
         `UPDATE session_seats ss
          SET status = 'AVAILABLE', order_id = NULL, held_by = NULL, held_until = NULL
@@ -1984,6 +1993,15 @@ class ReschedulingService {
              WHERE COALESCE(t_act.session_seat_id, oi_act.session_seat_id) = ss.id
                AND t_act.status IN ('VALID', 'USED', 'REFUND_PENDING', 'REFUND_REQUESTED')
                AND o_act.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
+           )
+           AND NOT EXISTS (
+             SELECT 1
+             FROM event_reschedule_ticket_responses rtr_act
+             JOIN tickets t_r ON t_r.id = rtr_act.ticket_id
+             WHERE rtr_act.event_session_id = ss.event_session_id
+               AND rtr_act.response_status IN ('PENDING', 'ACCEPTED', 'EXPIRED')
+               AND t_r.status IN ('VALID', 'USED')
+               AND (rtr_act.seat_option->'suggestions'->0->>'session_seat_id')::uuid = ss.id
            )`,
         [affectedSessionIds],
       );
@@ -2134,6 +2152,9 @@ class ReschedulingService {
       }
       if (!['PENDING', 'EXPIRED'].includes(resp.response_status)) {
         throw new AppError('Phản hồi vé này đã được xử lý trước đó.', 409, ErrorCodes.CONFLICT);
+      }
+      if (resp.response_status === 'PENDING' && resp.response_deadline && new Date(resp.response_deadline).getTime() > Date.now()) {
+        throw new AppError('Chưa hết hạn phản hồi của khách hàng. Không thể cưỡng chế xử lý trước hạn.', 400, ErrorCodes.INVALID_INPUT);
       }
 
       if (action === 'KEEP_TICKET') {
@@ -2686,7 +2707,7 @@ class ReschedulingService {
          AND rtr.response_deadline IS NOT NULL
          AND rtr.response_deadline > NOW()
          AND rtr.response_deadline <= NOW() + INTERVAL '24 hours'
-         AND rr.status = 'AWAITING_CUSTOMER_RESPONSE'
+         AND rr.status IN ('AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
        LIMIT 200`,
     );
 

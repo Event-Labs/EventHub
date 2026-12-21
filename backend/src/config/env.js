@@ -45,6 +45,18 @@ const envSchema = z.object({
     PLATFORM_PAYOS_CLIENT_ID: z.string().optional(),
     PLATFORM_PAYOS_API_KEY: z.string().optional(),
     PLATFORM_PAYOS_CHECKSUM_KEY: z.string().optional(),
+    PAYOS_BASE_URL: z.string().url().optional(),
+    PAYOS_EXPECTED_EGRESS_IP: z.string().optional(),
+    PAYOS_STATIC_PROXY_URL: z.string().optional(),
+    PAYOS_EGRESS_MODE: z.enum(['auto', 'proxy', 'direct_nat']).default('auto'),
+
+    CRED_MASTER_KEY_CURRENT: z.coerce.number().int().positive().default(1),
+    CRED_MASTER_KEY_V1: z.string().optional().refine((val) => {
+        if (!val) return true;
+        const clean = String(val).trim();
+        if (!/^[A-Za-z0-9+/=]+$/.test(clean)) return false;
+        return Buffer.from(clean, 'base64').length === 32;
+    }, { message: 'CRED_MASTER_KEY_V1 must be valid Base64 decoding to exactly 32 bytes' }),
 
     CLOUDFLARE_TURNSTILE_SITE_KEY: z.string().optional(),
     CLOUDFLARE_TURNSTILE_SECRET_KEY: z.string().optional(),

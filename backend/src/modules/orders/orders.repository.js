@@ -6,6 +6,7 @@ const promotionsRepository = require('../promotions/promotions.repository');
 const { validateSelectedSeats } = require('../events/seatingRules');
 const eventLifecycleHelper = require('../events/eventLifecycleHelper');
 const fieldCrypto = require('../../core/security/fieldCrypto');
+const piiCrypto = require('../../core/security/piiCrypto');
 const { resolveBankBin, resolveBankName } = require('../../common/utils/bankHelper');
 const { COMPLETED_ORDER_STATUSES, TICKET_SOURCES } = require('./orders.constants');
 
@@ -901,6 +902,7 @@ class OrdersRepository {
           organizer_id,
           payment_owner_type,
           payment_channel_id,
+          payment_channel_version,
           reference_type,
           reference_id,
           provider,
@@ -911,13 +913,14 @@ class OrdersRepository {
           status,
           expired_at
         )
-        VALUES ($1, $2, 'ORGANIZER', $3, 'TICKET_ORDER', $1, $4, $5, $6, 'VND', $7, 'PENDING', $8)
+        VALUES ($1, $2, 'ORGANIZER', $3, $4, 'TICKET_ORDER', $1, $5, $6, $7, 'VND', $8, 'PENDING', $9)
         RETURNING *
         `,
         [
           order.id,
           firstTicket.organizer_id,
           paymentChannel?.id || null,
+          paymentChannel?.config_version ? Number(paymentChannel.config_version) : null,
           paymentChannel ? 'PAYOS' : 'MANUAL',
           providerOrderCode(),
           totalAmount,
@@ -2474,18 +2477,42 @@ class OrdersRepository {
     try {
       await client.query('BEGIN');
 
+      const poLookupResult = await client.query(
+        `
+        SELECT id, order_id
+        FROM payment_orders
+        WHERE provider_order_code = $1
+        LIMIT 1
+        `,
+        [providerOrderCode],
+      );
+      const poLookup = poLookupResult.rows[0];
+      if (!poLookup) {
+        throw new AppError('Không tìm thấy đơn thanh toán.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+      }
+
+      // Standardized lock order: orders -> payment_orders (matches cancelOrder & expiration worker)
+      const orderResult = await client.query(
+        'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
+        [poLookup.order_id],
+      );
+      const order = orderResult.rows[0];
+      if (!order) {
+        throw new AppError('Không tìm thấy đơn hàng.', 404, ErrorCodes.ORDER_NOT_FOUND);
+      }
+
       const paymentResult = await client.query(
         `
         SELECT *
         FROM payment_orders
-        WHERE provider_order_code = $1
+        WHERE id = $1
         FOR UPDATE
         `,
-        [providerOrderCode],
+        [poLookup.id],
       );
       const paymentOrder = paymentResult.rows[0];
       if (!paymentOrder) {
-        throw new AppError('Kh\u00f4ng t\u00ecm th\u1ea5y \u0111\u01a1n thanh to\u00e1n.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+        throw new AppError('Không tìm thấy đơn thanh toán.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
       }
 
       if (paymentOrder.status === 'PAID') {
@@ -2500,15 +2527,6 @@ class OrdersRepository {
 
       if (Number(paymentOrder.amount) !== Number(amount)) {
         throw new AppError('Số tiền thanh toán không hợp lệ.', 400, ErrorCodes.INVALID_INPUT);
-      }
-
-      const orderResult = await client.query(
-        'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
-        [paymentOrder.order_id],
-      );
-      const order = orderResult.rows[0];
-      if (!order) {
-        throw new AppError('Không tìm thấy đơn hàng.', 404, ErrorCodes.ORDER_NOT_FOUND);
       }
 
       if (order.status === 'PAID') {
@@ -2587,11 +2605,20 @@ class OrdersRepository {
       let encryptedAccNum = null;
       if (rawAccNum) {
         try {
-          encryptedAccNum = fieldCrypto.encrypt(rawAccNum, paymentOrder.organizer_id || 'platform', 'payer_account_number');
+          encryptedAccNum = piiCrypto.encryptRefundBankAccount(rawAccNum, paymentOrder.organizer_id || 'platform');
         } catch (e) {
           encryptedAccNum = null;
         }
       }
+      let encryptedAccName = null;
+      if (payerAccountName) {
+        try {
+          encryptedAccName = piiCrypto.encryptPayerAccountName(payerAccountName, paymentOrder.organizer_id || 'platform');
+        } catch (e) {
+          encryptedAccName = null;
+        }
+      }
+      const sanitizedRawPayload = piiCrypto.sanitizePayosRawPayload(rawPayload || {});
 
       if (isEventCancelled) {
         // Section 6.10: Late Callback for Cancelled Event
@@ -2611,10 +2638,10 @@ class OrdersRepository {
           [
             paymentOrder.id,
             transactionId || String(providerOrderCode),
-            JSON.stringify(rawPayload || {}),
+            JSON.stringify(sanitizedRawPayload),
             payerBankId,
             encryptedAccNum,
-            payerAccountName,
+            encryptedAccName || payerAccountName,
           ],
         );
 
@@ -2629,8 +2656,29 @@ class OrdersRepository {
           [order.id],
         );
 
-        // Auto-create refund request (Section 6.10, rule 44)
-        const hasCounterAccount = Boolean(payerBankId && rawAccNum && payerAccountName);
+        await client.query(
+          `UPDATE ticket_holds SET status = 'RELEASED', released_at = now(), updated_at = now() WHERE order_id = $1 AND status = 'ACTIVE'`,
+          [order.id],
+        );
+        await client.query(
+          `UPDATE ticket_hold_sessions SET status = 'RELEASED', updated_at = now() WHERE order_id = $1 AND status = 'ACTIVE'`,
+          [order.id],
+        );
+        await client.query(
+          `UPDATE session_seats SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL WHERE order_id = $1 AND status = 'HELD'`,
+          [order.id],
+        );
+
+        // Auto-create refund request (Section 6.10, rule 44) with explicit EVENT_CANCELLED origin
+        const { isIntermediaryPayerAccount } = require('../refunds/refundAccountHelper');
+        const isIntermediary = isIntermediaryPayerAccount({
+          accountNumber: rawAccNum,
+          accountHolder: payerAccountName,
+          bankId: payerBankId,
+          bankName: rawBankName,
+          hasRawPayload: true,
+        });
+        const hasCounterAccount = Boolean(payerBankId && rawAccNum && payerAccountName && !isIntermediary);
         const destinationSource = hasCounterAccount ? 'PAYER_ACCOUNT' : 'CUSTOMER_INPUT';
         const readyAt = hasCounterAccount ? new Date() : null;
         const refundCode = `RF_${order.order_code || order.id.slice(0, 8)}`;
@@ -2642,6 +2690,7 @@ class OrdersRepository {
             refund_amount, reason, status, execution_mode,
             refund_destination_source, ready_at, due_at,
             refund_code, bank_name, bank_account_number, bank_account_name,
+            refund_origin,
             requested_at, created_at, updated_at
           )
           SELECT
@@ -2649,23 +2698,24 @@ class OrdersRepository {
             $5, 'Sự kiện bị hủy', 'APPROVED', 'ORGANIZER_MANUAL',
             $6, $7, now() + interval '7 days',
             $8, $9, $10, $11,
+            'EVENT_CANCELLED',
             now(), now(), now()
           WHERE NOT EXISTS (
-            SELECT 1 FROM refund_requests WHERE order_id = $1
+            SELECT 1 FROM refund_requests WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED')
           )
           `,
           [
             order.id,
             eventInfo?.id || order.event_id,
-            order.user_id,
+            order.user_id || null,
             eventInfo?.organizer_user_id || null,
             paymentOrder.amount,
             destinationSource,
             readyAt,
             refundCode,
-            payerBankId,
-            encryptedAccNum,
-            payerAccountName,
+            hasCounterAccount ? payerBankId : null,
+            hasCounterAccount ? encryptedAccNum : null,
+            hasCounterAccount ? (encryptedAccName || payerAccountName) : null,
           ],
         );
 
@@ -2696,10 +2746,10 @@ class OrdersRepository {
           [
             paymentOrder.id,
             transactionId || String(providerOrderCode),
-            JSON.stringify(rawPayload || {}),
+            JSON.stringify(sanitizedRawPayload),
             payerBankId,
             encryptedAccNum,
-            payerAccountName,
+            encryptedAccName || payerAccountName,
           ],
         );
 
@@ -2766,13 +2816,13 @@ class OrdersRepository {
             $12, 'EVENT_RESCHEDULED',
             now(), now(), now()
           WHERE NOT EXISTS (
-            SELECT 1 FROM refund_requests WHERE order_id = $1
+            SELECT 1 FROM refund_requests WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED')
           )
           `,
           [
             order.id,
             eventInfo?.id || order.event_id,
-            order.user_id,
+            order.user_id || null,
             eventInfo?.organizer_user_id || null,
             paymentOrder.amount,
             destinationSource,
@@ -2780,7 +2830,7 @@ class OrdersRepository {
             refundCode,
             payerBankId,
             encryptedAccNum,
-            payerAccountName,
+            encryptedAccName || payerAccountName,
             linkedRescheduleReqId,
           ],
         );
@@ -2795,16 +2845,26 @@ class OrdersRepository {
       }
 
       const paidAtString = tx0.transactionDateTime || dataPayload.transactionDateTime || dataPayload.paidAt;
-      const paymentTimestamp = paidAtString ? new Date(paidAtString).getTime() : Date.now();
+      let paymentTimestamp = Date.now();
+      if (paidAtString) {
+        const s = String(paidAtString).trim();
+        // PayOS sends local VN time without TZ offset (e.g. "2026-12-21 11:30:00"); normalize to +07:00
+        const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s);
+        const normalizedIso = hasTz ? s : `${s.replace(' ', 'T')}+07:00`;
+        const parsedMs = new Date(normalizedIso).getTime();
+        if (Number.isFinite(parsedMs)) {
+          paymentTimestamp = parsedMs;
+        }
+      }
       const orderExpiredTimestamp = order.expired_at ? new Date(order.expired_at).getTime() : Infinity;
-      const isPaidBeforeExpiry = paymentTimestamp <= (orderExpiredTimestamp + 180000); // 3-minute grace period for network/clock
+      const isPaidBeforeExpiry = paymentTimestamp <= (orderExpiredTimestamp + 180000); // 3-minute grace period
       const isPaidAfterExpiry = !isPaidBeforeExpiry && orderExpiredTimestamp <= Date.now();
 
-      if (order.status !== 'PENDING' && order.status !== 'EXPIRED') {
+      if (!['PENDING', 'EXPIRED', 'CANCELLED'].includes(order.status)) {
         throw new AppError('Không thể xác nhận đơn hàng.', 400, ErrorCodes.INVALID_INPUT);
       }
 
-      const finalizePaidAfterExpiryRefund = async (reasonDetail) => {
+      const finalizePaidAfterExpiryRefund = async (reasonDetail, origin = 'PAID_AFTER_EXPIRY') => {
         await client.query(
           `
           UPDATE payment_orders
@@ -2821,10 +2881,10 @@ class OrdersRepository {
           [
             paymentOrder.id,
             transactionId || String(providerOrderCode),
-            JSON.stringify(rawPayload || {}),
+            JSON.stringify(sanitizedRawPayload),
             payerBankId,
             encryptedAccNum,
-            payerAccountName,
+            encryptedAccName || payerAccountName,
           ],
         );
 
@@ -2832,11 +2892,11 @@ class OrdersRepository {
           `
           UPDATE orders
           SET status = 'PAID',
-              status_reason = 'PAID_AFTER_EXPIRY',
+              status_reason = $2,
               updated_at = now()
           WHERE id = $1
           `,
-          [order.id],
+          [order.id, origin],
         );
 
         await client.query(
@@ -2852,7 +2912,15 @@ class OrdersRepository {
           [order.id],
         );
 
-        const hasCounterAccount = Boolean(payerBankId && rawAccNum && payerAccountName);
+        const { isIntermediaryPayerAccount } = require('../refunds/refundAccountHelper');
+        const isIntermediary = isIntermediaryPayerAccount({
+          accountNumber: rawAccNum,
+          accountHolder: payerAccountName,
+          bankId: payerBankId,
+          bankName: rawBankName,
+          hasRawPayload: true,
+        });
+        const hasCounterAccount = Boolean(payerBankId && rawAccNum && payerAccountName && !isIntermediary);
         const destinationSource = hasCounterAccount ? 'PAYER_ACCOUNT' : 'CUSTOMER_INPUT';
         const readyAt = hasCounterAccount ? new Date() : null;
         const refundCode = `RF_EXP_${order.order_code || order.id.slice(0, 8)}`;
@@ -2872,25 +2940,26 @@ class OrdersRepository {
             $5, $6, 'APPROVED', 'ORGANIZER_MANUAL',
             $7, $8, now() + interval '7 days',
             $9, $10, $11, $12,
-            'PAID_AFTER_EXPIRY',
+            $13,
             now(), now(), now()
           WHERE NOT EXISTS (
-            SELECT 1 FROM refund_requests WHERE order_id = $1
+            SELECT 1 FROM refund_requests WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED')
           )
           `,
           [
             order.id,
             eventInfo?.id || order.event_id,
-            order.user_id,
+            order.user_id || null,
             eventInfo?.organizer_user_id || null,
             paymentOrder.amount,
             reasonDetail || 'Thanh toán thành công sau khi hết thời gian giữ vé (PAID_AFTER_EXPIRY)',
             destinationSource,
             readyAt,
             refundCode,
-            payerBankId,
-            encryptedAccNum,
-            payerAccountName,
+            hasCounterAccount ? payerBankId : null,
+            hasCounterAccount ? encryptedAccNum : null,
+            hasCounterAccount ? (encryptedAccName || payerAccountName) : null,
+            origin,
           ],
         );
 
@@ -2898,7 +2967,7 @@ class OrdersRepository {
         return {
           alreadyPaid: false,
           paidAfterExpiry: true,
-          order: { ...order, status: 'PAID', status_reason: 'PAID_AFTER_EXPIRY' },
+          order: { ...order, status: 'PAID', status_reason: origin },
           eventTitle: eventInfo?.title || null,
           organizerUserId: eventInfo?.organizer_user_id || null,
           refundAmount: paymentOrder.amount,
@@ -2906,13 +2975,22 @@ class OrdersRepository {
         };
       };
 
-      if (isPaidAfterExpiry) {
+      if (order.status === 'CANCELLED') {
         return await finalizePaidAfterExpiryRefund(
-          'Thanh toán thành công sau khi hết thời gian giữ chỗ và quá thời gian ân hạn (PAID_AFTER_EXPIRY)',
+          'Thanh toán đến sau khi đơn hàng đã bị hủy (LATE_PAYMENT)',
+          'LATE_PAYMENT',
         );
       }
 
-      if (order.status === 'EXPIRED') {
+      if (isPaidAfterExpiry) {
+        return await finalizePaidAfterExpiryRefund(
+          'Thanh toán thành công sau khi hết thời gian giữ chỗ và quá thời gian ân hạn (PAID_AFTER_EXPIRY)',
+          'PAID_AFTER_EXPIRY',
+        );
+      }
+
+      const isPastExpiry = order.status === 'EXPIRED' || (Number.isFinite(orderExpiredTimestamp) && orderExpiredTimestamp <= Date.now());
+      if (isPastExpiry) {
         // 1. Check Seated items: ensure seats have not been assigned to or held by another order
         const seatsCheck = await client.query(
           `
@@ -2939,20 +3017,34 @@ class OrdersRepository {
           }
         }
 
-        // 2. Check General Admission items: ensure total capacity is not exceeded while order was expired
-        const gaItems = await client.query(
+        // 2. Check General Admission items: lock ticket_types first (NEVER FOR UPDATE with GROUP BY!)
+        const gaLockRes = await client.query(
           `
-          SELECT oi.ticket_type_id, tt.name, tt.quantity, SUM(oi.quantity) as req_qty
-          FROM order_items oi
-          JOIN ticket_types tt ON tt.id = oi.ticket_type_id
-          WHERE oi.order_id = $1 AND oi.session_seat_id IS NULL
-          GROUP BY oi.ticket_type_id, tt.name, tt.quantity
+          SELECT tt.id AS ticket_type_id, tt.name, tt.quantity
+          FROM ticket_types tt
+          WHERE tt.id IN (
+            SELECT DISTINCT oi.ticket_type_id
+            FROM order_items oi
+            WHERE oi.order_id = $1 AND oi.session_seat_id IS NULL
+          )
+          ORDER BY tt.id
           FOR UPDATE OF tt
           `,
           [order.id],
         );
 
-        for (const ga of gaItems.rows) {
+        const gaQtyRes = await client.query(
+          `
+          SELECT oi.ticket_type_id, SUM(oi.quantity)::int AS req_qty
+          FROM order_items oi
+          WHERE oi.order_id = $1 AND oi.session_seat_id IS NULL
+          GROUP BY oi.ticket_type_id
+          `,
+          [order.id],
+        );
+        const gaQtyMap = new Map(gaQtyRes.rows.map((r) => [r.ticket_type_id, Number(r.req_qty || 0)]));
+
+        for (const ga of gaLockRes.rows) {
           const soldRes = await client.query(
             `
             SELECT COALESCE(SUM(
@@ -2985,7 +3077,7 @@ class OrdersRepository {
           );
           const soldCount = parseInt(soldRes.rows[0]?.sold_qty || '0', 10);
           const holdCount = parseInt(holdRes.rows[0]?.hold_qty || '0', 10);
-          const reqCount = parseInt(ga.req_qty || '0', 10);
+          const reqCount = gaQtyMap.get(ga.ticket_type_id) || 0;
 
           if (soldCount + holdCount + reqCount > ga.quantity) {
             return await finalizePaidAfterExpiryRefund(
@@ -3011,10 +3103,10 @@ class OrdersRepository {
         [
           paymentOrder.id,
           transactionId || String(providerOrderCode),
-          JSON.stringify(rawPayload || {}),
+          JSON.stringify(sanitizedRawPayload),
           payerBankId,
           encryptedAccNum,
-          payerAccountName,
+          encryptedAccName || payerAccountName,
         ],
       );
       await client.query(
@@ -3052,6 +3144,7 @@ class OrdersRepository {
         FROM order_items oi
         WHERE ss.id = oi.session_seat_id
           AND oi.order_id = $1
+          AND (ss.order_id = $1 OR ss.status = 'AVAILABLE' OR (ss.status = 'HELD' AND ss.held_until <= now()))
         `,
         [order.id],
       );
@@ -3711,12 +3804,13 @@ class OrdersRepository {
         const itemResult = await client.query(
           `
           INSERT INTO order_items (order_id, ticket_type_id, session_seat_id, quantity, unit_price, final_price, attendee_info)
-          VALUES ($1, $2, NULL, $3, $4, $5, $6::jsonb)
+          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
           RETURNING *
           `,
           [
             order.id,
             item.ticket_type_id,
+            selectedSeatIds[0] || null,
             qty,
             origPrice,
             origPrice * qty,

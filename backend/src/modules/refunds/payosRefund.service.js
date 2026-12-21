@@ -11,10 +11,12 @@ const logger = require('../../core/logger');
 const { decryptRefundBankAccount } = require('../../core/security/piiCrypto');
 const organizerEgressService = require('../egress/organizerEgress.service');
 const { assertEgressIp, payoutAxiosConfig } = require('../payments/payoutEgress');
+const { classifyPayosPayoutError, ErrorCategories } = require('../payments/payosErrorClassifier');
 const { resolveBankBin: resolveUniversalBankBin } = require('../../common/utils/bankHelper');
 const { isIntermediaryPayerAccount, extractDirectPayerBankInfo } = require('./refundAccountHelper');
 
-const PAYOS_BASE_URL = process.env.PAYOS_BASE_URL || 'https://api-merchant.payos.vn';
+const getPayosBaseUrl = () => (process.env.PAYOS_BASE_URL || 'https://api-merchant.payos.vn').replace(/\/+$/, '');
+const PAYOS_BASE_URL = getPayosBaseUrl();
 
 // VietQR Bank BIN mappings (NAPAS 24/7)
 const VIETQR_BANK_BINS = {
@@ -389,10 +391,12 @@ class PayOSRefundService {
       };
     }
 
-    // 4. Prepare PayOS Payout Request (/v1/payouts/)
-    const endpoint = process.env.PAYOS_REFUND_ENDPOINT || `${PAYOS_BASE_URL}/v1/payouts/`;
+    // 4. Prepare PayOS Payout Request (/v1/payouts/) using pre-persisted referenceId & idempotencyKey when provided
+    const endpoint = process.env.PAYOS_REFUND_ENDPOINT || `${getPayosBaseUrl()}/v1/payouts/`;
 
-    const referenceId = `RF_${String(refundId).replace(/-/g, '').slice(0, 12)}_${Date.now()}`;
+    const referenceId =
+      refundRequest?.prePersistedReferenceId ||
+      `RF_${String(refundId).replace(/-/g, '').slice(0, 12)}_${Number(refundRequest?.attempt_number || 1)}`;
     const requestBody = {
       referenceId,
       amount: refundAmount,
@@ -401,12 +405,15 @@ class PayOSRefundService {
       toAccountNumber: String(targetAccountNumber).trim(),
     };
 
-    const retryIndex = Number(refundRequest?.retry_count || 0);
-    const idempotencyHex = crypto
-      .createHash('sha256')
-      .update(`eventhub:payos-refund:${refundId}:${retryIndex}`)
-      .digest('hex');
-    const idempotencyKey = `${idempotencyHex.slice(0, 8)}-${idempotencyHex.slice(8, 12)}-4${idempotencyHex.slice(13, 16)}-a${idempotencyHex.slice(17, 20)}-${idempotencyHex.slice(20, 32)}`;
+    let idempotencyKey = refundRequest?.prePersistedIdempotencyKey || null;
+    if (!idempotencyKey) {
+      const retryIndex = Number(refundRequest?.retry_count || 0);
+      const idempotencyHex = crypto
+        .createHash('sha256')
+        .update(`eventhub:payos-refund:${refundId}:${retryIndex}`)
+        .digest('hex');
+      idempotencyKey = `${idempotencyHex.slice(0, 8)}-${idempotencyHex.slice(8, 12)}-4${idempotencyHex.slice(13, 16)}-a${idempotencyHex.slice(17, 20)}-${idempotencyHex.slice(20, 32)}`;
+    }
     const headers = {
       'Content-Type': 'application/json',
       'x-client-id': activeClientId,
@@ -419,15 +426,13 @@ class PayOSRefundService {
     }
 
     try {
-      if (process.env.PAYOS_STATIC_PROXY_URL) {
-        await assertEgressIp();
-      }
+      await assertEgressIp();
 
       const response = await axios.post(endpoint, requestBody, {
         headers,
         timeout: 15000,
         validateStatus: () => true,
-        ...payoutAxiosConfig(),
+        ...payoutAxiosConfig({ timeoutMs: 15000 }),
       });
 
       const json = response.data || {};
@@ -446,61 +451,26 @@ class PayOSRefundService {
         firstTxState === 'CANCELLED';
 
       if (!isHttpOk || !isCodeSuccess || isStateFailed) {
-        let errorDesc = firstTx?.errorMessage || json.desc || json.message || '';
+        const classified = classifyPayosPayoutError({
+          httpStatus: status,
+          body: json,
+        });
 
-        // Map known PayOS responses to clear, actionable Vietnamese messages
-        if (
-          String(json.code) === '601' ||
-          errorDesc.toLowerCase().includes('api key không tồn tại')
-        ) {
-          errorDesc =
-            'Tài khoản PayOS chưa kích hoạt dịch vụ Chi hộ (Lỗi 601). Vui lòng chọn "Chuyển khoản thủ công".';
-        } else if (
-          String(json.code) === '606' ||
-          errorDesc.toLowerCase().includes('idempotency key')
-        ) {
-          errorDesc =
-            'Trùng mã giao dịch PayOS (Lỗi 606). Vui lòng thử lại hoặc chọn "Chuyển khoản thủ công".';
-        } else if (
-          errorDesc.toLowerCase().includes('địa chỉ ip') ||
-          errorDesc.toLowerCase().includes('ip không được phép') ||
-          errorDesc.toLowerCase().includes('ip') ||
-          (status === 403 && (String(json.code) === '403' || String(json.code) === 'IP_BLOCKED'))
-        ) {
-          const realIp = await organizerEgressService.getRealPublicIp();
-          errorDesc = `IP máy chủ (${realIp}) chưa có trong Whitelist PayOS. Vui lòng chọn "Chuyển khoản thủ công".`;
-        } else if (
-          status === 404 ||
-          errorDesc.toLowerCase().includes('endpoint not found') ||
-          errorDesc.toLowerCase().includes('not found')
-        ) {
-          errorDesc =
-            'Tài khoản PayOS chưa mở Kênh chi tự động. Vui lòng chọn "Chuyển khoản thủ công".';
-        } else if (
-          status === 403 ||
-          errorDesc.toLowerCase().includes('forbidden') ||
-          errorDesc.toLowerCase().includes('permission')
-        ) {
-          errorDesc =
-            'PayOS từ chối lệnh Chi hộ (Lỗi 403). Vui lòng chọn "Chuyển khoản thủ công".';
-        } else if (
-          errorDesc.toLowerCase().includes('balance') ||
-          errorDesc.toLowerCase().includes('số dư') ||
-          errorDesc.toLowerCase().includes('không đủ')
-        ) {
-          errorDesc = 'Số dư ví PayOS không đủ để hoàn tiền. Vui lòng chọn "Chuyển khoản thủ công".';
-        } else if (!errorDesc) {
-          errorDesc = `Cổng PayOS từ chối giao dịch (${status}). Vui lòng chọn "Chuyển khoản thủ công".`;
+        if (classified.category === ErrorCategories.PAYOUT_IP_NOT_WHITELISTED) {
+          await organizerEgressService.markPayosWhitelistStatus(organizerId, 'NOT_WHITELISTED', classified.providerCode).catch(() => {});
         }
 
         logger.error(
-          `[PAYOS_REFUND] PayOS refund API returned error refundId=${refundId} status=${status} code=${json.code} desc=${errorDesc}`,
+          `[PAYOS_REFUND] PayOS refund API returned error refundId=${refundId} status=${status} category=${classified.category} uncertain=${classified.uncertain} code=${json.code}`,
         );
 
         return {
           success: false,
-          error: errorDesc,
-          errorCode: firstTx?.errorCode || json.code || `HTTP_${status}`,
+          uncertain: classified.uncertain,
+          outcome: classified.uncertain ? 'RECONCILING' : 'FAILED',
+          errorCategory: classified.category,
+          error: firstTx?.errorMessage || classified.message,
+          errorCode: firstTx?.errorCode || classified.providerCode || json.code || `HTTP_${status}`,
           rawData: json,
         };
       }
@@ -527,6 +497,8 @@ class PayOSRefundService {
 
       return {
         success: true,
+        uncertain: false,
+        outcome: isPendingConfirmation ? 'PROCESSING' : 'COMPLETED',
         state: isPendingConfirmation ? 'PROCESSING' : 'COMPLETED',
         pendingConfirmation: isPendingConfirmation,
         payoutId,
@@ -536,20 +508,19 @@ class PayOSRefundService {
         rawData: json.data || json,
       };
     } catch (err) {
-      const isTimeout = err.code === 'ECONNABORTED' || err.name === 'AbortError' || err.message?.includes('timeout');
-      const errorMessage = isTimeout
-        ? 'Kết nối tới cổng PayOS quá thời gian chờ (Timeout).'
-        : `Lỗi kết nối PayOS: ${err.message}`;
-
+      const classified = classifyPayosPayoutError({ err });
       logger.error(
-        `[PAYOS_REFUND] PayOS refund network exception refundId=${refundId} error=${err.message}`,
+        `[PAYOS_REFUND] PayOS refund exception refundId=${refundId} category=${classified.category} uncertain=${classified.uncertain}`,
         err,
       );
 
       return {
         success: false,
-        error: errorMessage,
-        errorCode: isTimeout ? 'PAYOS_TIMEOUT' : 'PAYOS_NETWORK_ERROR',
+        uncertain: classified.uncertain,
+        outcome: classified.uncertain ? 'RECONCILING' : 'FAILED',
+        errorCategory: classified.category,
+        error: classified.message,
+        errorCode: classified.providerCode,
       };
     }
   }
@@ -573,7 +544,7 @@ class PayOSRefundService {
   /**
    * Queries PayOS Payout API (/v1/payouts/:id or ?referenceId=...) to confirm async payout state.
    */
-  async getPayoutStatus({ payoutId, referenceId, organizerId, channel } = {}) {
+  async getPayoutStatus({ payoutId, referenceId, organizerId, channel, channelId = null, payoutChannelVersion = null } = {}) {
     if (!payoutId && !referenceId) {
       return { success: false, error: 'Thiếu mã giao dịch chi hộ PayOS.', errorCode: 'MISSING_PAYOUT_REF' };
     }
@@ -581,12 +552,20 @@ class PayOSRefundService {
     let activeClientId = null;
     let activeApiKey = null;
 
-    if (organizerId) {
+    if (organizerId || channelId) {
       try {
         const organizerPaymentsService = require('../organizer-payments/organizerPayments.service');
-        const creds = await organizerPaymentsService.getDecryptedCredentials(organizerId);
+        const creds = await organizerPaymentsService.getDecryptedCredentialsByVersion({
+          organizerId,
+          channelId,
+          channelType: 'PAYOUT',
+          version: payoutChannelVersion,
+        });
         if (creds) {
-          if (creds.payout && !creds.payout.isSameAsInbound) {
+          if (creds.clientId && creds.apiKey && creds.version) {
+            activeClientId = creds.clientId;
+            activeApiKey = creds.apiKey;
+          } else if (creds.payout && !creds.payout.isSameAsInbound) {
             activeClientId = creds.payout.clientId;
             activeApiKey = creds.payout.apiKey;
           } else {
@@ -614,9 +593,17 @@ class PayOSRefundService {
     }
 
     try {
+      if (process.env.NODE_ENV !== 'test' || process.env.PAYOS_VERIFY_LIVE_IN_TEST === 'true') {
+        await assertEgressIp();
+      }
+      const baseUrl = getPayosBaseUrl();
       const endpoint = payoutId && !String(payoutId).startsWith('RF_')
-        ? `${PAYOS_BASE_URL}/v1/payouts/${encodeURIComponent(payoutId)}`
-        : `${PAYOS_BASE_URL}/v1/payouts?referenceId=${encodeURIComponent(referenceId || payoutId)}`;
+        ? `${baseUrl}/v1/payouts/${encodeURIComponent(payoutId)}`
+        : `${baseUrl}/v1/payouts?referenceId=${encodeURIComponent(referenceId || payoutId)}`;
+
+      const axiosCfg = process.env.NODE_ENV === 'test' && process.env.PAYOS_VERIFY_LIVE_IN_TEST !== 'true'
+        ? { timeout: 12000 }
+        : payoutAxiosConfig({ timeoutMs: 12000 });
 
       const response = await axios.get(endpoint, {
         headers: {
@@ -624,20 +611,20 @@ class PayOSRefundService {
           'x-client-id': activeClientId,
           'x-api-key': activeApiKey,
         },
-        timeout: 12000,
         validateStatus: () => true,
-        ...payoutAxiosConfig(),
+        ...axiosCfg,
       });
 
       const json = response.data || {};
       const isHttpOk = response.status >= 200 && response.status < 300;
       const isCodeOk = json.code === '00' || json.code === '0' || json.code === 0;
       if (!isHttpOk || !isCodeOk) {
+        const classified = classifyPayosPayoutError({ httpStatus: response.status, body: json });
         return {
           success: false,
-          state: 'UNKNOWN',
-          error: json.desc || json.message || `HTTP ${response.status}`,
-          errorCode: json.code || `HTTP_${response.status}`,
+          state: String(json.code) === '608' ? 'NOT_FOUND' : 'UNKNOWN',
+          error: classified.message || json.desc || json.message || `HTTP ${response.status}`,
+          errorCode: classified.providerCode || json.code || `HTTP_${response.status}`,
         };
       }
 
@@ -646,6 +633,10 @@ class PayOSRefundService {
       const firstTx = payoutData?.transactions?.[0];
       const txState = String(firstTx?.state || '').toUpperCase();
       const transactionId = firstTx?.id || firstTx?.reference || payoutData?.id || payoutId || referenceId;
+      const returnedAmount = firstTx?.amount ?? payoutData?.amount ?? null;
+      const returnedToAcc = firstTx?.toAccountNumber ?? payoutData?.toAccountNumber ?? null;
+      const returnedToBin = firstTx?.toBin ?? payoutData?.toBin ?? null;
+      const returnedRefId = payoutData?.referenceId ?? referenceId ?? null;
 
       if (['FAILED', 'REJECTED', 'CANCELLED'].includes(approvalState) || ['FAILED', 'CANCELLED'].includes(txState)) {
         return {
@@ -653,6 +644,10 @@ class PayOSRefundService {
           state: 'FAILED',
           transactionId,
           payoutId: payoutData?.id || payoutId,
+          referenceId: returnedRefId,
+          amount: returnedAmount,
+          toAccountNumber: returnedToAcc,
+          toBin: returnedToBin,
           error: firstTx?.errorMessage || 'Giao dịch chi hộ PayOS thất bại.',
           errorCode: firstTx?.errorCode || approvalState || txState,
           rawData: payoutData,
@@ -665,6 +660,10 @@ class PayOSRefundService {
           state: 'COMPLETED',
           transactionId,
           payoutId: payoutData?.id || payoutId,
+          referenceId: returnedRefId,
+          amount: returnedAmount,
+          toAccountNumber: returnedToAcc,
+          toBin: returnedToBin,
           rawData: payoutData,
         };
       }
@@ -674,14 +673,19 @@ class PayOSRefundService {
         state: 'PROCESSING',
         transactionId,
         payoutId: payoutData?.id || payoutId,
+        referenceId: returnedRefId,
+        amount: returnedAmount,
+        toAccountNumber: returnedToAcc,
+        toBin: returnedToBin,
         rawData: payoutData,
       };
     } catch (err) {
+      const classified = classifyPayosPayoutError({ err });
       return {
         success: false,
         state: 'UNKNOWN',
-        error: err.message,
-        errorCode: 'PAYOS_STATUS_QUERY_ERROR',
+        error: classified.message || err.message,
+        errorCode: classified.providerCode || 'PAYOS_STATUS_QUERY_ERROR',
       };
     }
   }

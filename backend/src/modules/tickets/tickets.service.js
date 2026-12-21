@@ -651,7 +651,7 @@ class TicketsService {
       throw new AppError('Vé thuộc sự kiện khác hoặc nhân sự không có quyền check-in vé này.', 403, ErrorCodes.AUTH_FORBIDDEN);
     }
 
-    if (ticket.session_status === 'POSTPONED' && ticket.has_pending_reschedule_response) {
+    if (ticket.has_pending_reschedule_response) {
       if (!skipLog) {
         await this.recordStaffScanLog(staffId, {
           ticket,
@@ -663,6 +663,10 @@ class TicketsService {
         });
       }
       throw new AppError('Phiên sự kiện đã dời lịch và vé này chưa xác nhận tham gia lịch mới.', 400, ErrorCodes.TICKET_NOT_VALID);
+    }
+
+    if (ticket.session_status === 'CANCELLED') {
+      throw new AppError('Phiên sự kiện này đã bị hủy.', 400, ErrorCodes.TICKET_NOT_VALID);
     }
 
     try {

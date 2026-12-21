@@ -46,13 +46,15 @@ class AdminAnalyticsRepository {
     // ── Orders & Ticket GMV (all-time) ─────────────────────────────────────
     const ordersRes = await db.query(`
       SELECT
-        COUNT(*)::int                                              AS total_orders,
-        COUNT(*) FILTER (WHERE status = 'PAID')::int              AS paid_orders,
-        COUNT(*) FILTER (WHERE status = 'PENDING')::int           AS pending_orders,
-        COUNT(*) FILTER (WHERE status = 'CANCELLED')::int         AS cancelled_orders,
-        COALESCE(SUM(total_amount) FILTER (WHERE status = 'PAID'), 0)::numeric   AS gross_revenue,
-        0::numeric                                                AS total_platform_fee,
-        COALESCE(SUM(total_amount) FILTER (WHERE status = 'PAID'), 0)::numeric AS net_revenue
+        COUNT(*)::int                                                                                       AS total_orders,
+        COUNT(*) FILTER (WHERE status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED'))::int                     AS paid_orders,
+        COUNT(*) FILTER (WHERE status = 'PENDING')::int                                                     AS pending_orders,
+        COUNT(*) FILTER (WHERE status = 'CANCELLED')::int                                                   AS cancelled_orders,
+        COALESCE(SUM(total_amount) FILTER (WHERE status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')), 0)::numeric AS gross_revenue,
+        COALESCE(SUM(COALESCE(refunded_amount, 0)) FILTER (WHERE status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')), 0)::numeric AS refunded_amount,
+        0::numeric                                                                                          AS total_platform_fee,
+        COALESCE(SUM(GREATEST(0, total_amount - COALESCE(refunded_amount, 0))) FILTER (WHERE status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')), 0)::numeric AS net_revenue,
+        COALESCE((SELECT SUM(refund_amount) FROM refund_requests WHERE status IN ('PENDING', 'APPROVED', 'AWAITING_BANK_INFO', 'PROCESSING', 'SUBMITTED', 'RECONCILING')), 0)::numeric AS pending_refund_amount
       FROM orders
     `);
 
@@ -60,16 +62,17 @@ class AdminAnalyticsRepository {
     let filteredOrders = null;
     if (dateFrom || dateTo) {
       const params = [];
-      const conditions = ["status = 'PAID'"];
+      const conditions = ["status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')"];
       if (dateFrom) { params.push(dateFrom); conditions.push(`created_at >= $${params.length}`); }
       if (dateTo)   { params.push(dateTo);   conditions.push(`created_at <= $${params.length}`); }
 
       const { rows } = await db.query(
         `SELECT
-          COUNT(*)::int                                    AS paid_orders,
-          COALESCE(SUM(total_amount), 0)::numeric          AS gross_revenue,
-          0::numeric                                       AS total_platform_fee,
-          COALESCE(SUM(total_amount), 0)::numeric          AS net_revenue
+          COUNT(*)::int                                                             AS paid_orders,
+          COALESCE(SUM(total_amount), 0)::numeric                                   AS gross_revenue,
+          COALESCE(SUM(COALESCE(refunded_amount, 0)), 0)::numeric                   AS refunded_amount,
+          0::numeric                                                                AS total_platform_fee,
+          COALESCE(SUM(GREATEST(0, total_amount - COALESCE(refunded_amount, 0))), 0)::numeric AS net_revenue
          FROM orders
          WHERE ${conditions.join(' AND ')}`,
         params,
@@ -112,10 +115,11 @@ class AdminAnalyticsRepository {
         DATE_TRUNC($1, created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS period,
         COUNT(*)::int                                     AS orders,
         COALESCE(SUM(total_amount), 0)::numeric           AS gross_revenue,
+        COALESCE(SUM(COALESCE(refunded_amount, 0)), 0)::numeric AS refunded_amount,
         0::numeric                                        AS platform_fee,
-        COALESCE(SUM(total_amount), 0)::numeric           AS net_revenue
+        COALESCE(SUM(GREATEST(0, total_amount - COALESCE(refunded_amount, 0))), 0)::numeric AS net_revenue
       FROM orders
-      WHERE status = 'PAID'
+      WHERE status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')
         AND created_at >= $2
         AND created_at <= $3
       GROUP BY period
@@ -158,15 +162,33 @@ class AdminAnalyticsRepository {
   async getTopOrganizers({ limit = 10 } = {}) {
     const { rows } = await db.query(
       `
+      WITH events_agg AS (
+        SELECT organizer_id, COUNT(*)::int AS total_events
+        FROM events
+        WHERE deleted_at IS NULL
+        GROUP BY organizer_id
+      ),
+      orders_agg AS (
+        SELECT
+          organizer_id,
+          COUNT(*)::int AS total_orders,
+          COALESCE(SUM(total_amount), 0)::numeric AS gross_revenue,
+          COALESCE(SUM(COALESCE(refunded_amount, 0)), 0)::numeric AS refunded_amount,
+          COALESCE(SUM(GREATEST(0, total_amount - COALESCE(refunded_amount, 0))), 0)::numeric AS net_revenue
+        FROM orders
+        WHERE status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')
+        GROUP BY organizer_id
+      )
       SELECT
         o.id                                               AS organizer_id,
         COALESCE(o.organization_name, u.full_name)         AS organizer_name,
         u.email                                            AS organizer_email,
-        COUNT(DISTINCT ord.id)::int                        AS total_orders,
-        COALESCE(SUM(ord.total_amount), 0)::numeric        AS gross_revenue,
+        COALESCE(oa.total_orders, 0)::int                  AS total_orders,
+        COALESCE(oa.gross_revenue, 0)::numeric             AS gross_revenue,
+        COALESCE(oa.refunded_amount, 0)::numeric           AS refunded_amount,
+        COALESCE(oa.net_revenue, 0)::numeric               AS net_revenue,
         0::numeric                                         AS platform_fee,
-        COUNT(DISTINCT e.id)::int                          AS total_events,
-        -- Active subscription plan
+        COALESCE(ea.total_events, 0)::int                  AS total_events,
         (
           SELECT s.name
           FROM organizer_subscriptions os2
@@ -179,10 +201,9 @@ class AdminAnalyticsRepository {
         ) AS subscription_name
       FROM organizers o
       JOIN users u ON u.id = o.user_id
-      LEFT JOIN events e ON e.organizer_id = o.id AND e.deleted_at IS NULL
-      LEFT JOIN orders ord ON ord.organizer_id = o.id AND ord.status = 'PAID'
-      GROUP BY o.id, o.organization_name, u.full_name, u.email
-      ORDER BY gross_revenue DESC
+      LEFT JOIN events_agg ea ON ea.organizer_id = o.id
+      LEFT JOIN orders_agg oa ON oa.organizer_id = o.id
+      ORDER BY net_revenue DESC
       LIMIT $1
       `,
       [limit],
