@@ -2246,6 +2246,25 @@ class EventsAdminService {
       );
     }
 
+    if (payload.status === 'APPROVED') {
+      const hasPaidTickets = Array.isArray(event.ticket_types)
+        ? event.ticket_types.some((tt) => Number(tt.price) > 0)
+        : false;
+      if (hasPaidTickets) {
+        const organizerPaymentsRepository = require('../organizer-payments/organizerPayments.repository');
+        const channel = await organizerPaymentsRepository.findChannelByOrganizerId(event.organizer_id);
+        if (!channel || channel.status !== 'ACTIVE') {
+          throw new AppError(
+            channel?.status === 'FROZEN'
+              ? 'Không thể phê duyệt sự kiện có vé trả phí khi kênh thanh toán PayOS của Ban tổ chức đang tạm khóa khẩn cấp.'
+              : 'Không thể phê duyệt sự kiện có vé trả phí khi Ban tổ chức chưa kích hoạt kênh thanh toán PayOS.',
+            400,
+            channel?.status === 'FROZEN' ? 'PAYMENT_CHANNEL_FROZEN' : 'ORGANIZER_PAYMENT_CHANNEL_NOT_READY',
+          );
+        }
+      }
+    }
+
     // 3. Perform the review inside a DB transaction
     const updated = await eventsAdminRepository.reviewEvent({
       eventId,

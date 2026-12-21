@@ -24,34 +24,21 @@ const {
 } = require('./eventLifecycleHelper');
 
 const { resolveBankName, resolveBankBin, BIN_TO_BANK_NAME } = require('../../common/utils/bankHelper');
+const { extractDirectPayerBankInfo, isIntermediaryPayerAccount } = require('../refunds/refundAccountHelper');
+const refundStateMachine = require('../refunds/refundStateMachine');
+const refundPayoutAttemptsRepository = require('../refunds/refundPayoutAttempts.repository');
 
 function resolvePayerBankInfo(po, fallbackOrganizerId) {
-  let rawAccNum = po.payer_account_number;
-  if (rawAccNum && fieldCrypto.isEncrypted(rawAccNum)) {
-    const keysToTry = [po.organizer_id, fallbackOrganizerId, 'platform'].filter(Boolean);
-    for (const k of keysToTry) {
-      try {
-        rawAccNum = fieldCrypto.decrypt(rawAccNum, k, 'payer_account_number', { allowLegacy: true });
-        break;
-      } catch (_) {}
-    }
+  const info = extractDirectPayerBankInfo(po, [fallbackOrganizerId]);
+  if (info.isIntermediary) {
+    return { bankAccountNumber: null, bankName: null, bankAccountName: null, isIntermediary: true };
   }
-
-  let bankName = resolveBankName(po.payer_bank_id);
-  if (!bankName && po.raw_payload) {
-    try {
-      const rawData = typeof po.raw_payload === 'string' ? JSON.parse(po.raw_payload) : po.raw_payload;
-      const tx0 = rawData?.data?.transactions?.[0] || rawData?.transactions?.[0] || {};
-      const candidate =
-        rawData?.data?.counterAccountBankName ||
-        rawData?.counterAccountBankName ||
-        tx0.counterAccountBankName ||
-        rawData?.data?.counterAccountBankId ||
-        tx0.counterAccountBankId;
-      bankName = resolveBankName(candidate) || candidate;
-    } catch (_) {}
-  }
-  return { bankAccountNumber: rawAccNum, bankName: bankName || null };
+  return {
+    bankAccountNumber: info.accountNumber || null,
+    bankName: info.bankName || null,
+    bankAccountName: info.accountHolder || null,
+    isIntermediary: false,
+  };
 }
 
 class EventBusinessRulesService {
@@ -91,7 +78,7 @@ class EventBusinessRulesService {
       `
       SELECT
         (
-          SELECT COALESCE(COUNT(DISTINCT o.id) FILTER (WHERE o.status = 'PAID'), 0)::int
+          SELECT COALESCE(COUNT(DISTINCT o.id) FILTER (WHERE o.status IN ('PAID', 'REFUND_REQUESTED')), 0)::int
           FROM orders o
           WHERE o.id IN (
             SELECT oi.order_id
@@ -113,7 +100,7 @@ class EventBusinessRulesService {
           )
         ) AS pending_orders_count,
         (
-          SELECT COALESCE(SUM(o.total_amount) FILTER (WHERE o.status = 'PAID'), 0)::numeric
+          SELECT COALESCE(SUM(GREATEST(0, o.total_amount - COALESCE(o.refunded_amount, 0))) FILTER (WHERE o.status IN ('PAID', 'REFUND_REQUESTED')), 0)::numeric
           FROM orders o
           WHERE o.id IN (
             SELECT oi.order_id
@@ -608,15 +595,17 @@ class EventBusinessRulesService {
           return b;
         });
       } else {
-        // Resume all: unblock all blocked session_seats for this event and release all pause blocks
+        // Resume all: unblock blocked session_seats ONLY on each session's active seat_map_id
         await client.query(
           `
           UPDATE session_seats ss
           SET status = 'AVAILABLE'
-          FROM event_sessions es
+          FROM event_sessions es, seats s
           WHERE ss.event_session_id = es.id
+            AND s.id = ss.seat_id
             AND es.event_id = $1
             AND ss.status = 'BLOCKED'
+            AND (es.seat_map_id IS NULL OR s.seat_map_id = es.seat_map_id)
           `,
           [eventId],
         );
@@ -698,6 +687,9 @@ class EventBusinessRulesService {
       const { rows: eventRows } = await client.query(`SELECT * FROM events WHERE id = $1 FOR UPDATE`, [eventId]);
       const event = eventRows[0];
       if (!event) throw new AppError('Sự kiện không tồn tại', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
 
       const { updatedBlocks } = addSalesBlock(event.sales_blocks, {
         reason: SALES_BLOCK_REASONS.SUSPENDED,
@@ -750,6 +742,9 @@ class EventBusinessRulesService {
       const { rows: eventRows } = await client.query(`SELECT * FROM events WHERE id = $1 FOR UPDATE`, [eventId]);
       const event = eventRows[0];
       if (!event) throw new AppError('Sự kiện không tồn tại', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
 
       const { updatedBlocks, remainingActive } = releaseSalesBlock(event.sales_blocks, {
         reason: SALES_BLOCK_REASONS.SUSPENDED,
@@ -805,6 +800,243 @@ class EventBusinessRulesService {
    * Cancel Event - Normal Flow (Luồng A)
    * Chạy khi chưa có Order có tiền thật và không có giao dịch chưa kết luận
    */
+  async _executeEventCancellationCleanup(client, eventId) {
+    // 1. Cancel all non-terminal sessions (including UPCOMING, POSTPONED, ONGOING)
+    await client.query(
+      `
+      UPDATE event_sessions
+      SET status = 'CANCELLED', updated_at = NOW()
+      WHERE event_id = $1 AND status NOT IN ('CANCELLED', 'COMPLETED')
+      `,
+      [eventId],
+    );
+
+    // 2. Close active reschedule requests & locks for this event
+    await client.query(
+      `
+      UPDATE event_reschedule_session_items rsi
+      SET is_active_lock = FALSE
+      FROM event_sessions es
+      WHERE rsi.event_session_id = es.id AND es.event_id = $1 AND rsi.is_active_lock = TRUE
+      `,
+      [eventId],
+    );
+    await client.query(
+      `
+      UPDATE event_reschedule_ticket_responses rtr
+      SET response_status = 'CANCELLED', updated_at = NOW()
+      FROM event_reschedule_requests rr
+      WHERE rtr.reschedule_request_id = rr.id
+        AND rr.event_id = $1
+        AND rtr.response_status = 'PENDING'
+      `,
+      [eventId],
+    );
+    await client.query(
+      `
+      UPDATE event_reschedule_requests
+      SET status = 'CANCELLED', updated_at = NOW()
+      WHERE event_id = $1 AND status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
+      `,
+      [eventId],
+    );
+
+    // 3. Cancel PENDING orders strictly belonging to this event (FIX: oi.order_id = o.id!)
+    const { rows: cancelledPendingOrders } = await client.query(
+      `
+      UPDATE orders o
+      SET status = 'CANCELLED',
+          status_reason = 'EVENT_CANCELLED',
+          updated_at = NOW()
+      FROM order_items oi
+      JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+      JOIN event_sessions es ON es.id = tt.event_session_id
+      WHERE oi.order_id = o.id
+        AND es.event_id = $1
+        AND o.status = 'PENDING'
+      RETURNING o.id
+      `,
+      [eventId],
+    );
+
+    if (cancelledPendingOrders.length > 0) {
+      await client.query(
+        `
+        UPDATE payment_orders
+        SET status = 'CANCELLED', updated_at = NOW()
+        WHERE order_id = ANY($1::uuid[]) AND status = 'PENDING'
+        `,
+        [cancelledPendingOrders.map((r) => r.id)],
+      );
+    }
+
+    // 4. Release ACTIVE holds strictly belonging to this event (FIX: th.ticket_type_id = tt.id!)
+    await client.query(
+      `
+      UPDATE ticket_holds th
+      SET status = 'RELEASED', updated_at = NOW()
+      FROM ticket_types tt
+      JOIN event_sessions es ON es.id = tt.event_session_id
+      WHERE th.ticket_type_id = tt.id
+        AND es.event_id = $1
+        AND th.status = 'ACTIVE'
+      `,
+      [eventId],
+    );
+    await client.query(
+      `
+      UPDATE ticket_hold_sessions
+      SET status = 'RELEASED', updated_at = NOW()
+      WHERE event_id = $1 AND status = 'ACTIVE'
+      `,
+      [eventId],
+    );
+
+    // 5. Release HELD seats strictly belonging to this event
+    await client.query(
+      `
+      UPDATE session_seats ss
+      SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL
+      FROM event_sessions es
+      WHERE es.id = ss.event_session_id AND es.event_id = $1 AND ss.status = 'HELD'
+      `,
+      [eventId],
+    );
+
+    // 6. Process CONFIRMED (0đ / free) orders & free tickets BEFORE paid ticket updates
+    await this.processConfirmedOrdersOnCancellation(client, eventId);
+  }
+
+  async _createCancellationRefundsForPaidOrders(client, eventId, event) {
+    // Lock and load all PAID or REFUND_REQUESTED orders for this event
+    const { rows: paidOrders } = await client.query(
+      `
+      SELECT o.id, o.order_code, o.user_id, o.total_amount, o.refunded_amount, o.organizer_id, o.status
+      FROM orders o
+      WHERE o.id IN (
+        SELECT DISTINCT oi.order_id
+        FROM order_items oi
+        JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+        JOIN event_sessions es ON es.id = tt.event_session_id
+        WHERE es.event_id = $1
+      )
+        AND o.status IN ('PAID', 'REFUND_REQUESTED')
+        AND o.total_amount > 0
+      FOR UPDATE OF o
+      `,
+      [eventId],
+    );
+
+    // Mark remaining VALID tickets of paid orders as REFUND_REQUESTED
+    await client.query(
+      `
+      UPDATE tickets t
+      SET status = 'REFUND_REQUESTED'
+      FROM event_sessions es, order_items oi, orders o
+      WHERE es.id = t.event_session_id
+        AND oi.id = t.order_item_id
+        AND o.id = oi.order_id
+        AND es.event_id = $1
+        AND o.status IN ('PAID', 'REFUND_REQUESTED')
+        AND t.status = 'VALID'
+      `,
+      [eventId],
+    );
+
+    for (const ord of paidOrders) {
+      const { rows: [openSumRow] } = await client.query(
+        `
+        SELECT COALESCE(SUM(refund_amount), 0)::numeric AS open_sum
+        FROM refund_requests
+        WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED', 'REFUNDED')
+        `,
+        [ord.id],
+      );
+      const openSum = Number(openSumRow?.open_sum || 0);
+      const remainingRefundable = Math.max(
+        0,
+        Number(ord.total_amount || 0) - Number(ord.refunded_amount || 0) - openSum,
+      );
+
+      if (remainingRefundable <= 0) {
+        continue;
+      }
+
+      const { rows: [existingOrderCancelRefund] } = await client.query(
+        `
+        SELECT id FROM refund_requests
+        WHERE order_id = $1
+          AND ticket_id IS NULL
+          AND status NOT IN ('REJECTED', 'FAILED')
+        LIMIT 1
+        `,
+        [ord.id],
+      );
+      if (existingOrderCancelRefund) {
+        continue;
+      }
+
+      const { rows: [po] } = await client.query(
+        `
+        SELECT organizer_id, payer_bank_id, payer_account_number, payer_account_name, raw_payload
+        FROM payment_orders
+        WHERE order_id = $1 AND status = 'PAID'
+        ORDER BY paid_at DESC NULLS LAST, created_at DESC
+        LIMIT 1
+        `,
+        [ord.id],
+      );
+
+      const { bankAccountNumber, bankName, bankAccountName } = po
+        ? resolvePayerBankInfo({ ...po, organizer_id: po.organizer_id || ord.organizer_id }, event.organizer_id)
+        : { bankAccountNumber: null, bankName: null, bankAccountName: null };
+      const hasCounter = Boolean(bankName && bankAccountNumber && bankAccountName);
+      const dest = hasCounter ? 'PAYER_ACCOUNT' : 'CUSTOMER_INPUT';
+      const encryptedBankAcc = bankAccountNumber
+        ? encryptRefundBankAccount(bankAccountNumber, ord.organizer_id || event.organizer_id || event.organizer_user_id || 'platform')
+        : null;
+      const refundCode = `RF_${ord.order_code || ord.id.slice(0, 8)}`;
+
+      await client.query(
+        `
+        INSERT INTO refund_requests (
+          order_id, event_id, customer_id, organizer_id,
+          refund_amount, reason, status, execution_mode,
+          refund_destination_source, ready_at, due_at,
+          refund_code, bank_name, bank_account_number, bank_account_name,
+          refund_origin,
+          requested_at, created_at, updated_at
+        )
+        VALUES (
+          $1, $2, $3, $4,
+          $5, 'Sự kiện bị hủy', 'APPROVED', 'ORGANIZER_MANUAL',
+          $6, NULL, NULL,
+          $7, $8, $9, $10,
+          'EVENT_CANCELLED',
+          now(), now(), now()
+        )
+        `,
+        [
+          ord.id,
+          eventId,
+          ord.user_id || null,
+          event.organizer_user_id,
+          remainingRefundable,
+          dest,
+          refundCode,
+          bankName,
+          encryptedBankAcc,
+          bankAccountName,
+        ],
+      );
+
+      await client.query(
+        `UPDATE orders SET status = 'REFUND_REQUESTED', status_reason = 'EVENT_CANCELLED', updated_at = NOW() WHERE id = $1`,
+        [ord.id],
+      );
+    }
+  }
+
   async cancelEventNormalFlow(userId, eventId, { reason_code, note }) {
     const organizerId = await this.resolveOrganizerId(userId);
     const client = await db.getClient();
@@ -812,6 +1044,9 @@ class EventBusinessRulesService {
       await client.query('BEGIN');
       const event = await this.assertOwnsEvent(client, eventId, organizerId);
 
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
       if (!['PUBLISHED', 'APPROVED', 'COMPLETED'].includes(event.status)) {
         throw new AppError(
           `Không thể hủy sự kiện ở trạng thái "${event.status}". Sự kiện nháp vui lòng chọn Xóa.`,
@@ -840,63 +1075,13 @@ class EventBusinessRulesService {
         );
       }
 
-      // 1. Pause sales immediately
       const { updatedBlocks } = addSalesBlock(event.sales_blocks, {
         reason: SALES_BLOCK_REASONS.CANCELLING,
         source: 'SYSTEM',
         createdBy: userId,
       });
 
-      // 2. Cancel Upcoming Sessions
-      await client.query(
-        `
-        UPDATE event_sessions
-        SET status = 'CANCELLED', updated_at = NOW()
-        WHERE event_id = $1 AND status = 'UPCOMING'
-        `,
-        [eventId],
-      );
-
-      // 3. Cancel PENDING Orders
-      await client.query(
-        `
-        UPDATE orders o
-        SET status = 'CANCELLED',
-            status_reason = 'EVENT_CANCELLED',
-            updated_at = NOW()
-        FROM order_items oi
-        JOIN ticket_types tt ON tt.id = oi.ticket_type_id
-        JOIN event_sessions es ON es.id = tt.event_session_id
-        WHERE es.event_id = $1 AND o.status = 'PENDING'
-        `,
-        [eventId],
-      );
-
-      // 4. Release ACTIVE Holds
-      await client.query(
-        `
-        UPDATE ticket_holds th
-        SET status = 'RELEASED', updated_at = NOW()
-        FROM ticket_types tt
-        JOIN event_sessions es ON es.id = tt.event_session_id
-        WHERE es.event_id = $1 AND th.status = 'ACTIVE'
-        `,
-        [eventId],
-      );
-
-      // 5. Release HELD Seats
-      await client.query(
-        `
-        UPDATE session_seats ss
-        SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL
-        FROM event_sessions es
-        WHERE es.id = ss.event_session_id AND es.event_id = $1 AND ss.status = 'HELD'
-        `,
-        [eventId],
-      );
-
-      // 6. Process CONFIRMED orders and free tickets (Decision 2.9: cancel tickets, release seats, revert voucher, void order)
-      await this.processConfirmedOrdersOnCancellation(client, eventId);
+      await this._executeEventCancellationCleanup(client, eventId);
 
       // Cancel any remaining valid tickets for this event (defense-in-depth)
       await client.query(
@@ -970,6 +1155,10 @@ class EventBusinessRulesService {
     try {
       await client.query('BEGIN');
       const event = await this.assertOwnsEvent(client, eventId, organizerId);
+
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
 
       if (event.cancel_request && event.cancel_request.status === 'PENDING') {
         throw new AppError('Sự kiện đã có yêu cầu hủy đang chờ Quản trị viên xét duyệt.', 400, ErrorCodes.INVALID_INPUT);
@@ -1067,121 +1256,21 @@ class EventBusinessRulesService {
       );
       const event = eventRows[0];
       if (!event) throw new AppError('Sự kiện không tồn tại', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
+
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
 
       const cancelReq = event.cancel_request;
       if (!cancelReq || cancelReq.status !== 'PENDING') {
         throw new AppError('Không tìm thấy yêu cầu hủy đang chờ phê duyệt.', 400, ErrorCodes.INVALID_INPUT);
       }
 
-      // 1. Release Hold and Cancel Sessions
-      await client.query(`UPDATE event_sessions SET status = 'CANCELLED', updated_at = NOW() WHERE event_id = $1 AND status = 'UPCOMING'`, [eventId]);
-      await client.query(
-        `
-        UPDATE orders o
-        SET status = 'CANCELLED', status_reason = 'EVENT_CANCELLED', updated_at = NOW()
-        FROM order_items oi
-        JOIN ticket_types tt ON tt.id = oi.ticket_type_id
-        JOIN event_sessions es ON es.id = tt.event_session_id
-        WHERE es.event_id = $1 AND o.status = 'PENDING'
-        `,
-        [eventId],
-      );
-      await client.query(
-        `
-        UPDATE ticket_holds th
-        SET status = 'RELEASED', updated_at = NOW()
-        FROM ticket_types tt
-        JOIN event_sessions es ON es.id = tt.event_session_id
-        WHERE es.event_id = $1 AND th.status = 'ACTIVE'
-        `,
-        [eventId],
-      );
-      await client.query(
-        `
-        UPDATE session_seats ss
-        SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL
-        FROM event_sessions es
-        WHERE es.id = ss.event_session_id AND es.event_id = $1 AND ss.status = 'HELD'
-        `,
-        [eventId],
-      );
-
-      // 2. Mark PAID tickets as REFUND_REQUESTED
-      await client.query(
-        `
-        UPDATE tickets t
-        SET status = 'REFUND_REQUESTED'
-        FROM event_sessions es
-        WHERE es.id = t.event_session_id AND es.event_id = $1 AND t.status = 'VALID'
-        `,
-        [eventId],
-      );
-
-      // 3. Auto-generate Refund Request for EVERY PAID order (AC-CE-07, AC-RF-01)
-      const { rows: paidOrders } = await client.query(
-        `
-        SELECT DISTINCT o.id, o.order_code, o.user_id, o.total_amount, o.organizer_id,
-               po.payer_bank_id, po.payer_account_number, po.payer_account_name
-        FROM orders o
-        JOIN order_items oi ON oi.order_id = o.id
-        JOIN ticket_types tt ON tt.id = oi.ticket_type_id
-        JOIN event_sessions es ON es.id = tt.event_session_id
-        LEFT JOIN payment_orders po ON po.order_id = o.id AND po.status = 'PAID'
-        WHERE es.event_id = $1 AND o.status = 'PAID'
-        `,
-        [eventId],
-      );
-
-      for (const po of paidOrders) {
-        const { bankAccountNumber, bankName } = resolvePayerBankInfo(po, event.organizer_id);
-        const hasCounter = Boolean(bankName && bankAccountNumber && po.payer_account_name);
-        const dest = hasCounter ? 'PAYER_ACCOUNT' : 'CUSTOMER_INPUT';
-        const encryptedBankAcc = bankAccountNumber
-          ? encryptRefundBankAccount(bankAccountNumber, po.organizer_id || event.organizer_id || event.organizer_user_id || 'platform')
-          : null;
-        // Dual SLA: ready_at and due_at (7-day timer) start only after customer confirms or supplies payout info
-        const readyAt = null;
-        const dueAt = null;
-        const refundCode = `RF_${po.order_code || po.id.slice(0, 8)}`;
-
-        await client.query(
-          `
-          INSERT INTO refund_requests (
-            order_id, event_id, customer_id, organizer_id,
-            refund_amount, reason, status, execution_mode,
-            refund_destination_source, ready_at, due_at,
-            refund_code, bank_name, bank_account_number, bank_account_name,
-            requested_at, created_at, updated_at
-          )
-          SELECT
-            $1, $2, $3, $4,
-            $5, 'Sự kiện bị hủy', 'APPROVED', 'ORGANIZER_MANUAL',
-            $6, $7, $8,
-            $9, $10, $11, $12,
-            now(), now(), now()
-          WHERE NOT EXISTS (
-            SELECT 1 FROM refund_requests WHERE order_id = $1
-          )
-          `,
-          [
-            po.id,
-            eventId,
-            po.user_id,
-            event.organizer_user_id,
-            po.total_amount,
-            dest,
-            readyAt,
-            dueAt,
-            refundCode,
-            bankName,
-            encryptedBankAcc,
-            po.payer_account_name,
-          ],
-        );
-      }
-
-      // Process CONFIRMED orders and free tickets (Decision 2.9: cancel tickets, release seats, revert voucher, void order)
-      await this.processConfirmedOrdersOnCancellation(client, eventId);
+      await this._executeEventCancellationCleanup(client, eventId);
+      await this._createCancellationRefundsForPaidOrders(client, eventId, event);
 
       // 4. Update Event to CANCELLED with refund_obligation_status = 'IN_PROGRESS'
       const updatedCancelReq = {
@@ -1267,6 +1356,9 @@ class EventBusinessRulesService {
       const { rows: eventRows } = await client.query(`SELECT * FROM events WHERE id = $1 FOR UPDATE`, [eventId]);
       const event = eventRows[0];
       if (!event) throw new AppError('Sự kiện không tồn tại', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
 
       const cancelReq = event.cancel_request;
       if (!cancelReq || cancelReq.status !== 'PENDING') {
@@ -1465,6 +1557,9 @@ class EventBusinessRulesService {
       const { rows: eventRows } = await client.query(`SELECT * FROM events WHERE id = $1 FOR UPDATE`, [eventId]);
       const event = eventRows[0];
       if (!event) throw new AppError('Sự kiện không tồn tại', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
 
       // Cooling-off: 2 hours if FRAUD or LEGAL_ORDER with evidence, else 24 hours (15.10.2)
       const hasFastTrack = ['FRAUD', 'LEGAL_ORDER'].includes(reason_code) && Array.isArray(evidence_urls) && evidence_urls.length > 0;
@@ -1543,6 +1638,13 @@ class EventBusinessRulesService {
       );
       const event = eventRows[0];
       if (!event) throw new AppError('Sự kiện không tồn tại', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
+
+      if (event.status === 'CANCELLED') {
+        throw new AppError('Sự kiện đã bị hủy trước đó.', 400, ErrorCodes.EVENT_NOT_CANCELLABLE);
+      }
 
       const cancelReq = event.cancel_request;
       if (!cancelReq || cancelReq.type !== 'ADMIN_FORCED' || cancelReq.status !== 'COOLING_OFF') {
@@ -1559,104 +1661,8 @@ class EventBusinessRulesService {
         );
       }
 
-      // Execute cancellation and auto refund creation
-      await client.query(`UPDATE event_sessions SET status = 'CANCELLED', updated_at = NOW() WHERE event_id = $1 AND status = 'UPCOMING'`, [eventId]);
-      await client.query(
-        `
-        UPDATE orders o
-        SET status = 'CANCELLED', status_reason = 'EVENT_CANCELLED', updated_at = NOW()
-        FROM order_items oi
-        JOIN ticket_types tt ON tt.id = oi.ticket_type_id
-        JOIN event_sessions es ON es.id = tt.event_session_id
-        WHERE es.event_id = $1 AND o.status = 'PENDING'
-        `,
-        [eventId],
-      );
-      await client.query(
-        `
-        UPDATE ticket_holds th
-        SET status = 'RELEASED', updated_at = NOW()
-        FROM ticket_types tt
-        JOIN event_sessions es ON es.id = tt.event_session_id
-        WHERE es.event_id = $1 AND th.status = 'ACTIVE'
-        `,
-        [eventId],
-      );
-      await client.query(
-        `
-        UPDATE session_seats ss
-        SET status = 'AVAILABLE', held_by = NULL, held_until = NULL, order_id = NULL
-        FROM event_sessions es
-        WHERE es.id = ss.event_session_id AND es.event_id = $1 AND ss.status = 'HELD'
-        `,
-        [eventId],
-      );
-
-      // Create refund requests
-      const { rows: paidOrders } = await client.query(
-        `
-        SELECT DISTINCT o.id, o.order_code, o.user_id, o.total_amount, o.organizer_id,
-               po.payer_bank_id, po.payer_account_number, po.payer_account_name
-        FROM orders o
-        JOIN order_items oi ON oi.order_id = o.id
-        JOIN ticket_types tt ON tt.id = oi.ticket_type_id
-        JOIN event_sessions es ON es.id = tt.event_session_id
-        LEFT JOIN payment_orders po ON po.order_id = o.id AND po.status = 'PAID'
-        WHERE es.event_id = $1 AND o.status = 'PAID'
-        `,
-        [eventId],
-      );
-
-      for (const po of paidOrders) {
-        const { bankAccountNumber, bankName } = resolvePayerBankInfo(po, event.organizer_id);
-        const hasCounter = Boolean(bankName && bankAccountNumber && po.payer_account_name);
-        const dest = hasCounter ? 'PAYER_ACCOUNT' : 'CUSTOMER_INPUT';
-        const encryptedBankAcc = bankAccountNumber
-          ? encryptRefundBankAccount(bankAccountNumber, po.organizer_id || event.organizer_id || event.organizer_user_id || 'platform')
-          : null;
-        // Dual SLA: ready_at and due_at (7-day timer) start only after customer confirms or supplies payout info
-        const readyAt = null;
-        const dueAt = null;
-        const refundCode = `RF_${po.order_code || po.id.slice(0, 8)}`;
-
-        await client.query(
-          `
-          INSERT INTO refund_requests (
-            order_id, event_id, customer_id, organizer_id,
-            refund_amount, reason, status, execution_mode,
-            refund_destination_source, ready_at, due_at,
-            refund_code, bank_name, bank_account_number, bank_account_name,
-            requested_at, created_at, updated_at
-          )
-          SELECT
-            $1, $2, $3, $4,
-            $5, 'Sự kiện bị hủy', 'APPROVED', 'ORGANIZER_MANUAL',
-            $6, $7, $8,
-            $9, $10, $11, $12,
-            now(), now(), now()
-          WHERE NOT EXISTS (
-            SELECT 1 FROM refund_requests WHERE order_id = $1
-          )
-          `,
-          [
-            po.id,
-            eventId,
-            po.user_id,
-            event.organizer_user_id,
-            po.total_amount,
-            dest,
-            readyAt,
-            dueAt,
-            refundCode,
-            bankName,
-            encryptedBankAcc,
-            po.payer_account_name,
-          ],
-        );
-      }
-
-      // Process CONFIRMED orders and free tickets (Decision 2.9: cancel tickets, release seats, revert voucher, void order)
-      await this.processConfirmedOrdersOnCancellation(client, eventId);
+      await this._executeEventCancellationCleanup(client, eventId);
+      await this._createCancellationRefundsForPaidOrders(client, eventId, event);
 
       const updatedCancelReq = {
         ...cancelReq,
@@ -1743,61 +1749,93 @@ class EventBusinessRulesService {
       throw new AppError('Vui lòng cung cấp đầy đủ thông tin: Ngân hàng, Số tài khoản và Tên chủ tài khoản.', 400, ErrorCodes.INVALID_INPUT);
     }
 
-    const { rows } = await db.query(
-      `
-      SELECT rr.*, o.organizer_id, o.buyer_name
-      FROM refund_requests rr
-      JOIN orders o ON o.id = rr.order_id
-      WHERE rr.id = $1 AND (rr.customer_id = $2 OR o.user_id = $2)
-      `,
-      [refundId, userId],
-    );
-    const refund = rows[0];
-    if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
-
-    if (['SUBMITTED', 'REFUNDED'].includes(refund.status)) {
-      throw new AppError('Yêu cầu hoàn tiền đã gửi lệnh chi hoặc đã hoàn tất, không thể thay đổi thông tin.', 400, ErrorCodes.REFUND_INFO_LOCKED);
+    const resolvedBin = resolveBankBin(bankName);
+    if (!resolvedBin) {
+      throw new AppError('Ngân hàng không được hỗ trợ hoặc không hợp lệ.', 400, ErrorCodes.INVALID_INPUT);
+    }
+    if (isIntermediaryPayerAccount({ accountNumber: bankAccountNumber, accountHolder: bankAccountName, bankId: resolvedBin, bankName })) {
+      throw new AppError('Không thể sử dụng tài khoản ví điện tử hoặc cổng trung gian làm tài khoản nhận tiền hoàn.', 400, ErrorCodes.INVALID_INPUT);
     }
 
-    const auditTrail = appendAuditTrail(refund.audit_trail, {
-      userId,
-      role: 'CUSTOMER',
-      action: 'SUBMIT_PAYOUT_INFO',
-      diff: {
-        bankName,
-        bankAccountNumber: fieldCrypto.maskTail(bankAccountNumber),
-        bankAccountName,
-      },
-    });
+    const client = await db.getClient();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        `
+        SELECT rr.*, o.organizer_id AS order_organizer_id, o.buyer_name
+        FROM refund_requests rr
+        JOIN orders o ON o.id = rr.order_id
+        WHERE rr.id = $1 AND (rr.customer_id = $2 OR o.user_id = $2)
+        FOR UPDATE OF rr
+        `,
+        [refundId, userId],
+      );
+      const refund = rows[0];
+      if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
 
-    const encryptedBankAccount = encryptRefundBankAccount(
-      bankAccountNumber,
-      refund.organizer_id || 'platform',
-    );
+      const activeAttempt = await refundPayoutAttemptsRepository.findActiveByRefundIdForUpdate(refundId, client);
+      if (!refundStateMachine.canCustomerEditBankAccount(refund, Boolean(activeAttempt))) {
+        throw new AppError(
+          'Yêu cầu hoàn tiền đang xử lý, đang đối soát hoặc đã hoàn tất, không thể thay đổi thông tin tài khoản.',
+          400,
+          ErrorCodes.REFUND_INFO_LOCKED,
+        );
+      }
 
-    const { rows: updated } = await db.query(
-      `
-      UPDATE refund_requests
-      SET bank_name = $2,
-          bank_account_number = $3,
-          bank_account_name = $4,
-          refund_destination_source = 'CUSTOMER_INPUT',
-          status = 'PROCESSING',
-          customer_confirmed_bank_at = NOW(),
-          ready_at = NOW(),
-          due_at = NOW() + interval '7 days',
-          audit_trail = $5::jsonb,
-          updated_at = NOW()
-      WHERE id = $1
-      RETURNING *
-      `,
-      [refundId, bankName, encryptedBankAccount, bankAccountName, JSON.stringify(auditTrail)],
-    );
+      const normalizedBankName = resolveBankName(resolvedBin) || String(bankName).trim();
+      const auditTrail = appendAuditTrail(refund.audit_trail, {
+        userId,
+        role: 'CUSTOMER',
+        action: 'SUBMIT_PAYOUT_INFO',
+        diff: {
+          bankName: normalizedBankName,
+          bankAccountNumber: fieldCrypto.maskTail(bankAccountNumber),
+          bankAccountName,
+        },
+      });
 
-    return {
-      ...updated[0],
-      bank_account_number: bankAccountNumber,
-    };
+      const encryptedBankAccount = encryptRefundBankAccount(
+        bankAccountNumber,
+        refund.order_organizer_id || refund.organizer_id || 'platform',
+      );
+
+      // Preserve PENDING/APPROVED status (never let customer self-promote PENDING -> PROCESSING!)
+      // If AWAITING_BANK_INFO, transition back to APPROVED if mandatory else PENDING.
+      const nextStatus =
+        refund.status === 'AWAITING_BANK_INFO'
+          ? (refundStateMachine.isMandatoryRefund(refund) ? 'APPROVED' : 'PENDING')
+          : refund.status;
+
+      const { rows: updated } = await client.query(
+        `
+        UPDATE refund_requests
+        SET bank_name = $2,
+            bank_account_number = $3,
+            bank_account_name = $4,
+            refund_destination_source = 'CUSTOMER_INPUT',
+            status = $5,
+            customer_confirmed_bank_at = NOW(),
+            ready_at = NOW(),
+            due_at = COALESCE(due_at, NOW() + interval '7 days'),
+            audit_trail = $6::jsonb,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING *
+        `,
+        [refundId, normalizedBankName, encryptedBankAccount, bankAccountName, nextStatus, JSON.stringify(auditTrail)],
+      );
+
+      await client.query('COMMIT');
+      return {
+        ...updated[0],
+        bank_account_number: bankAccountNumber,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   /**
@@ -1808,115 +1846,145 @@ class EventBusinessRulesService {
       throw new AppError('Thiếu mã yêu cầu hoàn tiền.', 400, ErrorCodes.INVALID_INPUT);
     }
 
-    const { rows } = await db.query(
-      `
-      SELECT rr.*, o.organizer_id AS order_organizer_id, o.buyer_name
-      FROM refund_requests rr
-      JOIN orders o ON o.id = rr.order_id
-      WHERE rr.id = $1 AND (rr.customer_id = $2 OR o.user_id = $2)
-      `,
-      [refundId, userId],
-    );
-    const refund = rows[0];
-    if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    const client = await db.getClient();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        `
+        SELECT rr.*, o.organizer_id AS order_organizer_id, o.buyer_name
+        FROM refund_requests rr
+        JOIN orders o ON o.id = rr.order_id
+        WHERE rr.id = $1 AND (rr.customer_id = $2 OR o.user_id = $2)
+        FOR UPDATE OF rr
+        `,
+        [refundId, userId],
+      );
+      const refund = rows[0];
+      if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
 
-    if (!refund.bank_name || !refund.bank_account_number) {
-      throw new AppError('Chưa có thông tin tài khoản ngân hàng để xác nhận.', 400, ErrorCodes.INVALID_INPUT);
+      if (!refund.bank_name || !refund.bank_account_number) {
+        throw new AppError('Chưa có thông tin tài khoản ngân hàng để xác nhận.', 400, ErrorCodes.INVALID_INPUT);
+      }
+
+      if (!['PENDING', 'APPROVED', 'AWAITING_BANK_INFO'].includes(refund.status)) {
+        throw new AppError('Trạng thái yêu cầu hoàn tiền hiện tại không cho phép xác nhận tài khoản nhận tiền.', 400, ErrorCodes.REFUND_INFO_LOCKED);
+      }
+
+      const decryptedAcc = decryptRefundBankAccount(refund.bank_account_number, [
+        refund.organizer_id,
+        refund.order_organizer_id,
+        'platform',
+      ]);
+
+      const auditTrail = appendAuditTrail(refund.audit_trail, {
+        userId,
+        role: 'CUSTOMER',
+        action: 'CONFIRM_PAYOUT_BANK',
+        bankName: refund.bank_name,
+        bankAccountNumber: decryptedAcc ? fieldCrypto.maskTail(decryptedAcc) : '****',
+        bankAccountName: refund.bank_account_name,
+        confirmed_at: new Date().toISOString(),
+      });
+
+      const nextStatus =
+        refund.status === 'AWAITING_BANK_INFO'
+          ? (refundStateMachine.isMandatoryRefund(refund) ? 'APPROVED' : 'PENDING')
+          : refund.status;
+
+      const { rows: updated } = await client.query(
+        `
+        UPDATE refund_requests
+        SET customer_confirmed_bank_at = NOW(),
+            ready_at = NOW(),
+            due_at = COALESCE(due_at, NOW() + interval '7 days'),
+            status = $2,
+            audit_trail = $3::jsonb,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING *
+        `,
+        [refundId, nextStatus, JSON.stringify(auditTrail)],
+      );
+
+      await client.query('COMMIT');
+      return {
+        ...updated[0],
+        bank_account_number: decryptedAcc,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
     }
-
-    if (!['PENDING', 'PROCESSING'].includes(refund.status)) {
-      throw new AppError('Trạng thái yêu cầu hoàn tiền hiện tại không cho phép xác nhận tài khoản nhận tiền.', 400, ErrorCodes.REFUND_INFO_LOCKED);
-    }
-
-    const decryptedAcc = decryptRefundBankAccount(refund.bank_account_number, [
-      refund.organizer_id,
-      refund.order_organizer_id,
-      'platform',
-    ]);
-
-    const auditTrail = appendAuditTrail(refund.audit_trail, {
-      userId,
-      role: 'CUSTOMER',
-      action: 'CONFIRM_PAYOUT_BANK',
-      bankName: refund.bank_name,
-      bankAccountNumber: fieldCrypto.maskTail(decryptedAcc || refund.bank_account_number),
-      bankAccountName: refund.bank_account_name,
-      confirmed_at: new Date().toISOString(),
-    });
-
-    const { rows: updated } = await db.query(
-      `
-      UPDATE refund_requests
-      SET customer_confirmed_bank_at = NOW(),
-          ready_at = NOW(),
-          due_at = NOW() + interval '7 days',
-          status = CASE WHEN status = 'PENDING' THEN 'PROCESSING' ELSE status END,
-          audit_trail = $2::jsonb,
-          updated_at = NOW()
-      WHERE id = $1
-      RETURNING *
-      `,
-      [refundId, JSON.stringify(auditTrail)],
-    );
-
-    return {
-      ...updated[0],
-      bank_account_number: decryptedAcc,
-    };
   }
 
   /**
    * Customer clicks "Tôi chưa nhận được tiền" (Dispute - Section 7.7, AC-RF-06)
    */
   async disputeRefund(userId, refundId, { reason }) {
-    const { rows } = await db.query(
-      `SELECT rr.*, o.order_code, e.title AS event_title, e.organizer_id AS event_organizer_id
-       FROM refund_requests rr
-       LEFT JOIN orders o ON o.id = rr.order_id
-       LEFT JOIN events e ON e.id = rr.event_id
-       WHERE rr.id = $1 AND rr.customer_id = $2`,
-      [refundId, userId],
-    );
-    const refund = rows[0];
-    if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    const client = await db.getClient();
+    let updatedRow = null;
+    let refund = null;
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        `SELECT rr.*, o.order_code, e.title AS event_title, e.organizer_id AS event_organizer_id
+         FROM refund_requests rr
+         LEFT JOIN orders o ON o.id = rr.order_id
+         LEFT JOIN events e ON e.id = rr.event_id
+         WHERE rr.id = $1 AND rr.customer_id = $2
+         FOR UPDATE OF rr`,
+        [refundId, userId],
+      );
+      refund = rows[0];
+      if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
 
-    if (refund.auto_closed_at) {
-      throw new AppError('Yêu cầu hoàn tiền đã tự động hoàn tất sau 72 giờ và không thể khiếu nại.', 400, ErrorCodes.INVALID_INPUT);
+      if (refund.auto_closed_at) {
+        throw new AppError('Yêu cầu hoàn tiền đã tự động hoàn tất sau 72 giờ và không thể khiếu nại.', 400, ErrorCodes.INVALID_INPUT);
+      }
+
+      const alreadyConfirmed = Array.isArray(refund.audit_trail)
+        && refund.audit_trail.some((entry) => entry?.action === 'CONFIRM_REFUND_RECEIVED' || entry?.action === 'CUSTOMER_CONFIRMED');
+      if (alreadyConfirmed) {
+        throw new AppError('Bạn đã xác nhận nhận được tiền hoàn cho yêu cầu này.', 400, ErrorCodes.INVALID_INPUT);
+      }
+
+      if (!['SUBMITTED', 'REFUNDED'].includes(refund.status)) {
+        throw new AppError('Chỉ có thể khiếu nại khi yêu cầu hoàn tiền đã được đánh dấu chuyển khoản hoặc hoàn tất.', 400, ErrorCodes.INVALID_INPUT);
+      }
+
+      const auditTrail = appendAuditTrail(refund.audit_trail, {
+        userId,
+        role: 'CUSTOMER',
+        action: 'DISPUTE_REFUND',
+        reason: reason || 'Khách hàng báo chưa nhận được tiền hoàn',
+        stateBefore: { status: refund.status, disputed: refund.disputed },
+        stateAfter: { status: refund.status, disputed: true },
+      });
+
+      // NEVER regress terminal REFUNDED back to PROCESSING!
+      const { rows: updated } = await client.query(
+        `
+        UPDATE refund_requests
+        SET disputed = true,
+            dispute_reason = $2,
+            disputed_at = NOW(),
+            audit_trail = $3::jsonb,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING *
+        `,
+        [refundId, reason || 'Khách hàng báo chưa nhận được tiền hoàn', JSON.stringify(auditTrail)],
+      );
+      updatedRow = updated[0];
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
     }
-
-    const alreadyConfirmed = Array.isArray(refund.audit_trail)
-      && refund.audit_trail.some((entry) => entry?.action === 'CONFIRM_REFUND_RECEIVED' || entry?.action === 'CUSTOMER_CONFIRMED');
-    if (alreadyConfirmed) {
-      throw new AppError('Bạn đã xác nhận nhận được tiền hoàn cho yêu cầu này.', 400, ErrorCodes.INVALID_INPUT);
-    }
-
-    if (!['SUBMITTED', 'PROCESSING', 'REFUND_PROCESSING', 'REFUNDED'].includes(refund.status)) {
-      throw new AppError('Chỉ có thể khiếu nại khi yêu cầu hoàn tiền đang được xử lý hoặc đã chi trả.', 400, ErrorCodes.INVALID_INPUT);
-    }
-
-    const auditTrail = appendAuditTrail(refund.audit_trail, {
-      userId,
-      role: 'CUSTOMER',
-      action: 'DISPUTE_REFUND',
-      reason: reason || 'Khách hàng báo chưa nhận được tiền hoàn',
-      stateBefore: { status: refund.status, disputed: refund.disputed },
-      stateAfter: { status: 'PROCESSING', disputed: true },
-    });
-
-    const { rows: updated } = await db.query(
-      `
-      UPDATE refund_requests
-      SET disputed = true,
-          dispute_reason = $2,
-          disputed_at = NOW(),
-          status = 'PROCESSING',
-          audit_trail = $3::jsonb,
-          updated_at = NOW()
-      WHERE id = $1
-      RETURNING *
-      `,
-      [refundId, reason || 'Khách hàng báo chưa nhận được tiền hoàn', JSON.stringify(auditTrail)],
-    );
 
     try {
       const orgUserId = await this.resolveOrganizerUserId(refund.organizer_id || refund.event_organizer_id);
@@ -1934,19 +2002,20 @@ class EventBusinessRulesService {
     }
 
     return {
-      ...updated[0],
-      bank_account_number: updated[0]?.bank_account_number
-        ? decryptRefundBankAccount(updated[0].bank_account_number, [
+      ...updatedRow,
+      bank_account_number: updatedRow?.bank_account_number
+        ? decryptRefundBankAccount(updatedRow.bank_account_number, [
             refund.organizer_id,
             refund.event_organizer_id,
             'platform',
           ])
-        : updated[0]?.bank_account_number,
+        : updatedRow?.bank_account_number,
     };
   }
 
   /**
    * Customer confirms receipt "Tôi đã nhận được tiền" (AC-RF-05)
+   * Strictly allowed ONLY when status === 'SUBMITTED' (prevents self-completing unverified refunds).
    */
   async confirmReceivedRefund(userId, refundId) {
     const { rows } = await db.query(
@@ -1960,8 +2029,8 @@ class EventBusinessRulesService {
     const refund = rows[0];
     if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
 
-    if (!['SUBMITTED', 'PROCESSING', 'REFUND_PROCESSING', 'REFUNDED'].includes(refund.status)) {
-      throw new AppError('Yêu cầu hoàn tiền chưa ở trạng thái cho phép xác nhận đã nhận tiền.', 400, ErrorCodes.INVALID_INPUT);
+    if (!refundStateMachine.canCustomerConfirmReceived(refund)) {
+      throw new AppError('Yêu cầu hoàn tiền chưa ở trạng thái Đã chuyển khoản (SUBMITTED) để xác nhận.', 400, ErrorCodes.INVALID_INPUT);
     }
 
     const auditTrail = appendAuditTrail(refund.audit_trail, {
@@ -2098,7 +2167,8 @@ class EventBusinessRulesService {
         rr.created_at
       FROM refund_requests rr
       JOIN orders o ON o.id = rr.order_id
-      WHERE rr.event_id = $1 AND rr.organizer_id = $2
+      JOIN events e ON e.id = rr.event_id
+      WHERE rr.event_id = $1 AND e.organizer_id = $2
       ORDER BY rr.ready_at ASC NULLS LAST, rr.created_at ASC
       `,
       [eventId, organizerId],
@@ -2107,7 +2177,7 @@ class EventBusinessRulesService {
   }
 
   /**
-   * Organizer marks refunds as SUBMITTED (Mode B bulk transfer)
+   * Organizer marks refunds as SUBMITTED (Mode B manual transfer)
    */
   async markRefundsSubmitted(userId, eventId, { refundIds, proofRef, note }) {
     const organizerId = await this.resolveOrganizerId(userId);
@@ -2117,16 +2187,20 @@ class EventBusinessRulesService {
 
     const { rows } = await db.query(
       `
-      UPDATE refund_requests
+      UPDATE refund_requests rr
       SET status = 'SUBMITTED',
           organizer_transaction_ref = $3,
           organizer_note = $4,
           updated_at = NOW()
-      WHERE id = ANY($1::uuid[])
-        AND event_id = $2
-        AND organizer_id = $5
-        AND status IN ('APPROVED', 'PROCESSING')
-      RETURNING id, refund_code, status
+      FROM events e
+      WHERE rr.id = ANY($1::uuid[])
+        AND rr.event_id = $2
+        AND e.id = rr.event_id
+        AND e.organizer_id = $5
+        AND rr.status IN ('APPROVED', 'PENDING')
+        AND rr.execution_mode <> 'PAYOS_AUTO'
+        AND COALESCE(rr.active_payout_status, '') NOT IN ('PREPARED', 'PROCESSING', 'SUBMITTED', 'RECONCILING')
+      RETURNING rr.id, rr.refund_code, rr.status
       `,
       [refundIds, eventId, proofRef || null, note || null, organizerId],
     );

@@ -1,9 +1,17 @@
 const fieldCrypto = require('../../core/security/fieldCrypto');
-const { decryptRefundBankAccount } = require('../../core/security/piiCrypto');
-const { resolveBankName } = require('../../common/utils/bankHelper');
+const {
+  decryptRefundBankAccount,
+  decryptPayerAccountName,
+} = require('../../core/security/piiCrypto');
+const { resolveBankName, resolveBankBin } = require('../../common/utils/bankHelper');
 
 const KNOWN_INTERMEDIARY_ACCOUNTS = new Set([
   '0721100912006', // ZaloPay corporate collection/settlement account at MB Bank
+]);
+
+const INTERMEDIARY_BANK_BINS = new Set([
+  '971005', // Viettel Money
+  '971011', // VNPT Money
 ]);
 
 const INTERMEDIARY_NAME_PATTERNS = [
@@ -22,11 +30,31 @@ const INTERMEDIARY_NAME_PATTERNS = [
   /\bFOXPAY\b/i,
 ];
 
-function isIntermediaryPayerAccount({ accountNumber, accountHolder, hasRawPayload = false } = {}) {
+function isIntermediaryPayerAccount({
+  accountNumber,
+  accountHolder,
+  bankId = null,
+  bankName = null,
+  hasRawPayload = false,
+} = {}) {
   const cleanAcc = accountNumber ? String(accountNumber).replace(/\s+/g, '') : '';
   const cleanHolder = accountHolder ? String(accountHolder).trim() : '';
+  const cleanBankId = bankId ? String(bankId).trim() : '';
+  const cleanBankName = bankName ? String(bankName).trim() : '';
+  const resolvedBin = resolveBankBin(cleanBankId || cleanBankName);
 
   if (cleanAcc && KNOWN_INTERMEDIARY_ACCOUNTS.has(cleanAcc)) {
+    return true;
+  }
+
+  if (
+    (cleanBankId && INTERMEDIARY_BANK_BINS.has(cleanBankId)) ||
+    (resolvedBin && INTERMEDIARY_BANK_BINS.has(resolvedBin))
+  ) {
+    return true;
+  }
+
+  if (cleanBankName && INTERMEDIARY_NAME_PATTERNS.some((pattern) => pattern.test(cleanBankName))) {
     return true;
   }
 
@@ -44,17 +72,10 @@ function isIntermediaryPayerAccount({ accountNumber, accountHolder, hasRawPayloa
 
 function decryptPaymentAccountNumber(rawAccNum, organizerKeys = []) {
   if (!rawAccNum) return null;
-  if (!fieldCrypto.isEncrypted(rawAccNum)) return String(rawAccNum).trim();
-
-  const keys = [...new Set([...organizerKeys.filter(Boolean), 'platform'])];
-  for (const key of keys) {
-    try {
-      return decryptRefundBankAccount(rawAccNum, [key]) || fieldCrypto.decrypt(rawAccNum, key, 'payer_account_number', { allowLegacy: true });
-    } catch (_) {
-      // Try next candidate key
-    }
+  if (!fieldCrypto.isEncrypted(rawAccNum)) {
+    return String(rawAccNum).startsWith('enc.') ? null : String(rawAccNum).trim();
   }
-  return null;
+  return decryptRefundBankAccount(rawAccNum, organizerKeys);
 }
 
 function extractDirectPayerBankInfo(paymentOrder, organizerKeys = []) {
@@ -83,32 +104,58 @@ function extractDirectPayerBankInfo(paymentOrder, organizerKeys = []) {
 
   let accountNumber = decryptPaymentAccountNumber(paymentOrder.payer_account_number, keys);
   if (!accountNumber && rawData) {
-    accountNumber = rawData?.data?.counterAccountNumber || rawData?.counterAccountNumber || tx0.counterAccountNumber || null;
+    accountNumber =
+      rawData?.data?.counterAccountNumber ||
+      rawData?.data?.counter_account_number ||
+      rawData?.counterAccountNumber ||
+      rawData?.counter_account_number ||
+      tx0.counterAccountNumber ||
+      tx0.counter_account_number ||
+      null;
   }
 
-  let accountHolder = paymentOrder.payer_account_name || null;
+  let accountHolder = decryptPayerAccountName(paymentOrder.payer_account_name, keys);
   if (!accountHolder && rawData) {
-    accountHolder = rawData?.data?.counterAccountName || rawData?.counterAccountName || tx0.counterAccountName || null;
+    accountHolder =
+      rawData?.data?.counterAccountName ||
+      rawData?.data?.counter_account_name ||
+      rawData?.counterAccountName ||
+      rawData?.counter_account_name ||
+      tx0.counterAccountName ||
+      tx0.counter_account_name ||
+      null;
   }
 
   let bankName = resolveBankName(paymentOrder.payer_bank_id);
   if (!bankName && rawData) {
     const candidate =
       rawData?.data?.counterAccountBankName ||
+      rawData?.data?.counter_account_bank_name ||
       rawData?.counterAccountBankName ||
+      rawData?.counter_account_bank_name ||
       tx0.counterAccountBankName ||
+      tx0.counter_account_bank_name ||
       rawData?.data?.counterAccountBankId ||
-      tx0.counterAccountBankId;
+      rawData?.data?.counter_account_bank_id ||
+      tx0.counterAccountBankId ||
+      tx0.counter_account_bank_id;
     bankName = resolveBankName(candidate) || candidate || null;
   }
 
   const normalizedHolder = accountHolder ? String(accountHolder).trim().toUpperCase() : null;
   const normalizedAcc = accountNumber ? String(accountNumber).trim() : null;
-  const isIntermediary = isIntermediaryPayerAccount({
-    accountNumber: normalizedAcc,
-    accountHolder: normalizedHolder,
-    hasRawPayload: Boolean(rawData || paymentOrder.payer_bank_id),
-  });
+  const hasSanitizedAccountWithoutName =
+    Boolean(rawData?.data?.hasCounterAccount) && rawData?.data?.hasCounterAccountName === false;
+
+  const isIntermediary =
+    hasSanitizedAccountWithoutName ||
+    isIntermediaryPayerAccount({
+      accountNumber: normalizedAcc,
+      accountHolder: normalizedHolder,
+      bankId: paymentOrder.payer_bank_id || rawData?.data?.counterAccountBankId || null,
+      bankName,
+      hasRawPayload: Boolean(rawData || paymentOrder.payer_bank_id),
+    });
 
   if (isIntermediary) {
     return {

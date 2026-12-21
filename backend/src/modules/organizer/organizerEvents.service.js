@@ -8,6 +8,7 @@ const organizerEventsRepository = require('./organizerEvents.repository');
 const seatMapsRepository = require('./seatMaps.repository');
 const eventsRepository = require('../events/events.repository');
 const organizerPaymentsRepository = require('../organizer-payments/organizerPayments.repository');
+const { acquireOrganizerPaymentConfigLock } = require('../organizer-payments/paymentSettingsLock.service');
 const subscriptionGuard = require('../organizer-subscriptions/subscriptionGuard.service');
 const { validateRefundRules } = require('../refunds/refundPolicyHelper');
 const {
@@ -1084,17 +1085,37 @@ class OrganizerEventsService {
       }
     }
 
-    const hasPaidTickets = fullEvent.ticket_types.some((tt) => Number(tt.price) > 0);
-    if (hasPaidTickets) {
-      const channel = await organizerPaymentsRepository.findChannelByOrganizerId(organizerId);
-      if (!channel || channel.status !== 'ACTIVE') {
-        throw new AppError('Bạn cần cấu hình kênh thanh toán PayOS trước khi mở bán vé cho sự kiện này.', 400, 'PAYOS_NOT_CONFIGURED');
-      }
-    }
-
     await subscriptionGuard.assertEventSubmitAllowed(organizerId, eventId);
 
-    const event = await organizerEventsRepository.submitEvent(eventId, organizerId);
+    const hasPaidTickets = fullEvent.ticket_types.some((tt) => Number(tt.price) > 0);
+    let event;
+    if (hasPaidTickets) {
+      const lockClient = await db.getClient();
+      try {
+        await lockClient.query('BEGIN');
+        await acquireOrganizerPaymentConfigLock(lockClient, organizerId);
+        const channel = await organizerPaymentsRepository.findChannelByOrganizerId(organizerId, lockClient);
+        if (!channel || channel.status !== 'ACTIVE') {
+          throw new AppError(
+            channel?.status === 'FROZEN'
+              ? 'Kênh thanh toán của bạn đang tạm khóa khẩn cấp. Vui lòng mở khóa hoặc xoay vòng khóa trước khi gửi duyệt sự kiện có phí.'
+              : 'Bạn cần cấu hình kênh thanh toán PayOS trước khi mở bán vé cho sự kiện này.',
+            400,
+            channel?.status === 'FROZEN' ? 'PAYMENT_CHANNEL_FROZEN' : 'PAYOS_NOT_CONFIGURED'
+          );
+        }
+        event = await organizerEventsRepository.submitEvent(eventId, organizerId, lockClient);
+        await lockClient.query('COMMIT');
+      } catch (err) {
+        await lockClient.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        lockClient.release();
+      }
+    } else {
+      event = await organizerEventsRepository.submitEvent(eventId, organizerId);
+    }
+
     if (!event) {
       throw new AppError('Event cannot be submitted', 400, ErrorCodes.INVALID_INPUT);
     }
@@ -1166,7 +1187,34 @@ class OrganizerEventsService {
       );
     }
 
-    const event = await organizerEventsRepository.publishEvent(eventId, organizerId);
+    const hasPaidTickets = (fullEvent.ticket_types || []).some((tt) => Number(tt.price) > 0);
+    let event;
+    if (hasPaidTickets) {
+      const lockClient = await db.getClient();
+      try {
+        await lockClient.query('BEGIN');
+        await acquireOrganizerPaymentConfigLock(lockClient, organizerId);
+        const channel = await organizerPaymentsRepository.findChannelByOrganizerId(organizerId, lockClient);
+        if (!channel || channel.status !== 'ACTIVE') {
+          throw new AppError(
+            channel?.status === 'FROZEN'
+              ? 'Kênh thanh toán PayOS đang tạm khóa khẩn cấp. Vui lòng mở khóa trước khi xuất bản sự kiện có bán vé.'
+              : 'Bạn cần kích hoạt kênh thanh toán PayOS hợp lệ trước khi xuất bản sự kiện có bán vé.',
+            400,
+            channel?.status === 'FROZEN' ? 'PAYMENT_CHANNEL_FROZEN' : 'ORGANIZER_PAYMENT_CHANNEL_NOT_READY',
+          );
+        }
+        event = await organizerEventsRepository.publishEvent(eventId, organizerId, lockClient);
+        await lockClient.query('COMMIT');
+      } catch (err) {
+        await lockClient.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        lockClient.release();
+      }
+    } else {
+      event = await organizerEventsRepository.publishEvent(eventId, organizerId);
+    }
     if (!event) {
       throw new AppError('Không thể xuất bản sự kiện này', 400, ErrorCodes.INVALID_INPUT);
     }
@@ -1359,6 +1407,16 @@ class OrganizerEventsService {
     if (Number(payload.quantity) <= 0) {
       throw new AppError('Ticket quantity must be > 0', 400, ErrorCodes.INVALID_INPUT);
     }
+    if (Number(payload.price) > 0) {
+      const channel = await organizerPaymentsRepository.findChannelByOrganizerId(organizerId);
+      if (!channel || channel.status !== 'ACTIVE') {
+        throw new AppError(
+          'Bạn cần kích hoạt kênh thanh toán PayOS hợp lệ trước khi tạo loại vé có phí.',
+          400,
+          'ORGANIZER_PAYMENT_CHANNEL_NOT_READY',
+        );
+      }
+    }
 
     return organizerEventsRepository.createTicketType(sessionId, payload);
   }
@@ -1374,6 +1432,17 @@ class OrganizerEventsService {
     const { permissions } = await this.getEditContext(eventId);
     this.assertNotTimeLocked(permissions);
     await this.assertSessionMutableForDirectEdit(eventId, sessionId);
+
+    if (payload?.price !== undefined && Number(payload.price) > 0) {
+      const channel = await organizerPaymentsRepository.findChannelByOrganizerId(organizerId);
+      if (!channel || channel.status !== 'ACTIVE') {
+        throw new AppError(
+          'Bạn cần kích hoạt kênh thanh toán PayOS hợp lệ trước khi đặt giá vé có phí.',
+          400,
+          'ORGANIZER_PAYMENT_CHANNEL_NOT_READY',
+        );
+      }
+    }
 
     const updated = await organizerEventsRepository.updateTicketType(ticketTypeId, sessionId, payload);
     return updated;

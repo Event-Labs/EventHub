@@ -1,39 +1,19 @@
 const db = require('../../infrastructure/database/db.client');
 const organizerEgressRepository = require('./organizerEgress.repository');
+const payoutEgress = require('../payments/payoutEgress');
 const logger = require('../../core/logger');
-
-let cachedRealIp = null;
-let lastRealIpTime = 0;
 
 class OrganizerEgressService {
   /**
-   * Dynamically fetch the current actual outbound public IP.
-   * Caches for 5 minutes to avoid high-latency external lookups on every request.
+   * Verify and return the shared static outbound public IP through the configured egress path.
+   * Never returns a hardcoded fallback IP.
    */
-  async getRealPublicIp() {
-    if (process.env.PAYOS_EXPECTED_EGRESS_IP) {
-      return process.env.PAYOS_EXPECTED_EGRESS_IP.trim();
+  async getRealPublicIp({ forceRefresh = false } = {}) {
+    const status = await payoutEgress.verifyEgressIp({ forceRefresh });
+    if (status.ok && status.actualIp) {
+      return status.actualIp;
     }
-    const now = Date.now();
-    if (cachedRealIp && now - lastRealIpTime < 300000) {
-      return cachedRealIp;
-    }
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3000);
-      const res = await fetch('https://api.ipify.org?format=json', { signal: controller.signal }).finally(() =>
-        clearTimeout(timeout)
-      );
-      const data = await res.json();
-      if (data?.ip) {
-        cachedRealIp = data.ip;
-        lastRealIpTime = now;
-        return cachedRealIp;
-      }
-    } catch (e) {
-      // ignore
-    }
-    return cachedRealIp || '171.254.141.132';
+    return status.expectedIp || null;
   }
 
   /**
@@ -43,7 +23,6 @@ class OrganizerEgressService {
   async resolveCanonicalOrganizerId(inputOrUserId, client = db) {
     if (!inputOrUserId) return null;
 
-    // 1. Direct match on organizers.id
     const directCheck = await client.query(
       `SELECT id FROM organizers WHERE id = $1 LIMIT 1`,
       [inputOrUserId]
@@ -52,7 +31,6 @@ class OrganizerEgressService {
       return directCheck.rows[0].id;
     }
 
-    // 2. Lookup by organizers.user_id
     const userCheck = await client.query(
       `SELECT id FROM organizers WHERE user_id = $1 LIMIT 1`,
       [inputOrUserId]
@@ -64,9 +42,6 @@ class OrganizerEgressService {
     return null;
   }
 
-  /**
-   * Retrieve existing egress configuration for an organizer.
-   */
   async getEgressByOrganizerId(rawOrgId) {
     if (!rawOrgId) return null;
     const canonicalId = await this.resolveCanonicalOrganizerId(rawOrgId);
@@ -75,9 +50,11 @@ class OrganizerEgressService {
   }
 
   /**
-   * Ensure the real egress gateway is provisioned and synchronised with the real public IP.
+   * Provision or sync the organizer's shared static egress gateway row safely.
+   * Never modifies organizer_payment_channels credentials, and never crashes Payment Settings
+   * when the external IP probe temporarily fails.
    */
-  async ensureEgressGateway(rawOrgId, options = {}) {
+  async ensureEgressGateway(rawOrgId, { forceRefresh = false } = {}) {
     if (!rawOrgId) {
       throw new Error('organizerId is required to ensure egress gateway');
     }
@@ -87,71 +64,112 @@ class OrganizerEgressService {
       throw new Error(`Organizer record not found for id/user_id: ${rawOrgId}`);
     }
 
-    const realIp = await this.getRealPublicIp();
+    const probe = await payoutEgress.verifyEgressIp({ forceRefresh });
+    const cfg = payoutEgress.getEgressConfig();
+    const ipToStore = probe.expectedIp || probe.actualIp || 'UNCONFIGURED';
+    const gatewayStatus = probe.ok ? 'ACTIVE' : 'ERROR';
+
     const existing = await organizerEgressRepository.findByOrganizerId(canonicalId);
+    const whitelistStatus = existing?.payos_whitelist_status || 'UNKNOWN_UNTIL_PAYOS_CHECK';
 
-    if (existing) {
-      if (existing.egress_ip !== realIp || existing.is_mock) {
-        const updated = await organizerEgressRepository.update(existing.id, {
-          egress_ip: realIp,
-          is_mock: false,
-          gateway_type: 'REAL_OUTBOUND',
-          status: 'ACTIVE',
-        });
-        return updated || { ...existing, egress_ip: realIp, is_mock: false };
-      }
-      return existing;
-    }
-
-    // Not existing: create with REAL outbound IP
     try {
-      const recordToInsert = {
-        organizer_id: canonicalId,
-        gateway_type: 'REAL_OUTBOUND',
-        egress_ip: realIp,
-        proxy_url: null,
-        status: 'ACTIVE',
+      const record = await organizerEgressRepository.upsertByOrganizerId(canonicalId, {
+        gateway_type: cfg.mode === 'DIRECT_NAT' ? 'DEDICATED_NAT' : cfg.mode === 'STATIC_PROXY' ? 'STATIC_PROXY' : 'UNCONFIGURED',
+        egress_ip: ipToStore,
+        proxy_url: null, // Never persist proxy credentials in organizer rows
+        status: gatewayStatus,
         is_mock: false,
+        last_verified_at: probe.ok ? new Date() : null,
+        egress_mode: cfg.mode,
+        expected_egress_ip: probe.expectedIp || null,
+        last_verified_ip: probe.actualIp || null,
+        payos_whitelist_status: whitelistStatus,
+        last_error_code: probe.errorCode || null,
         metadata: {
-          note: 'Real public outbound IP for PayOS whitelist matching.',
+          shared_static_egress: true,
+          proxy_configured: probe.proxyConfigured,
+          gateway_available: probe.gatewayAvailable,
+          ip_verified: probe.ipVerified,
+          last_probe_message: probe.message,
         },
-      };
-
-      const created = await organizerEgressRepository.create(recordToInsert);
-      logger.info(
-        `[ORGANIZER_EGRESS] Provisioned REAL egress gateway for organizerId=${canonicalId} ip=${created.egress_ip}`
-      );
-      return created;
+      });
+      return record;
     } catch (err) {
-      logger.error(`[ORGANIZER_EGRESS] Failed to provision egress gateway for organizerId=${rawOrgId}: ${err.message}`, err);
+      logger.error(
+        `[ORGANIZER_EGRESS] Failed to upsert egress gateway for organizerId=${canonicalId}: ${err.message}`
+      );
       throw err;
     }
   }
 
   /**
-   * Verify if the gateway is operational and ready to send requests.
+   * Actively verifies gateway readiness via the real outbound network path.
    */
-  async verifyGatewayReady(rawOrgId) {
+  async verifyGatewayReady(rawOrgId, { forceRefresh = false } = {}) {
     const gateway = await this.getEgressByOrganizerId(rawOrgId);
-    const realIp = await this.getRealPublicIp();
+    const probe = await payoutEgress.verifyEgressIp({ forceRefresh });
+
     return {
-      ready: true,
+      ready: Boolean(probe.ok),
       is_mock: false,
-      egress_ip: gateway?.egress_ip || realIp,
-      message: 'Gateway ready with real public outbound IP.',
+      mode: probe.mode,
+      expected_egress_ip: probe.expectedIp || gateway?.expected_egress_ip || null,
+      actual_outbound_ip: probe.actualIp || null,
+      egress_ip: probe.expectedIp || gateway?.egress_ip || null,
+      proxy_configured: probe.proxyConfigured,
+      gateway_available: probe.gatewayAvailable,
+      ip_verified: probe.ipVerified,
+      verified_at: probe.verifiedAt,
+      payos_whitelist_status: gateway?.payos_whitelist_status || 'UNKNOWN_UNTIL_PAYOS_CHECK',
+      error_code: probe.errorCode || null,
+      message: probe.message,
     };
   }
 
   /**
-   * Retrieve outbound dispatcher or proxy agent.
+   * Instant non-blocking snapshot for initial Payment Settings page load (< 20ms).
+   * Reads existing DB row + in-memory IP probe cache; schedules background probe if stale/missing.
    */
-  async getOutboundDispatcher(rawOrgId) {
-    return null;
+  async getFastEgressSnapshot(canonicalOrgId) {
+    const gateway = await organizerEgressRepository.findByOrganizerId(canonicalOrgId);
+    const cached = payoutEgress.getCachedEgressStatus();
+
+    if ((cached.checking || !gateway) && cached.mode !== 'UNCONFIGURED') {
+      setImmediate(() => {
+        this.ensureEgressGateway(canonicalOrgId).catch(() => {});
+      });
+    }
+
+    const egressStatus = {
+      ready: Boolean(cached.ok),
+      checking: Boolean(cached.checking),
+      is_mock: false,
+      mode: cached.mode,
+      expected_egress_ip: cached.expectedIp || gateway?.expected_egress_ip || null,
+      actual_outbound_ip: cached.actualIp || gateway?.last_verified_ip || null,
+      egress_ip: cached.expectedIp || gateway?.egress_ip || null,
+      proxy_configured: cached.proxyConfigured,
+      gateway_available: cached.gatewayAvailable,
+      ip_verified: cached.ipVerified,
+      verified_at: cached.verifiedAt || gateway?.last_verified_at || null,
+      payos_whitelist_status: gateway?.payos_whitelist_status || 'UNKNOWN_UNTIL_PAYOS_CHECK',
+      error_code: cached.errorCode || null,
+      message: cached.message,
+    };
+
+    return { egress: gateway, egressStatus };
   }
 
-  /**
-   * Update gateway status.
-   */
+  async getOutboundDispatcher() {
+    return payoutEgress.getOutboundDispatcher();
+  }
+
+  async markPayosWhitelistStatus(rawOrgId, whitelistStatus, errorCode = null) {
+    const canonicalId = await this.resolveCanonicalOrganizerId(rawOrgId);
+    if (!canonicalId) return null;
+    return organizerEgressRepository.updatePayosWhitelistStatus(canonicalId, whitelistStatus, errorCode);
+  }
+
   async updateStatus(rawOrgId, status) {
     const canonicalId = await this.resolveCanonicalOrganizerId(rawOrgId);
     if (!canonicalId) return null;

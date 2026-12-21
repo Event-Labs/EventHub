@@ -75,13 +75,15 @@ export function OrganizerRefundsPage() {
 
   const statusFilters = useMemo(() => [
     { value: 'ALL', label: isEnglish ? 'All' : 'Tất cả' },
-    { value: 'PENDING', label: isEnglish ? 'Pending' : 'Chờ duyệt' },
-    { value: 'APPROVED', label: isEnglish ? 'Approved' : 'Đã duyệt' },
-    { value: 'PROCESSING', label: isEnglish ? 'Processing' : 'Đang xử lý' },
-    { value: 'REFUNDED', label: isEnglish ? 'Refunded' : 'Đã hoàn tiền' },
-    { value: 'DISPUTED', label: isEnglish ? 'Disputes' : 'Khiếu nại' },
-    { value: 'FAILED', label: isEnglish ? 'Failed' : 'Thất bại' },
-    { value: 'REJECTED', label: isEnglish ? 'Rejected' : 'Từ chối' },
+    { value: 'PENDING', label: isEnglish ? 'Pending' : 'Đang chờ duyệt' },
+    { value: 'APPROVED', label: isEnglish ? 'Approved' : 'Đã phê duyệt' },
+    { value: 'AWAITING_BANK_INFO', label: isEnglish ? 'Awaiting Bank Info' : 'Chờ bổ sung STK' },
+    { value: 'PROCESSING', label: isEnglish ? 'Processing' : 'Đang chuyển tiền' },
+    { value: 'RECONCILING', label: isEnglish ? 'Reconciling' : 'Đang đối soát' },
+    { value: 'REFUNDED', label: isEnglish ? 'Refunded' : 'Hoàn tiền thành công' },
+    { value: 'DISPUTED', label: isEnglish ? 'Disputes' : 'Đang khiếu nại' },
+    { value: 'FAILED', label: isEnglish ? 'Failed' : 'Hoàn tiền thất bại' },
+    { value: 'REJECTED', label: isEnglish ? 'Rejected' : 'Đã từ chối' },
   ], [isEnglish])
 
   // Batch action states (Chỉ dành cho Hoàn tiền tự động qua PayOS)

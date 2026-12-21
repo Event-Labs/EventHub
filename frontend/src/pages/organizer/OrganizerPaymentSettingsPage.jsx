@@ -37,6 +37,7 @@ import { http as api } from '@/services/http.js'
 import { getApiMessage } from '@/lib/messages.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
 import { renderCosmicTitle } from '@/lib/formatTitle.jsx'
+import { VIETNAMESE_BANKS } from '@/constants/banks.js'
 import { OrganizerPage, OrganizerPanel } from './OrganizerComponents.jsx'
 const STEP_TITLES = [
   'Chọn PayOS',
@@ -44,7 +45,9 @@ const STEP_TITLES = [
   'Kết nối PayOS',
 ]
 
-const BANK_OPTIONS = ['MB Bank', 'Vietcombank', 'BIDV', 'VietinBank', 'Techcombank', 'ACB', 'TPBank']
+const BANK_OPTIONS = VIETNAMESE_BANKS
+  .filter((b) => !['VTLMONEY', 'VNPTMONEY'].includes(b.code))
+  .map((b) => b.shortName)
 
 const PAYOS_GUIDE_STEPS = [
   {
@@ -160,25 +163,66 @@ export function OrganizerPaymentSettingsPage() {
     checksum_key: '',
   })
   const [error, setError] = useState(location.state?.error || null)
+  const [otpModal, setOtpModal] = useState({
+    open: false,
+    scope: 'PAYMENT_SETTINGS_WRITE',
+    challengeId: '',
+    maskedEmail: '',
+    otp: '',
+    loading: false,
+    verifying: false,
+    error: '',
+    pendingAction: null,
+  })
   const returnTo = location.state?.returnTo
 
   useEffect(() => {
-    fetchChannel()
+    let cancelled = false
+    let refreshTimer = null
+
+    const loadInitial = async () => {
+      const incoming = await fetchChannel({ silent: false })
+      if (!cancelled && incoming?.egress_status?.checking) {
+        refreshTimer = setTimeout(() => {
+          if (!cancelled) {
+            fetchChannel({ silent: true })
+          }
+        }, 2500)
+      }
+    }
+
+    loadInitial()
+    return () => {
+      cancelled = true
+      if (refreshTimer) clearTimeout(refreshTimer)
+    }
   }, [])
 
-  const fetchChannel = async () => {
+  const fetchChannel = async ({ silent = false } = {}) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const res = await api.get('/organizer/payments/channel')
       const incoming = res.data?.data
       if (incoming) {
         setChannel(incoming)
-        setFormData({ client_id: incoming.client_id || '', api_key: '', checksum_key: '' })
-        setBankInfo({
-          bank: incoming.bank_name || '',
-          accountNumber: incoming.bank_account_masked || '',
-          accountHolder: incoming.bank_account_holder || '',
-        })
+        if (!silent) {
+          setFormData({ client_id: incoming.client_id || '', api_key: '', checksum_key: '' })
+          setBankInfo({
+            bank: incoming.bank_name || '',
+            accountNumber: incoming.bank_account_masked || '',
+            accountHolder: incoming.bank_account_holder || '',
+          })
+          if (incoming.payout_client_id) {
+            setPayoutFormData({
+              client_id: incoming.payout_client_id || '',
+              api_key: '',
+              checksum_key: '',
+            })
+          }
+          if (incoming.status === 'ACTIVE') {
+            setIsEditing(false)
+          }
+        }
 
         if (incoming.server_ip) {
           setServerIp(incoming.server_ip)
@@ -186,23 +230,13 @@ export function OrganizerPaymentSettingsPage() {
         if (incoming.egress) {
           setEgressGateway(incoming.egress)
         }
-
-        if (incoming.payout_client_id) {
-          setPayoutFormData({
-            client_id: incoming.payout_client_id || '',
-            api_key: '',
-            checksum_key: '',
-          })
-        }
-
-        if (incoming.status === 'ACTIVE') {
-          setIsEditing(false)
-        }
       }
+      return incoming
     } catch (err) {
-      console.error(err)
+      if (!silent) console.error(err)
+      return null
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -248,10 +282,103 @@ export function OrganizerPaymentSettingsPage() {
     [channel],
   )
 
-  const runConnectionTest = async () => {
+  const requestOtpAndRun = async (scope, actionFn) => {
+    setOtpModal({
+      open: true,
+      scope,
+      challengeId: '',
+      maskedEmail: '',
+      otp: '',
+      loading: true,
+      verifying: false,
+      error: '',
+      pendingAction: actionFn,
+    })
+    try {
+      const res = await api.post('/organizer/payments/sensitive-otp/start', { scope })
+      const data = res.data?.data || {}
+      setOtpModal((prev) => ({
+        ...prev,
+        challengeId: data.challengeId || '',
+        maskedEmail: data.email || '',
+        loading: false,
+      }))
+    } catch (err) {
+      const msg = getApiMessage(err, 'Không thể gửi mã OTP xác thực.')
+      setOtpModal((prev) => ({ ...prev, loading: false, error: msg }))
+    }
+  }
+
+  const handleConfirmOtpModal = async (e) => {
+    e?.preventDefault()
+    if (!otpModal.challengeId || !/^\d{6}$/.test(otpModal.otp.trim())) {
+      setOtpModal((prev) => ({ ...prev, error: 'Vui lòng nhập đầy đủ mã OTP 6 chữ số.' }))
+      return
+    }
+    setOtpModal((prev) => ({ ...prev, verifying: true, error: '' }))
+    try {
+      const verifyRes = await api.post('/organizer/payments/sensitive-otp/verify', {
+        challengeId: otpModal.challengeId,
+        otp: otpModal.otp.trim(),
+        scope: otpModal.scope,
+      })
+      const token = verifyRes.data?.data?.sensitiveToken
+      const actionFn = otpModal.pendingAction
+      setOtpModal((prev) => ({ ...prev, open: false, verifying: false, pendingAction: null, otp: '' }))
+      if (typeof actionFn === 'function') {
+        await actionFn(token)
+      }
+    } catch (err) {
+      const msg = getApiMessage(err, 'Mã OTP không chính xác hoặc đã hết hạn.')
+      setOtpModal((prev) => ({ ...prev, verifying: false, error: msg }))
+    }
+  }
+
+  const executeConnectionTestWithToken = async (sensitiveToken) => {
     setError(null)
     setTesting(true)
     setTestState({ status: 'loading', message: '' })
+    try {
+      const rawAcc = bankInfo.accountNumber ? bankInfo.accountNumber.trim() : ''
+      const cleanAcc = rawAcc.replace(/[\s.\-_]/g, '')
+
+      const payload = {
+        client_id: formData.client_id.trim(),
+        bank_name: bankInfo.bank.trim(),
+        bank_account_number: cleanAcc,
+        bank_account_holder: bankInfo.accountHolder.trim(),
+      }
+
+      if (formData.api_key.trim() && formData.checksum_key.trim()) {
+        payload.api_key = formData.api_key.trim()
+        payload.checksum_key = formData.checksum_key.trim()
+      }
+
+      const res = await api.post('/organizer/payments/channel/test', payload, {
+        headers: { 'X-Organizer-Sensitive-Token': sensitiveToken },
+      })
+      setChannel(res.data?.data)
+      setFormData((prev) => ({ ...prev, api_key: '', checksum_key: '' }))
+      setIsEditing(false)
+      setTestState({ status: 'success', message: 'Kênh thanh toán đã được kết nối thành công.' })
+      toast.success('Kênh thanh toán đã được kết nối thành công.')
+      if (returnTo) {
+        navigate(returnTo, {
+          replace: true,
+          state: { message: 'Đã kết nối PayOS. Bạn có thể gửi duyệt sự kiện để hệ thống kiểm tra gói dịch vụ.' },
+        })
+      }
+    } catch (err) {
+      const message = getApiMessage(err, 'Không thể kết nối. Vui lòng kiểm tra lại Client ID, API Key và Checksum Key.')
+      setTestState({ status: 'error', message })
+      toast.error(message)
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const runConnectionTest = async () => {
+    setError(null)
     try {
       const rawAcc = bankInfo.accountNumber ? bankInfo.accountNumber.trim() : ''
       const cleanAcc = rawAcc.replace(/[\s.\-_]/g, '')
@@ -299,64 +426,74 @@ export function OrganizerPaymentSettingsPage() {
         throw new Error('Checksum Key không hợp lệ (cần từ 16 đến 200 ký tự chữ, số, dấu "-" hoặc "_").')
       }
 
-      const payload = {
-        client_id: clientId,
-        bank_name: bankInfo.bank.trim(),
-        bank_account_number: cleanAcc,
-        bank_account_holder: bankInfo.accountHolder.trim(),
-      }
-
-      if (apiKey && checksumKey) {
-        payload.api_key = apiKey
-        payload.checksum_key = checksumKey
-      }
-
-      const res = await api.post('/organizer/payments/channel/test', payload)
-      setChannel(res.data?.data)
-      setFormData((prev) => ({ ...prev, api_key: '', checksum_key: '' }))
-      setIsEditing(false)
-      setTestState({ status: 'success', message: 'Kênh thanh toán đã được kết nối thành công.' })
-      toast.success('Kênh thanh toán đã được kết nối thành công.')
-      if (returnTo) {
-        navigate(returnTo, {
-          replace: true,
-          state: { message: 'Đã kết nối PayOS. Bạn có thể gửi duyệt sự kiện để hệ thống kiểm tra gói dịch vụ.' },
-        })
-      }
+      await requestOtpAndRun('PAYMENT_SETTINGS_WRITE', executeConnectionTestWithToken)
     } catch (err) {
       const message = getApiMessage(err, 'Không thể kết nối. Vui lòng kiểm tra lại Client ID, API Key và Checksum Key.')
       setTestState({ status: 'error', message })
       toast.error(message)
-    } finally {
-      setTesting(false)
     }
   }
 
-  const handleEditSettings = () => {
+  const handleEditSettings = (targetStep = 1) => {
     setError(null)
     setTestState({ status: 'idle', message: '' })
     setFormData({ client_id: channel?.client_id || '', api_key: '', checksum_key: '' })
-    setStep(1)
+    setStep(targetStep)
     setIsEditing(true)
   }
 
-  // Payout Actions
-  const runPayoutConnectionTest = async () => {
+  const handleEmergencyFreeze = async () => {
+    await requestOtpAndRun('PAYMENT_CHANNEL_FREEZE', async (sensitiveToken) => {
+      try {
+        await api.post(
+          '/organizer/payments/channel/freeze',
+          { reason: 'EMERGENCY_FREEZE_BY_ORGANIZER' },
+          { headers: { 'X-Organizer-Sensitive-Token': sensitiveToken } },
+        )
+        toast.success('Đã tạm khóa khẩn cấp kênh thanh toán. Các đơn mới đã bị chặn, webhook & đối soát đơn cũ vẫn hoạt động.')
+        await fetchChannel()
+      } catch (err) {
+        toast.error(getApiMessage(err, 'Không thể tạm khóa kênh thanh toán.'))
+      }
+    })
+  }
+
+  const handleUnfreezeChannel = async () => {
+    await requestOtpAndRun('PAYMENT_CHANNEL_FREEZE', async (sensitiveToken) => {
+      try {
+        await api.post(
+          '/organizer/payments/channel/unfreeze',
+          {},
+          { headers: { 'X-Organizer-Sensitive-Token': sensitiveToken } },
+        )
+        toast.success('Đã mở khóa kênh thanh toán thành công.')
+        await fetchChannel()
+      } catch (err) {
+        toast.error(getApiMessage(err, 'Không thể mở khóa kênh thanh toán. Vui lòng xoay vòng API Key & Checksum Key mới nếu khóa cũ đã thu hồi.'))
+      }
+    })
+  }
+
+  const handleDisableChannel = async () => {
+    await requestOtpAndRun('PAYMENT_CHANNEL_DISABLE', async (sensitiveToken) => {
+      try {
+        await api.post(
+          '/organizer/payments/channel/disable',
+          {},
+          { headers: { 'X-Organizer-Sensitive-Token': sensitiveToken } },
+        )
+        toast.success('Đã vô hiệu hóa kênh thanh toán.')
+        await fetchChannel()
+      } catch (err) {
+        toast.error(getApiMessage(err, 'Không thể vô hiệu hóa kênh thanh toán.'))
+      }
+    })
+  }
+
+  const executePayoutTestWithToken = async (sensitiveToken) => {
     setPayoutTesting(true)
     setPayoutTestState({ status: 'loading', message: '', balance: null })
     try {
-      const hasStored = Boolean(channel?.payout_client_id)
-      const hasNewInput =
-        payoutFormData.api_key.trim() ||
-        payoutFormData.checksum_key.trim() ||
-        payoutFormData.client_id.trim() !== (channel?.payout_client_id || '')
-
-      if (!hasStored || hasNewInput) {
-        if (!payoutFormData.client_id.trim() || !payoutFormData.api_key.trim() || !payoutFormData.checksum_key.trim()) {
-          throw new Error('Vui lòng nhập đầy đủ Client ID, API Key và Checksum Key cho Kênh chi.')
-        }
-      }
-
       const payoutPayload = {
         use_inbound_for_payout: false,
         payout_client_id: payoutFormData.client_id.trim(),
@@ -366,9 +503,10 @@ export function OrganizerPaymentSettingsPage() {
         payoutPayload.payout_checksum_key = payoutFormData.checksum_key.trim()
       }
 
-      await api.post('/organizer/payments/channel/payout', payoutPayload)
-
-      const res = await api.post('/organizer/payments/channel/payout/test')
+      // Atomic verify-then-save on backend (never clobbers existing ACTIVE payout config on failure!)
+      const res = await api.post('/organizer/payments/channel/payout/test', payoutPayload, {
+        headers: { 'X-Organizer-Sensitive-Token': sensitiveToken },
+      })
       const data = res.data?.data
       setPayoutFormData((prev) => ({ ...prev, api_key: '', checksum_key: '' }))
       setPayoutTestState({
@@ -387,6 +525,30 @@ export function OrganizerPaymentSettingsPage() {
     }
   }
 
+  // Payout Actions
+  const runPayoutConnectionTest = async () => {
+    setPayoutTestState({ status: 'idle', message: '', balance: null })
+    try {
+      const hasStored = Boolean(channel?.payout_client_id)
+      const hasNewInput =
+        payoutFormData.api_key.trim() ||
+        payoutFormData.checksum_key.trim() ||
+        payoutFormData.client_id.trim() !== (channel?.payout_client_id || '')
+
+      if (!hasStored || hasNewInput) {
+        if (!payoutFormData.client_id.trim() || !payoutFormData.api_key.trim() || !payoutFormData.checksum_key.trim()) {
+          throw new Error('Vui lòng nhập đầy đủ Client ID, API Key và Checksum Key cho Kênh chi.')
+        }
+      }
+
+      await requestOtpAndRun('PAYOUT_SETTINGS_WRITE', executePayoutTestWithToken)
+    } catch (err) {
+      const msg = getApiMessage(err, 'Không thể kết nối Kênh chi PayOS. Vui lòng kiểm tra lại cấu hình.')
+      setPayoutTestState({ status: 'error', message: msg, balance: null })
+      toast.error(msg)
+    }
+  }
+
   if (loading) {
     return (
       <div className="flex min-h-[400px] items-center justify-center">
@@ -396,7 +558,12 @@ export function OrganizerPaymentSettingsPage() {
   }
 
   const isActive = channel?.status === 'ACTIVE'
-  const showSavedSettings = isActive && !isEditing
+  const isFrozen = channel?.status === 'FROZEN'
+  const showSavedSettings = (isActive || isFrozen) && !isEditing
+  const restrictions = channel?.restrictions || null
+  const isInboundIdentityLocked = Boolean(channel?.client_id && restrictions?.inbound_identity_locked)
+  const isFirstPayoutSetup = !channel?.payout_client_id && channel?.payout_status !== 'ACTIVE' && channel?.payout_status !== 'SAME_AS_INBOUND'
+  const isPayoutIdentityLocked = Boolean(!isFirstPayoutSetup && restrictions?.payout_identity_locked)
 
   return (
     <OrganizerPage
@@ -449,7 +616,7 @@ export function OrganizerPaymentSettingsPage() {
               <div className="space-y-6">
                 <div>
                   <h2 className="text-2xl font-bold text-content [html.light_&]:text-[#0D1B2A]">Chọn PayOS</h2>
-                  <p className="mt-2 max-w-2xl text-sm text-subtle [html.light_&]:text-slate-600">
+                  <p className="mt-2 text-sm text-subtle [html.light_&]:text-slate-600 lg:whitespace-nowrap">
                     EventHub dùng PayOS để tạo mã QR, ghi nhận thanh toán tự động và xuất vé sau khi khách hàng thanh toán.
                   </p>
                 </div>
@@ -498,14 +665,28 @@ export function OrganizerPaymentSettingsPage() {
                   </p>
                 </div>
 
+                {isInboundIdentityLocked && (
+                  <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-4 text-xs space-y-1.5 text-amber-200 [html.light_&]:bg-amber-50 [html.light_&]:border-amber-300 [html.light_&]:text-amber-900">
+                    <p className="font-bold flex items-center gap-1.5 text-sm">
+                      <AlertCircle className="size-4 shrink-0" />
+                      Thông tin ngân hàng & Client ID đang được khóa (Kiểm soát chặt vừa)
+                    </p>
+                    {restrictions?.reasons?.map((reason, idx) => (
+                      <p key={idx}>• {reason}</p>
+                    ))}
+                    {restrictions?.guidance && <p className="pt-1 font-medium">{restrictions.guidance}</p>}
+                  </div>
+                )}
+
                 <div className="grid gap-5 md:grid-cols-2">
                   <div className="md:col-span-2">
                     <label htmlFor="bank" className="mb-1.5 block text-sm font-semibold text-content [html.light_&]:text-[#0D1B2A]">Ngân hàng</label>
                     <select
                       id="bank"
+                      disabled={isInboundIdentityLocked}
                       value={bankInfo.bank}
                       onChange={(e) => setBankInfo((prev) => ({ ...prev, bank: e.target.value }))}
-                      className="w-full rounded-xl border border-border-soft/40 bg-panel-soft px-4 py-2.5 text-sm text-content outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 [html.light_&]:bg-white [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:focus:border-[#C99A47] [html.light_&]:focus:ring-[#C99A47]/20"
+                      className="w-full rounded-xl border border-border-soft/40 bg-panel-soft px-4 py-2.5 text-sm text-content outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60 [html.light_&]:bg-white [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:focus:border-[#C99A47] [html.light_&]:focus:ring-[#C99A47]/20"
                     >
                       <option value="" className="bg-surface text-content [html.light_&]:bg-white [html.light_&]:text-slate-800">Chọn ngân hàng</option>
                       {BANK_OPTIONS.map((bank) => (
@@ -517,9 +698,10 @@ export function OrganizerPaymentSettingsPage() {
                     <label htmlFor="account-number" className="mb-1.5 block text-sm font-semibold text-content [html.light_&]:text-[#0D1B2A]">Số tài khoản</label>
                     <input
                       id="account-number"
+                      disabled={isInboundIdentityLocked}
                       value={bankInfo.accountNumber}
                       onChange={(e) => setBankInfo((prev) => ({ ...prev, accountNumber: e.target.value }))}
-                      className="w-full rounded-xl border border-border-soft/40 bg-panel-soft px-4 py-2.5 text-sm text-content outline-none placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/15 [html.light_&]:bg-white [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-slate-400 [html.light_&]:focus:border-[#C99A47] [html.light_&]:focus:ring-[#C99A47]/20"
+                      className="w-full rounded-xl border border-border-soft/40 bg-panel-soft px-4 py-2.5 text-sm text-content outline-none placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60 [html.light_&]:bg-white [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-slate-400 [html.light_&]:focus:border-[#C99A47] [html.light_&]:focus:ring-[#C99A47]/20"
                       placeholder="Nhập số tài khoản"
                     />
                   </div>
@@ -527,17 +709,25 @@ export function OrganizerPaymentSettingsPage() {
                     <label htmlFor="account-holder" className="mb-1.5 block text-sm font-semibold text-content [html.light_&]:text-[#0D1B2A]">Tên chủ tài khoản</label>
                     <input
                       id="account-holder"
+                      disabled={isInboundIdentityLocked}
                       value={bankInfo.accountHolder}
                       onChange={(e) => setBankInfo((prev) => ({ ...prev, accountHolder: e.target.value.toUpperCase() }))}
-                      className="w-full rounded-xl border border-border-soft/40 bg-panel-soft px-4 py-2.5 text-sm text-content outline-none placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/15 uppercase [html.light_&]:bg-white [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-slate-400 [html.light_&]:focus:border-[#C99A47] [html.light_&]:focus:ring-[#C99A47]/20"
+                      className="w-full rounded-xl border border-border-soft/40 bg-panel-soft px-4 py-2.5 text-sm text-content outline-none placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/15 uppercase disabled:cursor-not-allowed disabled:opacity-60 [html.light_&]:bg-white [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-slate-400 [html.light_&]:focus:border-[#C99A47] [html.light_&]:focus:ring-[#C99A47]/20"
                       placeholder="Nhập tên chủ tài khoản"
                     />
                   </div>
                 </div>
 
                 <p className="text-sm italic text-subtle [html.light_&]:text-slate-600">
-                  * Lưu ý: Tên chủ tài khoản nên trùng với thông tin đã xác thực trên payOS để việc đối soát diễn ra thuận lợi.
+                  * Lưu ý: Thông tin ngân hàng tại đây dùng để đối chiếu nội bộ với hồ sơ KYC. Tài khoản ngân hàng thụ hưởng thực tế của Kênh thu/Kênh chi được quản lý trực tiếp trên cổng my.payos.vn.
                 </p>
+
+                {error && (
+                  <div className="flex items-start gap-2 rounded-xl border border-red-400/40 bg-red-500/10 p-3 text-sm text-red-300 [html.light_&]:bg-red-50 [html.light_&]:text-red-700 [html.light_&]:border-red-300">
+                    <AlertCircle className="mt-0.5 size-4 shrink-0" />
+                    <span>{error}</span>
+                  </div>
+                )}
 
                 <WizardFooter
                   onBack={() => setStep(1)}
@@ -627,6 +817,8 @@ export function OrganizerPaymentSettingsPage() {
                       id="client-id"
                       label="Client ID"
                       type="password"
+                      disabled={isInboundIdentityLocked}
+                      helperText={isInboundIdentityLocked ? 'Client ID đang khóa vì có sự kiện/giao dịch hoạt động. Bạn vẫn có thể xoay vòng API Key & Checksum Key bên dưới.' : ''}
                       value={formData.client_id}
                       badge={channel?.client_id ? 'Đã lưu' : null}
                       placeholder={hasStoredCredentials ? 'Đã lưu (nhập nếu muốn đổi)' : 'Dán Client ID'}
@@ -691,10 +883,39 @@ export function OrganizerPaymentSettingsPage() {
 
             {showSavedSettings && (
               <div className="space-y-6">
-                <div>
-                  <h2 className="text-2xl font-bold text-content [html.light_&]:text-[#0D1B2A]">Cấu hình Kênh thu</h2>
-                  <p className="mt-2 text-sm text-subtle [html.light_&]:text-slate-600">Kênh thanh toán của bạn đã sẵn sàng để nhận tiền bán vé</p>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-2xl font-bold text-content [html.light_&]:text-[#0D1B2A]">Cấu hình Kênh thu</h2>
+                    <p className="mt-2 text-sm text-subtle [html.light_&]:text-slate-600">
+                      {isFrozen
+                        ? 'Kênh thanh toán đang tạm khóa khẩn cấp. Đơn mới tạm dừng, webhook và đối soát đơn cũ vẫn hoạt động.'
+                        : 'Kênh thanh toán của bạn đã sẵn sàng để nhận tiền bán vé'}
+                    </p>
+                  </div>
+                  {isFrozen && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-500/15 px-3 py-1 text-xs font-bold text-rose-300 [html.light_&]:bg-rose-50 [html.light_&]:border-rose-300 [html.light_&]:text-rose-700">
+                      <AlertCircle className="size-3.5" />
+                      TẠM KHÓA KHẨN CẤP
+                    </span>
+                  )}
                 </div>
+
+                {isFrozen && (
+                  <div className="rounded-xl border border-rose-400/40 bg-rose-500/10 p-4 text-xs text-rose-200 space-y-1.5 [html.light_&]:bg-rose-50 [html.light_&]:border-rose-300 [html.light_&]:text-rose-800">
+                    <p className="font-bold text-sm">Kênh thanh toán đang ở chế độ Tạm khóa khẩn cấp</p>
+                    <p>Hệ thống đã dừng tạo đơn thanh toán mới và lệnh chi hoàn tiền mới. Bạn có thể xoay vòng API Key & Checksum Key mới hoặc nhấn &quot;Mở khóa kênh&quot; sau khi đã xử lý bảo mật trên my.payos.vn.</p>
+                  </div>
+                )}
+
+                {isInboundIdentityLocked && !isFrozen && (
+                  <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-4 text-xs text-amber-200 space-y-1 [html.light_&]:bg-amber-50 [html.light_&]:border-amber-300 [html.light_&]:text-amber-900">
+                    <p className="font-bold text-sm">Chế độ bảo vệ sự kiện đang hoạt động</p>
+                    {restrictions?.reasons?.map((reason, idx) => (
+                      <p key={idx}>• {reason}</p>
+                    ))}
+                    {restrictions?.guidance && <p className="pt-1 font-medium">{restrictions.guidance}</p>}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-3 md:gap-4 py-2">
                   <SummaryCard icon={CreditCard} title="Bán vé trả phí" text="Có thể xuất bản sự kiện có bán vé." />
@@ -720,9 +941,29 @@ export function OrganizerPaymentSettingsPage() {
                 </div>
 
                 <div className="flex flex-wrap gap-3">
-                  <button type="button" onClick={handleEditSettings} className="org-btn-primary">
+                  <button type="button" onClick={() => handleEditSettings(isInboundIdentityLocked ? 3 : 1)} className="org-btn-primary">
                     <CreditCard className="size-4" />
-                    Cập nhật Kênh thu
+                    {isInboundIdentityLocked ? 'Xoay vòng API Key & Checksum Key' : 'Cập nhật Kênh thu'}
+                  </button>
+                  {isFrozen ? (
+                    <button type="button" onClick={handleUnfreezeChannel} className="org-btn-secondary border-emerald-400/50 text-emerald-300 [html.light_&]:text-emerald-700">
+                      <ShieldCheck className="size-4" />
+                      Mở khóa kênh
+                    </button>
+                  ) : (
+                    <button type="button" onClick={handleEmergencyFreeze} className="org-btn-secondary border-amber-400/50 text-amber-300 [html.light_&]:text-amber-700">
+                      <AlertCircle className="size-4" />
+                      Tạm khóa khẩn cấp
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!restrictions?.disable_channel_allowed}
+                    title={restrictions?.disable_channel_allowed ? 'Vô hiệu hóa kênh thanh toán' : 'Bị khóa do đang có sự kiện có phí hoặc giao dịch/hoàn tiền tồn đọng'}
+                    onClick={handleDisableChannel}
+                    className="org-btn-secondary border-rose-400/40 text-rose-300 disabled:cursor-not-allowed disabled:opacity-45 [html.light_&]:text-rose-700"
+                  >
+                    Vô hiệu hóa kênh
                   </button>
                   <button type="button" onClick={() => navigate(returnTo || '/organizer/events')} className="org-btn-secondary">
                     {returnTo ? 'Quay lại sự kiện' : 'Đi tới Quản lý sự kiện'}
@@ -873,10 +1114,17 @@ export function OrganizerPaymentSettingsPage() {
                   </div>
 
                   <div className="space-y-4">
+                    {isPayoutIdentityLocked && (
+                      <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-xs text-amber-200 [html.light_&]:bg-amber-50 [html.light_&]:border-amber-300 [html.light_&]:text-amber-900">
+                        Đang có {restrictions?.open_refunds_count || 0} nghĩa vụ hoàn tiền tồn đọng nên Client ID Kênh chi được khóa cố định. Bạn vẫn có thể xoay vòng API Key &amp; Checksum Key mới.
+                      </div>
+                    )}
                     <CredentialField
                       id="payout-client-id"
                       label="Client ID (Kênh chi)"
                       type="password"
+                      disabled={isPayoutIdentityLocked}
+                      helperText={isPayoutIdentityLocked ? 'Client ID Kênh chi đang khóa cho tới khi hoàn tất các khoản hoàn tiền tồn đọng.' : ''}
                       value={payoutFormData.client_id}
                       badge={channel?.payout_client_id ? 'Đã lưu' : null}
                       placeholder={hasStoredPayoutCredentials ? 'Đã lưu (nhập nếu muốn đổi)' : 'Dán Client ID Kênh chi'}
@@ -956,6 +1204,57 @@ export function OrganizerPaymentSettingsPage() {
           </div>
         )}
       </div>
+
+      {otpModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+          <form
+            onSubmit={handleConfirmOtpModal}
+            className="w-full max-w-md rounded-2xl border border-[#E6C17A]/40 bg-[#0B1628] p-6 ring-1 ring-[#E6C17A]/20 shadow-[0_24px_70px_rgba(0,0,0,0.85)] space-y-4 [html.light_&]:bg-white [html.light_&]:border-slate-200 [html.light_&]:ring-slate-900/5"
+          >
+            <h3 className="text-lg font-bold text-content [html.light_&]:text-[#0D1B2A]">
+              Xác thực OTP bảo mật
+            </h3>
+            <p className="text-xs leading-relaxed text-subtle [html.light_&]:text-slate-600">
+              {otpModal.loading
+                ? 'Đang gửi mã OTP đến email đã xác minh của bạn...'
+                : `Nhập mã OTP 6 chữ số đã được gửi tới ${otpModal.maskedEmail || 'email tài khoản của bạn'} để xác nhận thay đổi cấu hình thanh toán.`}
+            </p>
+            <div>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={otpModal.otp}
+                onChange={(e) => setOtpModal((prev) => ({ ...prev, otp: e.target.value.replace(/\D/g, '').slice(0, 6) }))}
+                placeholder="Nhập mã OTP 6 số"
+                className="w-full rounded-xl border border-border-soft/50 bg-[#12223B] px-4 py-3 text-center font-mono text-lg tracking-[0.4em] text-content outline-none focus:border-[#E6C17A] [html.light_&]:bg-slate-50 [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A]"
+                autoFocus
+              />
+            </div>
+            {otpModal.error && (
+              <p className="text-xs font-medium text-rose-400 [html.light_&]:text-rose-600">
+                {otpModal.error}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setOtpModal((prev) => ({ ...prev, open: false, pendingAction: null, otp: '', error: '' }))}
+                className="rounded-xl border border-border-soft/40 px-4 py-2 text-xs font-semibold text-content hover:bg-panel-soft cursor-pointer [html.light_&]:border-slate-300 [html.light_&]:text-slate-700"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={otpModal.loading || otpModal.verifying || otpModal.otp.length !== 6}
+                className="org-btn-primary px-5 py-2 text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {otpModal.verifying ? 'Đang xác thực...' : 'Xác nhận OTP'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </OrganizerPage>
   )
 }
@@ -1036,7 +1335,7 @@ function WizardFooter({ onBack, onNext, nextLabel = 'Tiếp tục' }) {
   )
 }
 
-function CredentialField({ id, label, value, onChange, placeholder, type = 'text', badge }) {
+function CredentialField({ id, label, value, onChange, placeholder, type = 'text', badge, disabled = false, helperText = '' }) {
   const [showPassword, setShowPassword] = useState(false)
   const isPasswordType = type === 'password'
   const actualType = isPasswordType && showPassword ? 'text' : type
@@ -1057,8 +1356,10 @@ function CredentialField({ id, label, value, onChange, placeholder, type = 'text
           id={id}
           type={actualType}
           value={value}
+          disabled={disabled}
           autoComplete="new-password"
           onPaste={(e) => {
+            if (disabled) return
             const pasted = e.clipboardData?.getData('text')
             if (pasted) {
               e.preventDefault()
@@ -1066,7 +1367,7 @@ function CredentialField({ id, label, value, onChange, placeholder, type = 'text
             }
           }}
           onChange={(e) => onChange(e.target.value.trim())}
-          className="w-full rounded-xl border border-border-soft/40 bg-panel-soft px-4 py-2.5 pr-11 text-sm text-content outline-none placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/15 [html.light_&]:bg-white [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-slate-400 [html.light_&]:focus:border-[#C99A47] [html.light_&]:focus:ring-[#C99A47]/20"
+          className="w-full rounded-xl border border-border-soft/40 bg-panel-soft px-4 py-2.5 pr-11 text-sm text-content outline-none placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60 [html.light_&]:bg-white [html.light_&]:border-slate-300 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-slate-400 [html.light_&]:focus:border-[#C99A47] [html.light_&]:focus:ring-[#C99A47]/20"
           placeholder={placeholder}
         />
         {isPasswordType && (
@@ -1082,6 +1383,7 @@ function CredentialField({ id, label, value, onChange, placeholder, type = 'text
           </div>
         )}
       </div>
+      {helperText && <p className="mt-1 text-xs text-subtle [html.light_&]:text-slate-500">{helperText}</p>}
     </div>
   )
 }

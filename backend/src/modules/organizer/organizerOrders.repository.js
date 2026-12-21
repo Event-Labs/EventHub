@@ -702,7 +702,7 @@ class OrganizerOrdersRepository {
    * - Daily revenue for last 30 days (for chart)
    */
   async getRevenueStats(organizerId, { eventId, dateFrom, dateTo } = {}) {
-    const baseConditions = ['o.organizer_id = $1', "o.status = 'PAID'"];
+    const baseConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')"];
     const params = [organizerId];
     let idx = 2;
 
@@ -724,7 +724,7 @@ class OrganizerOrdersRepository {
 
     const whereClause = baseConditions.join(' AND ');
 
-    const periodConditions = ['o.organizer_id = $1', "o.status = 'PAID'"];
+    const periodConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')"];
     const periodParams = [organizerId];
     let periodIdx = 2;
     if (dateFrom) {
@@ -771,11 +771,14 @@ class OrganizerOrdersRepository {
     const periodGrossRes = await db.query(
       `
       WITH paid_orders AS (
-        SELECT o.id, o.total_amount
+        SELECT o.id, o.total_amount, COALESCE(o.refunded_amount, 0) AS refunded_amount
         FROM orders o
         WHERE ${periodConditions.join(' AND ')}
       )
-      SELECT COALESCE(SUM(total_amount), 0)::numeric AS gross_revenue
+      SELECT
+        COALESCE(SUM(GREATEST(0, total_amount - refunded_amount)), 0)::numeric AS gross_revenue,
+        COALESCE(SUM(total_amount), 0)::numeric AS gross_before_refunds,
+        COALESCE(SUM(refunded_amount), 0)::numeric AS completed_refund_amount
       FROM paid_orders
       `,
       periodParams,
@@ -788,6 +791,7 @@ class OrganizerOrdersRepository {
         SELECT
           o.id,
           o.total_amount,
+          COALESCE(o.refunded_amount, 0) AS refunded_amount,
           o.discount_amount
         FROM orders o
         JOIN LATERAL (
@@ -803,13 +807,22 @@ class OrganizerOrdersRepository {
       SELECT
         COUNT(DISTINCT id)::int                                      AS total_orders,
         COALESCE(SUM(total_amount), 0)::numeric                      AS gross_revenue,
+        COALESCE(SUM(refunded_amount), 0)::numeric                   AS completed_refund_amount,
+        COALESCE((
+          SELECT SUM(rr.refund_amount)
+          FROM refund_requests rr
+          WHERE rr.order_id IN (SELECT id FROM paid_orders)
+            AND rr.status IN ('PENDING', 'APPROVED', 'AWAITING_BANK_INFO', 'PROCESSING', 'SUBMITTED', 'RECONCILING')
+        ), 0)::numeric                                               AS pending_refund_amount,
         0::numeric                                                   AS total_platform_fee,
-        COALESCE(SUM(total_amount), 0)::numeric                      AS ticket_net_revenue,
+        COALESCE(SUM(GREATEST(0, total_amount - refunded_amount)), 0)::numeric AS ticket_net_revenue,
         COALESCE(SUM(discount_amount), 0)::numeric                   AS total_discount,
         COALESCE(
-          (SELECT SUM(oi2.quantity)
-           FROM order_items oi2
-           WHERE oi2.order_id IN (SELECT id FROM paid_orders)),
+          (SELECT COUNT(*)::int
+           FROM tickets t2
+           JOIN order_items oi2 ON oi2.id = t2.order_item_id
+           WHERE oi2.order_id IN (SELECT id FROM paid_orders)
+             AND t2.status NOT IN ('REFUNDED', 'CANCELLED')),
           0
         )::int AS total_tickets_sold
       FROM paid_orders
@@ -826,9 +839,10 @@ class OrganizerOrdersRepository {
         e.start_time,
         COUNT(DISTINCT o.id)::int                          AS total_orders,
         COALESCE(SUM(o.total_amount), 0)::numeric          AS gross_revenue,
+        COALESCE(SUM(COALESCE(o.refunded_amount, 0)), 0)::numeric AS completed_refund_amount,
         COALESCE(SUM(o.discount_amount), 0)::numeric       AS total_discount,
         0::numeric                                         AS platform_fee,
-        COALESCE(SUM(o.total_amount), 0)::numeric          AS ticket_net_revenue,
+        COALESCE(SUM(GREATEST(0, o.total_amount - COALESCE(o.refunded_amount, 0))), 0)::numeric AS ticket_net_revenue,
         COALESCE(SUM(oi_cnt.qty), 0)::int                  AS tickets_sold
       FROM orders o
       JOIN LATERAL (
@@ -841,17 +855,18 @@ class OrganizerOrdersRepository {
       ) ev_ref ON true
       JOIN events e ON e.id = ev_ref.event_id
       LEFT JOIN LATERAL (
-        SELECT SUM(oi.quantity)::int AS qty
+        SELECT COALESCE(COUNT(t.id) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED')), 0)::int AS qty
         FROM order_items oi
+        LEFT JOIN tickets t ON t.order_item_id = oi.id
         WHERE oi.order_id = o.id
       ) oi_cnt ON true
       WHERE o.organizer_id = $1
-        AND o.status = 'PAID'
+        AND o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')
         ${eventId ? `AND e.id = $${params.indexOf(eventId) + 1}` : ''}
         ${dateFrom ? `AND o.created_at >= $${params.indexOf(dateFrom) + 1}` : ''}
         ${dateTo ? `AND o.created_at <= $${params.indexOf(dateTo) + 1}` : ''}
       GROUP BY e.id, e.title, e.status, e.start_time
-      ORDER BY gross_revenue DESC
+      ORDER BY ticket_net_revenue DESC
       `,
       params,
     );
@@ -869,8 +884,9 @@ class OrganizerOrdersRepository {
         DATE(o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AS day,
         COUNT(DISTINCT o.id)::int                           AS orders,
         COALESCE(SUM(o.total_amount), 0)::numeric           AS gross_revenue,
+        COALESCE(SUM(COALESCE(o.refunded_amount, 0)), 0)::numeric AS completed_refund_amount,
         0::numeric                                          AS platform_fee,
-        COALESCE(SUM(o.total_amount), 0)::numeric           AS ticket_net_revenue,
+        COALESCE(SUM(GREATEST(0, o.total_amount - COALESCE(o.refunded_amount, 0))), 0)::numeric AS ticket_net_revenue,
         COALESCE(SUM(oi_cnt.qty), 0)::int                   AS tickets_sold
       FROM orders o
       JOIN LATERAL (
@@ -882,12 +898,13 @@ class OrganizerOrdersRepository {
         LIMIT 1
       ) ev_ref ON true
       LEFT JOIN LATERAL (
-        SELECT SUM(oi.quantity)::int AS qty
+        SELECT COALESCE(COUNT(t.id) FILTER (WHERE t.status NOT IN ('REFUNDED', 'CANCELLED')), 0)::int AS qty
         FROM order_items oi
+        LEFT JOIN tickets t ON t.order_item_id = oi.id
         WHERE oi.order_id = o.id
       ) oi_cnt ON true
       WHERE o.organizer_id = $1
-        AND o.status = 'PAID'
+        AND o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED')
         AND o.created_at >= $2
         AND o.created_at <= $3
         ${eventId ? `AND ev_ref.event_id = $4` : ''}
@@ -1141,7 +1158,7 @@ class OrganizerOrdersRepository {
    * - Daily sales trend (for chart)
    */
   async getTicketSalesAnalytics(organizerId, { eventId, dateFrom, dateTo } = {}) {
-    const baseConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'CONFIRMED')"];
+    const baseConditions = ['o.organizer_id = $1', "o.status IN ('PAID', 'REFUND_REQUESTED', 'REFUNDED', 'CONFIRMED')"];
     const params = [organizerId];
     let idx = 2;
 
@@ -1163,30 +1180,40 @@ class OrganizerOrdersRepository {
 
     const whereClause = baseConditions.join(' AND ');
 
-    // Overall totals
+    // Overall totals (post-discount, post-refund; excludes REFUNDED/CANCELLED tickets)
     const overallRes = await db.query(
       `
+      WITH filtered_orders AS (
+        SELECT o.id, GREATEST(0, o.total_amount - COALESCE(o.refunded_amount, 0)) AS net_amount
+        FROM orders o
+        JOIN LATERAL (
+          SELECT es_inner.event_id
+          FROM order_items oi_inner
+          JOIN ticket_types tt_inner ON tt_inner.id = oi_inner.ticket_type_id
+          JOIN event_sessions es_inner ON es_inner.id = tt_inner.event_session_id
+          WHERE oi_inner.order_id = o.id
+          LIMIT 1
+        ) ev_ref ON true
+        WHERE ${whereClause}
+      ),
+      ticket_cnt AS (
+        SELECT COUNT(*)::int AS active_tickets
+        FROM tickets t
+        JOIN order_items oi ON oi.id = t.order_item_id
+        WHERE oi.order_id IN (SELECT id FROM filtered_orders)
+          AND t.status NOT IN ('REFUNDED', 'CANCELLED')
+      )
       SELECT
-        COALESCE(SUM(oi.quantity), 0)::int                     AS total_tickets_sold,
-        COALESCE(SUM(oi.final_price), 0)::numeric              AS total_revenue,
+        (SELECT active_tickets FROM ticket_cnt) AS total_tickets_sold,
+        COALESCE(SUM(net_amount), 0)::numeric AS total_revenue,
         COALESCE(
-          CASE WHEN SUM(oi.quantity) > 0
-            THEN SUM(oi.final_price) / SUM(oi.quantity)
+          CASE WHEN (SELECT active_tickets FROM ticket_cnt) > 0
+            THEN SUM(net_amount) / (SELECT active_tickets FROM ticket_cnt)
             ELSE 0
           END, 0
-        )::numeric                                             AS avg_ticket_price,
-        COUNT(DISTINCT o.id)::int                              AS total_orders
-      FROM orders o
-      JOIN order_items oi ON oi.order_id = o.id
-      JOIN LATERAL (
-        SELECT es_inner.event_id
-        FROM order_items oi_inner
-        JOIN ticket_types tt_inner ON tt_inner.id = oi_inner.ticket_type_id
-        JOIN event_sessions es_inner ON es_inner.id = tt_inner.event_session_id
-        WHERE oi_inner.order_id = o.id
-        LIMIT 1
-      ) ev_ref ON true
-      WHERE ${whereClause}
+        )::numeric AS avg_ticket_price,
+        COUNT(DISTINCT id)::int AS total_orders
+      FROM filtered_orders
       `,
       params,
     );

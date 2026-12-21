@@ -539,8 +539,8 @@ class OrganizerEventsRepository {
     return rows[0];
   }
 
-  async submitEvent(eventId, organizerId) {
-    const { rows } = await db.query(
+  async submitEvent(eventId, organizerId, client = db) {
+    const { rows } = await client.query(
       `
       UPDATE events
       SET status = 'PENDING_REVIEW', updated_at = NOW()
@@ -553,9 +553,9 @@ class OrganizerEventsRepository {
     return rows[0];
   }
 
-  async publishEvent(eventId, organizerId) {
+  async publishEvent(eventId, organizerId, client = db) {
     // Chỉ cho phép publish khi đã được Admin duyệt (status = COMPLETED, approval_status = APPROVED)
-    const { rows } = await db.query(
+    const { rows } = await client.query(
       `
       UPDATE events
       SET status         = 'PUBLISHED',

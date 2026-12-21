@@ -120,6 +120,17 @@ class IdempotencyService {
     if (!key) return;
     const redisKey = this.getRedisKey(key, userId);
     try {
+      if (lockToken) {
+        const raw = await redisClient.get(redisKey);
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed?.lockToken && parsed.lockToken !== lockToken) {
+              return; // Do not overwrite another owner's lock/response
+            }
+          } catch (_) {}
+        }
+      }
       const completedData = JSON.stringify({
         status: 'COMPLETED',
         requestHash,
@@ -137,23 +148,29 @@ class IdempotencyService {
   }
 
   /**
-   * Clear in-progress lock safely, verifying lock ownership token.
-   * Prevents a slow request from deleting a newly acquired lock of a subsequent request.
+   * Clear in-progress lock safely, strictly verifying lock ownership token.
+   * NEVER deletes a lock when lockToken is missing or does not match.
    */
   async clearLock(key, lockToken = null, userId = null) {
-    if (!key) return;
+    if (!key || !lockToken) return;
     const redisKey = this.getRedisKey(key, userId);
     try {
-      if (lockToken) {
-        try {
-          await redisClient.eval(SAFE_UNLOCK_LUA, {
-            keys: [redisKey],
-            arguments: [String(lockToken)],
-          });
-          return;
-        } catch (_) {}
+      try {
+        await redisClient.eval(SAFE_UNLOCK_LUA, {
+          keys: [redisKey],
+          arguments: [String(lockToken)],
+        });
+        return;
+      } catch (_) {
+        // Fallback for engines without Lua cjson: check ownership explicitly before DEL
+        const raw = await redisClient.get(redisKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.lockToken === String(lockToken)) {
+            await redisClient.del(redisKey);
+          }
+        }
       }
-      await redisClient.del(redisKey);
     } catch (err) {
       logger.error('[IDEMPOTENCY] Error in clearLock:', err.message);
     }

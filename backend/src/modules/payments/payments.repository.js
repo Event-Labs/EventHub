@@ -56,7 +56,11 @@ class PaymentsRepository {
   async findPaymentOrderByProviderCode(providerOrderCode) {
     const { rows } = await db.query(
       `
-      SELECT po.*, opc.checksum_key_encrypted, COALESCE(po.organizer_id, opc.organizer_id) AS organizer_id
+      SELECT
+        po.*,
+        opc.checksum_key_encrypted,
+        opc.config_version AS channel_config_version,
+        COALESCE(po.organizer_id, opc.organizer_id) AS organizer_id
       FROM payment_orders po
       LEFT JOIN organizer_payment_channels opc ON opc.id = po.payment_channel_id
       WHERE po.provider_order_code = $1
@@ -129,7 +133,8 @@ class PaymentsRepository {
     );
   }
 
-  async findReconciliationCandidates(limit = 25) {
+  async findReconciliationCandidates(limit = 25, excludeIds = []) {
+    const cleanExclude = Array.isArray(excludeIds) ? excludeIds.filter(Boolean) : [];
     const { rows } = await db.query(
       `
       SELECT
@@ -144,7 +149,8 @@ class PaymentsRepository {
       JOIN orders o ON o.id = po.order_id
       WHERE po.provider = 'PAYOS'
         AND po.provider_order_code IS NOT NULL
-        AND o.status IN ('PENDING', 'EXPIRED')
+        AND ($2::uuid[] IS NULL OR NOT (po.id = ANY($2::uuid[])))
+        AND o.status IN ('PENDING', 'EXPIRED', 'CANCELLED')
         AND (
           (po.status = 'PENDING' AND (po.expired_at <= now() + interval '5 minutes' OR po.created_at <= now() - interval '2 minutes'))
           OR (po.status = 'EXPIRED' AND po.updated_at >= now() - interval '2 hours')
@@ -152,7 +158,7 @@ class PaymentsRepository {
       ORDER BY po.updated_at ASC
       LIMIT $1
       `,
-      [limit],
+      [limit, cleanExclude.length > 0 ? cleanExclude : null],
     );
     return rows;
   }

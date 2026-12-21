@@ -236,7 +236,10 @@ describe('P0/P1 Security, Waiting Room, Risk Scoring & PayOS Reconciliation', ()
       expect(res.paidAfterExpiry).toBe(true);
       expect(res.tickets).toEqual([]);
       expect(
-        mockClient.query.mock.calls.some(([sql]) => String(sql).includes("'PAID_AFTER_EXPIRY'"))
+        mockClient.query.mock.calls.some(([sql, params]) =>
+          String(sql).includes('PAID_AFTER_EXPIRY') ||
+          (Array.isArray(params) && params.includes('PAID_AFTER_EXPIRY'))
+        )
       ).toBe(true);
     });
 
