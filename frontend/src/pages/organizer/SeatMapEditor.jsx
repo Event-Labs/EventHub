@@ -975,6 +975,118 @@ function renderStageShapeBody(x, y, w, h, shape = 'RECTANGLE', color = 'var(--co
   )
 }
 
+function getStageBounds(stageConfig) {
+  if (!stageConfig || stageConfig.position === 'HIDDEN') return null
+  let x = stageConfig.x ?? 0
+  let y = stageConfig.y ?? 0
+  let w = stageConfig.w ?? 240
+  let h = stageConfig.h ?? 60
+  if (stageConfig.position === 'TOP') {
+    x = 0; y = 0; w = 900; h = 52
+  } else if (stageConfig.position === 'BOTTOM') {
+    x = 0; y = 548; w = 900; h = 52
+  } else if (stageConfig.position === 'LEFT') {
+    x = 0; y = 0; w = 52; h = 600
+  } else if (stageConfig.position === 'RIGHT') {
+    x = 848; y = 0; w = 52; h = 600
+  }
+  return { x, y, w, h }
+}
+
+function rectIntersects(box, rect) {
+  if (!box || !rect) return false
+  return !(
+    rect.x + rect.w < box.x1 ||
+    rect.x > box.x2 ||
+    rect.y + rect.h < box.y1 ||
+    rect.y > box.y2
+  )
+}
+
+function renderStandingAreaLabel({ x, y, w, h, shape = 'RECTANGLE', centroid, title, capText, isLight = false }) {
+  let boxW
+  let boxH
+  let boxX
+  let boxY
+
+  if (shape === 'TRIANGLE' || shape === 'DIAMOND') {
+    boxW = Math.max(12, w * 0.64)
+    boxH = Math.max(12, h * (shape === 'TRIANGLE' ? 0.56 : 0.7))
+    boxX = centroid.x - boxW / 2
+    boxY = centroid.y - boxH / 2
+  } else if (shape === 'CIRCLE' || shape === 'ELLIPSE') {
+    boxW = Math.max(12, w * 0.78)
+    boxH = Math.max(12, h * 0.76)
+    boxX = centroid.x - boxW / 2
+    boxY = centroid.y - boxH / 2
+  } else {
+    const padX = Math.min(10, Math.max(4, w * 0.08))
+    const padY = Math.min(10, Math.max(4, h * 0.08))
+    boxW = Math.max(12, w - padX * 2)
+    boxH = Math.max(12, h - padY * 2)
+    boxX = x + padX
+    boxY = y + padY
+  }
+
+  const titleFontSize = Math.min(13, Math.max(9, Math.floor(Math.min(boxW / 8, boxH / 3))))
+  const capFontSize = Math.min(11, Math.max(8, titleFontSize - 2))
+  const showCapacity = boxH >= 36
+  const titleClampLines = showCapacity ? (boxH >= 64 ? 2 : 1) : (boxH >= 40 ? 2 : 1)
+
+  return (
+    <foreignObject x={boxX} y={boxY} width={boxW} height={boxH} style={{ pointerEvents: 'none', overflow: 'hidden' }}>
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          textAlign: 'center',
+          gap: '2px',
+          userSelect: 'none',
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            width: '100%',
+            color: isLight ? '#0F172A' : '#FFFFFF',
+            fontSize: `${titleFontSize}px`,
+            fontWeight: 700,
+            lineHeight: 1.2,
+            wordBreak: 'break-word',
+            display: '-webkit-box',
+            WebkitLineClamp: titleClampLines,
+            WebkitBoxOrient: 'vertical',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {title}
+        </div>
+        {showCapacity && (
+          <div
+            style={{
+              width: '100%',
+              color: isLight ? '#334155' : 'rgba(255,255,255,0.85)',
+              fontSize: `${capFontSize}px`,
+              fontWeight: 600,
+              lineHeight: 1.2,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {capText}
+          </div>
+        )}
+      </div>
+    </foreignObject>
+  )
+}
+
 function renderAuxElementBody(x, y, w, h, type = 'SCREEN', label = '', isLight = false) {
   let fillColor = isLight ? '#E0F2FE' : '#0B1E38'
   let strokeColor = '#0284C7'
@@ -1186,7 +1298,19 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
   const [draggingAuxId, setDraggingAuxId] = useState(null)
   const [auxDragOffset, setAuxDragOffset] = useState({ x: 0, y: 0 })
 
-  const [selectedShapeId, setSelectedShapeId] = useState(null)
+  const [selectedShapeIds, setSelectedShapeIds] = useState(() => new Set())
+  const selectedShapeId = useMemo(
+    () => (selectedShapeIds.size === 1 ? Array.from(selectedShapeIds)[0] : null),
+    [selectedShapeIds],
+  )
+  const setSelectedShapeId = useCallback((next) => {
+    setSelectedShapeIds((prev) => {
+      const currentSingle = prev.size === 1 ? Array.from(prev)[0] : null
+      const resolved = typeof next === 'function' ? next(currentSingle) : next
+      return resolved ? new Set([String(resolved)]) : new Set()
+    })
+  }, [])
+  const [groupDragState, setGroupDragState] = useState(null)
   const [draggingHandle, setDraggingHandle] = useState(null)
 
   const mainContainerRef = useRef(null)
@@ -1518,37 +1642,22 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
     if (seats.length > 0) {
       setSelectedIds(new Set(seats.map((s) => s.localId)))
     }
-    if (standingAreas.length > 0) {
-      if (!selectedShapeId || !selectedShapeId.startsWith('std-')) {
-        setSelectedShapeId(standingAreas[0].id)
-      }
-    } else if (auxElements.length > 0) {
-      if (!selectedShapeId || !selectedShapeId.startsWith('aux-')) {
-        setSelectedShapeId(auxElements[0].id)
-      }
+    const nextShapeIds = new Set()
+    if (stageConfig.position !== 'HIDDEN') {
+      nextShapeIds.add('STAGE')
     }
-    toast.success('Đã chọn tất cả')
-  }, [seats, standingAreas, auxElements, selectedShapeId, toast])
+    standingAreas.forEach((a) => nextShapeIds.add(String(a.id)))
+    auxElements.forEach((a) => nextShapeIds.add(String(a.id)))
+    setSelectedShapeIds(nextShapeIds)
+  }, [seats, stageConfig.position, standingAreas, auxElements])
 
   const copySelected = useCallback(() => {
     const selectedSeats = seats.filter((s) => selectedIds.has(s.localId))
-    const selectedStanding = []
-    const selectedAux = []
-    let selectedStage = null
-
-    if (selectedShapeId) {
-      if (selectedShapeId === 'STAGE') {
-        selectedStage = { ...stageConfig }
-      } else {
-        const itemStanding = standingAreas.find((a) => String(a.id) === String(selectedShapeId))
-        if (itemStanding) {
-          selectedStanding.push(itemStanding)
-        } else {
-          const itemAux = auxElements.find((a) => String(a.id) === String(selectedShapeId))
-          if (itemAux) selectedAux.push(itemAux)
-        }
-      }
-    }
+    const selectedStanding = standingAreas.filter((a) => selectedShapeIds.has(String(a.id)))
+    const selectedAux = auxElements.filter((a) => selectedShapeIds.has(String(a.id)))
+    const selectedStage = selectedShapeIds.has('STAGE') && stageConfig.position !== 'HIDDEN'
+      ? { ...stageConfig }
+      : null
 
     if (selectedSeats.length === 0 && selectedStanding.length === 0 && selectedAux.length === 0 && !selectedStage) {
       return
@@ -1564,11 +1673,11 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
 
     const labels = []
     if (selectedSeats.length) labels.push(`${selectedSeats.length} ghế`)
-    if (selectedStanding.length) labels.push(selectedStanding[0].name || 'Khối đứng')
-    if (selectedAux.length) labels.push(selectedAux[0].label || 'Vật thể')
+    if (selectedStanding.length) labels.push(selectedStanding.length > 1 ? `${selectedStanding.length} khu đứng` : (selectedStanding[0].name || 'Khối đứng'))
+    if (selectedAux.length) labels.push(selectedAux.length > 1 ? `${selectedAux.length} vật thể` : (selectedAux[0].label || 'Vật thể'))
     if (selectedStage) labels.push(selectedStage.label || 'Sân khấu')
     toast.success(`Đã sao chép: ${labels.join(', ')} (Ctrl+C)`)
-  }, [selectedIds, selectedShapeId, seats, standingAreas, auxElements, stageConfig, toast])
+  }, [selectedIds, selectedShapeIds, seats, standingAreas, auxElements, stageConfig, toast])
 
   const deleteCurrentSelection = useCallback(() => {
     let deletedCount = 0
@@ -1598,40 +1707,54 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
       }
     }
 
-    if (selectedShapeId) {
-      if (isAppendOnly && selectedShapeId === 'STAGE') {
-        toast.warning('Không thể xóa sân khấu trong chế độ bổ sung.')
-        return
-      }
-      if (isAppendOnly && existingStandingAreaIds.has(String(selectedShapeId))) {
-        toast.warning('Không thể xóa khu vực đứng cũ trong chế độ bổ sung.')
-        return
-      }
-      if (selectedShapeId === 'STAGE') {
-        setStageConfig((c) => ({ ...c, position: 'HIDDEN' }))
-        setSelectedShapeId(null)
-        deletedCount += 1
-      } else {
-        const isStanding = standingAreas.some((a) => String(a.id) === String(selectedShapeId))
-        if (isStanding) {
-          setStandingAreas((prev) => prev.filter((a) => String(a.id) !== String(selectedShapeId)))
-          setSelectedShapeId(null)
-          deletedCount += 1
+    if (selectedShapeIds.size > 0) {
+      const remainingShapeIds = new Set()
+
+      if (selectedShapeIds.has('STAGE')) {
+        if (isAppendOnly) {
+          toast.warning('Không thể xóa sân khấu trong chế độ bổ sung.')
+          remainingShapeIds.add('STAGE')
         } else {
-          const isAux = auxElements.some((a) => String(a.id) === String(selectedShapeId))
-          if (isAux) {
-            setAuxElements((prev) => prev.filter((a) => String(a.id) !== String(selectedShapeId)))
-            setSelectedShapeId(null)
-            deletedCount += 1
-          }
+          setStageConfig((c) => ({ ...c, position: 'HIDDEN' }))
+          deletedCount += 1
         }
       }
+
+      const standingToDelete = new Set()
+      standingAreas.forEach((a) => {
+        const idStr = String(a.id)
+        if (!selectedShapeIds.has(idStr)) return
+        if (isAppendOnly && existingStandingAreaIds.has(idStr)) {
+          remainingShapeIds.add(idStr)
+        } else {
+          standingToDelete.add(idStr)
+        }
+      })
+      if (isAppendOnly && standingAreas.some((a) => selectedShapeIds.has(String(a.id)) && existingStandingAreaIds.has(String(a.id)))) {
+        toast.warning('Không thể xóa khu vực đứng cũ trong chế độ bổ sung.')
+      }
+      if (standingToDelete.size > 0) {
+        setStandingAreas((prev) => prev.filter((a) => !standingToDelete.has(String(a.id))))
+        deletedCount += standingToDelete.size
+      }
+
+      const auxToDelete = new Set()
+      auxElements.forEach((a) => {
+        const idStr = String(a.id)
+        if (selectedShapeIds.has(idStr)) auxToDelete.add(idStr)
+      })
+      if (auxToDelete.size > 0) {
+        setAuxElements((prev) => prev.filter((a) => !auxToDelete.has(String(a.id))))
+        deletedCount += auxToDelete.size
+      }
+
+      setSelectedShapeIds(remainingShapeIds)
     }
 
     if (deletedCount > 0) {
       toast.success(`Đã xóa ${deletedCount} phần tử`)
     }
-  }, [selectedIds, selectedShapeId, standingAreas, auxElements, saveHistory, toast, isAppendOnly, existingSeatIds, existingStandingAreaIds])
+  }, [selectedIds, selectedShapeIds, standingAreas, auxElements, saveHistory, toast, isAppendOnly, existingSeatIds, existingStandingAreaIds])
 
   const cutSelected = useCallback(() => {
     copySelected()
@@ -1643,6 +1766,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
     saveHistory()
     const offset = 25
     let dupCount = 0
+    const newShapeSelection = new Set()
 
     if (selectedIds.size > 0) {
       const selectedSeats = seats.filter((s) => selectedIds.has(s.localId))
@@ -1657,8 +1781,11 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
       dupCount += newSeats.length
     }
 
-    if (selectedShapeId) {
-      if (selectedShapeId === 'STAGE') {
+    if (selectedShapeIds.size > 0) {
+      const newAuxBatch = []
+      const newStandingBatch = []
+
+      if (selectedShapeIds.has('STAGE')) {
         const newAux = {
           id: `aux-${newLocalId()}`,
           type: 'AUX_STAGE',
@@ -1669,44 +1796,54 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
           h: stageConfig.h || 60,
           rotation: stageConfig.rotation || 0,
         }
-        setAuxElements((prev) => [...prev, newAux])
-        setSelectedShapeId(newAux.id)
+        newAuxBatch.push(newAux)
+        newShapeSelection.add(newAux.id)
         dupCount += 1
-      } else {
-        const itemStanding = standingAreas.find((a) => String(a.id) === String(selectedShapeId))
-        if (itemStanding) {
-          const newStanding = {
-            ...itemStanding,
-            id: `std-${newLocalId()}`,
-            name: `${itemStanding.name} (Bản sao)`,
-            x: itemStanding.x + offset,
-            y: itemStanding.y + offset,
-          }
-          setStandingAreas((prev) => [...prev, newStanding])
-          setSelectedShapeId(newStanding.id)
-          dupCount += 1
-        } else {
-          const itemAux = auxElements.find((a) => String(a.id) === String(selectedShapeId))
-          if (itemAux) {
-            const newAux = {
-              ...itemAux,
-              id: `aux-${newLocalId()}`,
-              label: `${itemAux.label} (Bản sao)`,
-              x: itemAux.x + offset,
-              y: itemAux.y + offset,
-            }
-            setAuxElements((prev) => [...prev, newAux])
-            setSelectedShapeId(newAux.id)
-            dupCount += 1
-          }
+      }
+
+      standingAreas.forEach((itemStanding) => {
+        if (!selectedShapeIds.has(String(itemStanding.id))) return
+        const newStanding = {
+          ...itemStanding,
+          id: `std-${newLocalId()}`,
+          name: `${itemStanding.name} (Bản sao)`,
+          x: itemStanding.x + offset,
+          y: itemStanding.y + offset,
         }
+        newStandingBatch.push(newStanding)
+        newShapeSelection.add(newStanding.id)
+        dupCount += 1
+      })
+
+      auxElements.forEach((itemAux) => {
+        if (!selectedShapeIds.has(String(itemAux.id))) return
+        const newAux = {
+          ...itemAux,
+          id: `aux-${newLocalId()}`,
+          label: `${itemAux.label} (Bản sao)`,
+          x: itemAux.x + offset,
+          y: itemAux.y + offset,
+        }
+        newAuxBatch.push(newAux)
+        newShapeSelection.add(newAux.id)
+        dupCount += 1
+      })
+
+      if (newStandingBatch.length > 0) {
+        setStandingAreas((prev) => [...prev, ...newStandingBatch])
+      }
+      if (newAuxBatch.length > 0) {
+        setAuxElements((prev) => [...prev, ...newAuxBatch])
+      }
+      if (newShapeSelection.size > 0) {
+        setSelectedShapeIds(newShapeSelection)
       }
     }
 
     if (dupCount > 0) {
       toast.success(`Đã nhân bản ${dupCount} phần tử (Ctrl+D)`)
     }
-  }, [selectedIds, selectedShapeId, seats, standingAreas, auxElements, stageConfig, saveHistory, toast])
+  }, [selectedIds, selectedShapeIds, seats, standingAreas, auxElements, stageConfig, saveHistory, toast])
 
   const pasteCopied = useCallback(() => {
     if (!clipboardRef.current) return
@@ -1729,6 +1866,8 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
       pastedCount += newPastedSeats.length
     }
 
+    let pastedShapeIds = new Set()
+
     if (copiedStanding && copiedStanding.length > 0) {
       const newPastedStanding = copiedStanding.map((a) => ({
         ...a,
@@ -1738,9 +1877,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
         y: a.y + offset,
       }))
       setStandingAreas((prev) => [...prev, ...newPastedStanding])
-      if (newPastedStanding.length > 0) {
-        setSelectedShapeId(newPastedStanding[0].id)
-      }
+      newPastedStanding.forEach((a) => pastedShapeIds.add(a.id))
       pastedCount += newPastedStanding.length
     }
 
@@ -1753,9 +1890,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
         y: a.y + offset,
       }))
       setAuxElements((prev) => [...prev, ...newPastedAux])
-      if (newPastedAux.length > 0 && (!copiedStanding || copiedStanding.length === 0)) {
-        setSelectedShapeId(newPastedAux[0].id)
-      }
+      newPastedAux.forEach((a) => pastedShapeIds.add(a.id))
       pastedCount += newPastedAux.length
     }
 
@@ -1771,8 +1906,12 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
         rotation: copiedStage.rotation || 0,
       }
       setAuxElements((prev) => [...prev, newAux])
-      setSelectedShapeId(newAux.id)
+      pastedShapeIds.add(newAux.id)
       pastedCount += 1
+    }
+
+    if (pastedShapeIds.size > 0) {
+      setSelectedShapeIds(pastedShapeIds)
     }
 
     if (pastedCount > 0) {
@@ -1818,41 +1957,50 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
       )
     }
 
-    if (selectedShapeId) {
-      if (isAppendOnly && selectedShapeId === 'STAGE') {
-        toast.warning('Không thể di chuyển sân khấu trong chế độ bổ sung.')
-        return
+    if (selectedShapeIds.size > 0) {
+      if (selectedShapeIds.has('STAGE')) {
+        if (isAppendOnly) {
+          toast.warning('Không thể di chuyển sân khấu trong chế độ bổ sung.')
+        } else {
+          setStageConfig((c) => {
+            const bounds = getStageBounds(c) || { x: 300, y: 40, w: 240, h: 60 }
+            return {
+              ...c,
+              position: 'CUSTOM',
+              x: Math.max(0, bounds.x + dx),
+              y: Math.max(0, bounds.y + dy),
+              w: bounds.w,
+              h: bounds.h,
+            }
+          })
+        }
       }
-      if (isAppendOnly && existingStandingAreaIds.has(String(selectedShapeId))) {
-        toast.warning('Không thể di chuyển khu vực đứng cũ trong chế độ bổ sung.')
-        return
+
+      if (standingAreas.some((a) => selectedShapeIds.has(String(a.id)))) {
+        if (isAppendOnly && standingAreas.some((a) => selectedShapeIds.has(String(a.id)) && existingStandingAreaIds.has(String(a.id)))) {
+          toast.warning('Không thể di chuyển khu vực đứng cũ trong chế độ bổ sung.')
+        } else {
+          setStandingAreas((prev) =>
+            prev.map((a) =>
+              selectedShapeIds.has(String(a.id))
+                ? { ...a, x: Math.max(0, a.x + dx), y: Math.max(0, a.y + dy) }
+                : a,
+            ),
+          )
+        }
       }
-      if (selectedShapeId === 'STAGE') {
-        setStageConfig((c) => ({
-          ...c,
-          position: 'CUSTOM',
-          x: Math.max(0, (c.x ?? 300) + dx),
-          y: Math.max(0, (c.y ?? 40) + dy),
-        }))
-      } else if (standingAreas.some((a) => String(a.id) === String(selectedShapeId))) {
-        setStandingAreas((prev) =>
-          prev.map((a) =>
-            String(a.id) === String(selectedShapeId)
-              ? { ...a, x: Math.max(0, a.x + dx), y: Math.max(0, a.y + dy) }
-              : a,
-          ),
-        )
-      } else if (auxElements.some((a) => String(a.id) === String(selectedShapeId))) {
+
+      if (auxElements.some((a) => selectedShapeIds.has(String(a.id)))) {
         setAuxElements((prev) =>
           prev.map((a) =>
-            String(a.id) === String(selectedShapeId)
+            selectedShapeIds.has(String(a.id))
               ? { ...a, x: Math.max(0, a.x + dx), y: Math.max(0, a.y + dy) }
               : a,
           ),
         )
       }
     }
-  }, [selectedIds, selectedShapeId, standingAreas, auxElements, isAppendOnly, existingSeatIds, existingStandingAreaIds, toast])
+  }, [selectedIds, selectedShapeIds, standingAreas, auxElements, isAppendOnly, existingSeatIds, existingStandingAreaIds, toast])
 
   const addSeatBlock = useCallback((rows = 4, cols = 10) => {
     saveHistory()
@@ -2217,7 +2365,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
       }
 
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        if (selectedIds.size > 0 || selectedShapeId) {
+        if (selectedIds.size > 0 || selectedShapeIds.size > 0) {
           e.preventDefault()
           const step = e.shiftKey ? 10 : 2
           const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
@@ -2248,7 +2396,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
       }
 
       if (key === 'delete' || key === 'backspace' || e.code === 'Delete' || e.code === 'Backspace') {
-        if (selectedIds.size > 0 || selectedShapeId) {
+        if (selectedIds.size > 0 || selectedShapeIds.size > 0) {
           e.preventDefault()
           deleteCurrentSelection()
           return
@@ -2256,7 +2404,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
       }
       if (key === 'escape' || e.code === 'Escape') {
         setSelectedIds(new Set())
-        setSelectedShapeId(null)
+        setSelectedShapeIds(new Set())
         setRubberBand(null)
       }
       if (!isCtrl && !e.altKey) {
@@ -2636,10 +2784,45 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
     }
 
     if (tool === 'SELECT') {
-      if (!e.shiftKey) setSelectedIds(new Set())
+      if (!e.shiftKey) {
+        setSelectedIds(new Set())
+        setSelectedShapeIds(new Set())
+      }
       setRubberBand({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y })
-      setSelectedShapeId(null)
     }
+  }
+
+  function startGroupDrag(e) {
+    const pt = toSVGPoint(e)
+    const seatSnaps = {}
+    if (!isAppendOnly || !Array.from(selectedIds).some((id) => existingSeatIds.has(String(id)))) {
+      selectedIds.forEach((id) => {
+        const found = seatsRef.current.find((s) => s.localId === id)
+        if (found) seatSnaps[id] = { x: found.x, y: found.y }
+      })
+    }
+    const stageBounds = selectedShapeIds.has('STAGE') && !isAppendOnly ? getStageBounds(stageConfig) : null
+    const standingSnaps = {}
+    standingAreas.forEach((a) => {
+      if (selectedShapeIds.has(String(a.id)) && !(isAppendOnly && existingStandingAreaIds.has(String(a.id)))) {
+        standingSnaps[String(a.id)] = { x: a.x, y: a.y }
+      }
+    })
+    const auxSnaps = {}
+    auxElements.forEach((a) => {
+      if (selectedShapeIds.has(String(a.id))) {
+        auxSnaps[String(a.id)] = { x: a.x, y: a.y }
+      }
+    })
+    recordHistory()
+    setGroupDragState({
+      startPt: pt,
+      seats: seatSnaps,
+      stage: stageBounds ? { ...stageBounds } : null,
+      standing: standingSnaps,
+      aux: auxSnaps,
+      moved: false,
+    })
   }
 
   function handleStageMouseDown(e) {
@@ -2654,12 +2837,30 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
       e.stopPropagation()
       saveHistory()
       setStageConfig((c) => ({ ...c, position: 'HIDDEN' }))
-      if (selectedShapeId === 'STAGE') setSelectedShapeId(null)
+      setSelectedShapeIds((prev) => {
+        const next = new Set(prev)
+        next.delete('STAGE')
+        return next
+      })
       toast.success('Đã ẩn sân khấu')
       return
     }
     if (tool !== 'SELECT') return
     e.stopPropagation()
+    if (e.shiftKey) {
+      setSelectedShapeIds((prev) => {
+        const next = new Set(prev)
+        if (next.has('STAGE')) next.delete('STAGE')
+        else next.add('STAGE')
+        return next
+      })
+      setSidebarTab('STAGE')
+      return
+    }
+    if (selectedShapeIds.has('STAGE') && selectedIds.size + selectedShapeIds.size > 1) {
+      startGroupDrag(e)
+      return
+    }
     recordHistory()
     setSelectedShapeId('STAGE')
     setSelectedIds(new Set())
@@ -2708,6 +2909,21 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
     }
     if (tool !== 'SELECT') return
     e.stopPropagation()
+    const auxIdStr = String(aux.id)
+    if (e.shiftKey) {
+      setSelectedShapeIds((prev) => {
+        const next = new Set(prev)
+        if (next.has(auxIdStr)) next.delete(auxIdStr)
+        else next.add(auxIdStr)
+        return next
+      })
+      setSidebarTab('STAGE')
+      return
+    }
+    if (selectedShapeIds.has(auxIdStr) && selectedIds.size + selectedShapeIds.size > 1) {
+      startGroupDrag(e)
+      return
+    }
     saveHistory()
     setSelectedShapeId(aux.id)
     setSelectedIds(new Set())
@@ -2747,6 +2963,21 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
     }
     if (tool !== 'SELECT') return
     e.stopPropagation()
+    const areaIdStr = String(area.id)
+    if (e.shiftKey) {
+      setSelectedShapeIds((prev) => {
+        const next = new Set(prev)
+        if (next.has(areaIdStr)) next.delete(areaIdStr)
+        else next.add(areaIdStr)
+        return next
+      })
+      setSidebarTab('ZONES')
+      return
+    }
+    if (selectedShapeIds.has(areaIdStr) && selectedIds.size + selectedShapeIds.size > 1) {
+      startGroupDrag(e)
+      return
+    }
     saveHistory()
     setSelectedShapeId(area.id)
     setSelectedIds(new Set())
@@ -2846,6 +3077,10 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
         else next.add(seat.localId)
         setSelectedIds(next)
       } else {
+        if (next.has(seat.localId) && next.size + selectedShapeIds.size > 1 && selectedShapeIds.size > 0) {
+          startGroupDrag(e)
+          return
+        }
         if (!next.has(seat.localId)) {
           next = new Set([seat.localId])
           setSelectedIds(next)
@@ -2879,6 +3114,54 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
       return
     }
     const pt = toSVGPoint(e)
+
+    if (groupDragState) {
+      const dx = Math.round(pt.x - groupDragState.startPt.x)
+      const dy = Math.round(pt.y - groupDragState.startPt.y)
+      if (dx !== 0 || dy !== 0) {
+        if (!groupDragState.moved) {
+          setGroupDragState((prev) => (prev ? { ...prev, moved: true } : null))
+        }
+        if (Object.keys(groupDragState.seats).length > 0) {
+          setSeats((prev) =>
+            prev.map((s) =>
+              groupDragState.seats[s.localId]
+                ? { ...s, x: Math.max(0, groupDragState.seats[s.localId].x + dx), y: Math.max(0, groupDragState.seats[s.localId].y + dy) }
+                : s,
+            ),
+          )
+        }
+        if (groupDragState.stage) {
+          setStageConfig((c) => ({
+            ...c,
+            position: 'CUSTOM',
+            x: Math.max(0, groupDragState.stage.x + dx),
+            y: Math.max(0, groupDragState.stage.y + dy),
+            w: groupDragState.stage.w,
+            h: groupDragState.stage.h,
+          }))
+        }
+        if (Object.keys(groupDragState.standing).length > 0) {
+          setStandingAreas((prev) =>
+            prev.map((a) =>
+              groupDragState.standing[String(a.id)]
+                ? { ...a, x: Math.max(0, groupDragState.standing[String(a.id)].x + dx), y: Math.max(0, groupDragState.standing[String(a.id)].y + dy) }
+                : a,
+            ),
+          )
+        }
+        if (Object.keys(groupDragState.aux).length > 0) {
+          setAuxElements((prev) =>
+            prev.map((a) =>
+              groupDragState.aux[String(a.id)]
+                ? { ...a, x: Math.max(0, groupDragState.aux[String(a.id)].x + dx), y: Math.max(0, groupDragState.aux[String(a.id)].y + dy) }
+                : a,
+            ),
+          )
+        }
+      }
+      return
+    }
 
     if (draggingHandle) {
       if (draggingHandle.type === 'RESIZE') {
@@ -3190,6 +3473,13 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
     setDraggingStandingId(null)
     setDraggingHandle(null)
 
+    if (groupDragState) {
+      if (groupDragState.moved) {
+        saveHistory()
+      }
+      setGroupDragState(null)
+    }
+
     if (isDraggingSeats) {
       if (hasDraggedSeats) {
         saveHistory()
@@ -3204,12 +3494,41 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
     paintVisited.current = new Set()
 
     if (rubberBand) {
+      const box = {
+        x1: Math.min(rubberBand.x1, rubberBand.x2),
+        y1: Math.min(rubberBand.y1, rubberBand.y2),
+        x2: Math.max(rubberBand.x1, rubberBand.x2),
+        y2: Math.max(rubberBand.y1, rubberBand.y2),
+      }
       const inRect = seatsInRect(seats, rubberBand.x1, rubberBand.y1, rubberBand.x2, rubberBand.y2)
       setSelectedIds((prev) => {
         const next = new Set(prev)
         inRect.forEach((s) => next.add(s.localId))
         return next
       })
+
+      const hitShapeIds = []
+      const stageBounds = getStageBounds(stageConfig)
+      if (stageBounds && rectIntersects(box, stageBounds)) {
+        hitShapeIds.push('STAGE')
+      }
+      standingAreas.forEach((a) => {
+        if (rectIntersects(box, { x: a.x, y: a.y, w: a.w, h: a.h })) {
+          hitShapeIds.push(String(a.id))
+        }
+      })
+      auxElements.forEach((a) => {
+        if (rectIntersects(box, { x: a.x, y: a.y, w: a.w, h: a.h })) {
+          hitShapeIds.push(String(a.id))
+        }
+      })
+      if (hitShapeIds.length > 0) {
+        setSelectedShapeIds((prev) => {
+          const next = new Set(prev)
+          hitShapeIds.forEach((id) => next.add(id))
+          return next
+        })
+      }
       setRubberBand(null)
     }
   }
@@ -5595,6 +5914,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                   }
 
                   const isSelected = selectedShapeId === 'STAGE'
+                  const isStageHighlighted = selectedShapeIds.has('STAGE')
 
                   return (
                     <g
@@ -5605,6 +5925,10 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                       transform={stageConfig.rotation ? `rotate(${stageConfig.rotation}, ${x + w / 2}, ${y + h / 2})` : undefined}
                     >
                       {renderStageShapeBody(x, y, w, h, stageConfig.shape, stageConfig.color, stageConfig.label, stageConfig.position, isLightCanvas)}
+
+                      {isStageHighlighted && !isSelected && (
+                        <rect x={x} y={y} width={w} height={h} rx={12} fill="none" stroke="#3B82F6" strokeWidth={2} strokeDasharray="4 4" pointerEvents="none" />
+                      )}
 
                       {isSelected && (
                         <>
@@ -5635,6 +5959,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                 {/* Standing Areas (Vùng đứng không ghế & Khối hình) */}
                 {standingAreas.map((area) => {
                   const isSelected = String(selectedShapeId) === String(area.id)
+                  const isAreaHighlighted = selectedShapeIds.has(String(area.id))
                   const { id, name, capacity, color, x, y, w, h, rotation, shape = 'RECTANGLE' } = area
                   const fillColor = color || '#EF4444'
 
@@ -5709,42 +6034,44 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                         const rawName = isEnglish ? (translatePhrase(name, 'en') || name) : name
                         const title = rawName || (isEnglish ? 'Standing Area' : 'Vùng đứng')
                         const capText = isEnglish ? `Capacity: ${capacity || 0} people` : `Sức chứa: ${capacity || 0} người`
-                        const titleLen = Math.max(title.length, 1)
-                        const capLen = Math.max(capText.length, 1)
-                        const titleFontSize = Math.min(13, Math.max(9, Math.floor((w - 14) / (titleLen * 0.60))))
-                        const capFontSize = Math.min(11, Math.max(8, Math.floor((w - 14) / (capLen * 0.55))))
-                        const lineOffset = Math.min(13, Math.max(7, h * 0.18))
-                        const showCapacity = h >= 42
-
-                        return (
-                          <>
-                            <text
-                              x={centroid.x}
-                              y={showCapacity ? centroid.y - lineOffset : centroid.y + 4}
-                              textAnchor="middle"
-                              fill={isLightCanvas ? '#0F172A' : 'white'}
-                              fontSize={titleFontSize}
-                              fontWeight="bold"
-                              style={{ userSelect: 'none', pointerEvents: 'none' }}
-                            >
-                              {title}
-                            </text>
-                            {showCapacity && (
-                              <text
-                                x={centroid.x}
-                                y={centroid.y + lineOffset + (titleFontSize + capFontSize) * 0.22}
-                                textAnchor="middle"
-                                fill={isLightCanvas ? '#334155' : 'rgba(255,255,255,0.85)'}
-                                fontSize={capFontSize}
-                                fontWeight="600"
-                                style={{ userSelect: 'none', pointerEvents: 'none' }}
-                              >
-                                {capText}
-                              </text>
-                            )}
-                          </>
-                        )
+                        return renderStandingAreaLabel({
+                          x,
+                          y,
+                          w,
+                          h,
+                          shape,
+                          centroid,
+                          title,
+                          capText,
+                          isLight: isLightCanvas,
+                        })
                       })()}
+
+                      {isAreaHighlighted && !isSelected && (
+                        isTriangle ? (
+                          <polygon
+                            points={`${p0.x},${p0.y} ${p1.x},${p1.y} ${p2.x},${p2.y}`}
+                            fill="none"
+                            stroke="#3B82F6"
+                            strokeWidth={2}
+                            strokeDasharray="4 4"
+                            pointerEvents="none"
+                          />
+                        ) : (
+                          <rect
+                            x={x}
+                            y={y}
+                            width={w}
+                            height={h}
+                            rx={12}
+                            fill="none"
+                            stroke="#3B82F6"
+                            strokeWidth={2}
+                            strokeDasharray="4 4"
+                            pointerEvents="none"
+                          />
+                        )
+                      )}
 
                       {isSelected && (
                         <>
@@ -5939,6 +6266,10 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                     transform={a.rotation ? `rotate(${a.rotation}, ${a.x + a.w / 2}, ${a.y + a.h / 2})` : undefined}
                   >
                     {renderAuxElementBody(a.x, a.y, a.w, a.h, a.type, isEnglish ? (translatePhrase(a.label, 'en') || a.label) : a.label, isLightCanvas)}
+
+                    {selectedShapeIds.has(String(a.id)) && String(selectedShapeId) !== String(a.id) && (
+                      <rect x={a.x} y={a.y} width={a.w} height={a.h} fill="none" stroke="#3B82F6" strokeWidth={2} strokeDasharray="4 4" pointerEvents="none" />
+                    )}
 
                     {String(selectedShapeId) === String(a.id) && (
                       <>
@@ -6361,45 +6692,17 @@ export function SeatMapPreview({
                   />
                 )}
                 {/* Responsive text rendering so text never overflows the box */}
-                {(() => {
-                  const title = a.name || 'Vùng đứng'
-                  const capText = `Sức chứa: ${a.capacity || 0} người`
-                  const titleLen = Math.max(title.length, 1)
-                  const capLen = Math.max(capText.length, 1)
-                  const titleFontSize = Math.min(13, Math.max(9, Math.floor((a.w - 14) / (titleLen * 0.60))))
-                  const capFontSize = Math.min(11, Math.max(8, Math.floor((a.w - 14) / (capLen * 0.55))))
-                  const lineOffset = Math.min(13, Math.max(7, a.h * 0.18))
-                  const showCapacity = a.h >= 42
-
-                  return (
-                    <>
-                      <text
-                        x={cx}
-                        y={showCapacity ? cy - lineOffset : cy + 4}
-                        textAnchor="middle"
-                        fill={isLightPreview ? '#0F172A' : 'white'}
-                        fontSize={titleFontSize}
-                        fontWeight="800"
-                        style={{ userSelect: 'none', pointerEvents: 'none' }}
-                      >
-                        {title}
-                      </text>
-                      {showCapacity && (
-                        <text
-                          x={cx}
-                          y={cy + lineOffset + (titleFontSize + capFontSize) * 0.22}
-                          textAnchor="middle"
-                          fill={isLightPreview ? '#334155' : 'rgba(255,255,255,0.85)'}
-                          fontSize={capFontSize}
-                          fontWeight="700"
-                          style={{ userSelect: 'none', pointerEvents: 'none' }}
-                        >
-                          {capText}
-                        </text>
-                      )}
-                    </>
-                  )
-                })()}
+                {renderStandingAreaLabel({
+                  x: ax,
+                  y: ay,
+                  w: a.w,
+                  h: a.h,
+                  shape: a.shape || 'RECTANGLE',
+                  centroid: { x: cx, y: cy },
+                  title: a.name || 'Vùng đứng',
+                  capText: `Sức chứa: ${a.capacity || 0} người`,
+                  isLight: isLightPreview,
+                })}
               </g>
             )
           })}
