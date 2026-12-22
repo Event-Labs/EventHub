@@ -446,42 +446,46 @@ class SeatMapsRepository {
       );
       const newSeatMap = newMapRows[0];
 
-      // 3. Nhân bản seat_zones
+      // 3. Nhân bản seat_zones (bulk insert)
       const { rows: sourceZones } = await dbClient.query(
         `SELECT * FROM seat_zones WHERE seat_map_id = $1 ORDER BY sort_order ASC, created_at ASC`,
         [sourceSeatMapId],
       );
       const zoneIdMap = {};
-      for (const sz of sourceZones) {
+      if (sourceZones.length > 0) {
+        const zoneValues = [];
+        const zonePlaceholders = sourceZones.map((sz, idx) => {
+          const offset = idx * 4;
+          zoneValues.push(newSeatMap.id, sz.name, sz.color, sz.sort_order);
+          return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4})`;
+        });
         const { rows: newZoneRows } = await dbClient.query(
           `
           INSERT INTO seat_zones (seat_map_id, name, color, sort_order)
-          VALUES ($1, $2, $3, $4)
+          VALUES ${zonePlaceholders.join(', ')}
           RETURNING id
           `,
-          [newSeatMap.id, sz.name, sz.color, sz.sort_order],
+          zoneValues,
         );
-        zoneIdMap[sz.id] = newZoneRows[0].id;
+        sourceZones.forEach((sz, idx) => {
+          zoneIdMap[sz.id] = newZoneRows[idx].id;
+        });
       }
 
-      // 4. Nhân bản seats
+      // 4. Nhân bản seats (chunked bulk insert)
       const { rows: sourceSeats } = await dbClient.query(
         `SELECT * FROM seats WHERE seat_map_id = $1 ORDER BY y_position, x_position`,
         [sourceSeatMapId],
       );
       const seatIdMap = {};
-      for (const seat of sourceSeats) {
-        const newZoneId = seat.zone_id ? (zoneIdMap[seat.zone_id] || null) : null;
-        const { rows: newSeatRows } = await dbClient.query(
-          `
-          INSERT INTO seats (
-            seat_map_id, row_label, seat_number,
-            x_position, y_position, zone_id, is_disabled
-          )
-          VALUES ($1, $2, $3, $4, $5, $6, $7)
-          RETURNING id
-          `,
-          [
+      const SEAT_CHUNK_SIZE = 200;
+      for (let i = 0; i < sourceSeats.length; i += SEAT_CHUNK_SIZE) {
+        const chunk = sourceSeats.slice(i, i + SEAT_CHUNK_SIZE);
+        const seatValues = [];
+        const seatPlaceholders = chunk.map((seat, idx) => {
+          const newZoneId = seat.zone_id ? (zoneIdMap[seat.zone_id] || null) : null;
+          const offset = idx * 7;
+          seatValues.push(
             newSeatMap.id,
             seat.row_label,
             seat.seat_number,
@@ -489,9 +493,23 @@ class SeatMapsRepository {
             seat.y_position,
             newZoneId,
             Boolean(seat.is_disabled),
-          ],
+          );
+          return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7})`;
+        });
+        const { rows: newSeatRows } = await dbClient.query(
+          `
+          INSERT INTO seats (
+            seat_map_id, row_label, seat_number,
+            x_position, y_position, zone_id, is_disabled
+          )
+          VALUES ${seatPlaceholders.join(', ')}
+          RETURNING id
+          `,
+          seatValues,
         );
-        seatIdMap[seat.id] = newSeatRows[0].id;
+        chunk.forEach((seat, idx) => {
+          seatIdMap[seat.id] = newSeatRows[idx].id;
+        });
       }
 
       if (shouldManageTx) await dbClient.query('COMMIT');
