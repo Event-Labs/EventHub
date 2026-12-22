@@ -562,7 +562,10 @@ class OrganizerEventsService {
   }
 
   async resolveOrganizerId(userId) {
-    const organizer = await this.getActiveOrganizerProfile(userId);
+    const organizer = await organizerEventsRepository.findOrganizerByUserId(userId);
+    if (!organizer) {
+      throw new AppError('Organizer profile not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    }
     return organizer.id;
   }
 
@@ -701,12 +704,10 @@ class OrganizerEventsService {
       throw new AppError('Sự kiện đang bị đình chỉ bởi Quản trị viên, không thể chỉnh sửa.', 403, ErrorCodes.SUSPENDED_BY_ADMIN);
     }
 
-    // 3. Check financial orders and tickets
-    const finSummary = await organizerEventsRepository.getEventFinancialSummary(eventId);
-    const hasFinancialOrders = Number(finSummary.paid_orders_count || 0) > 0 || Number(finSummary.issued_tickets_count || 0) > 0;
-
-    // 4. Classify changes if Event is PUBLISHED or APPROVED
+    // 3 & 4. Classify changes if Event is PUBLISHED or APPROVED
     if (currentEvent.status === 'PUBLISHED' || currentEvent.status === 'APPROVED') {
+      const finSummary = await organizerEventsRepository.getEventFinancialSummary(eventId);
+      const hasFinancialOrders = Number(finSummary.paid_orders_count || 0) > 0 || Number(finSummary.issued_tickets_count || 0) > 0;
       const { changeClass, changes } = classifyEventChanges(currentEvent, data, { hasFinancialOrders });
 
       // Critical Change check (Section 4.5, AC-UE-04, AC-UE-10)
@@ -855,9 +856,6 @@ class OrganizerEventsService {
       }
     }
 
-    const { context, permissions } = await this.getEditContext(eventId);
-    this.assertNotTimeLocked(permissions);
-
     const eventFields = { version: Number(currentEvent.version || 1) + 1 };
     [
       'title',
@@ -903,22 +901,23 @@ class OrganizerEventsService {
       }
     }
 
+    let latestSessions = currentEvent.sessions || [];
+
     if (Array.isArray(data.sessions)) {
       assertNoOverlappingSessions(data.sessions);
-      const existing = await organizerEventsRepository.findEventById(eventId, organizerId);
-      const existingSessions = existing?.sessions || [];
-      const existingIds = new Set(existingSessions.map((s) => s.id));
+      const existingSessions = currentEvent.sessions || [];
+      const existingSessionMap = new Map(existingSessions.map((s) => [s.id, s]));
       const payloadIds = new Set(data.sessions.filter((s) => s.id).map((s) => s.id));
 
-      for (const session of existingSessions) {
-        if (!payloadIds.has(session.id)) {
-          await organizerEventsRepository.deleteSession(session.id, eventId);
-        }
+      const sessionsToDelete = existingSessions.filter((session) => !payloadIds.has(session.id));
+      if (sessionsToDelete.length) {
+        await Promise.all(
+          sessionsToDelete.map((session) => organizerEventsRepository.deleteSession(session.id, eventId)),
+        );
       }
 
       // Cache bản sao sơ đồ ghế riêng cho sự kiện: các session trong cùng sự kiện dùng chung một bản sao (Requirement 1)
       const resolvedSeatMapCache = new Map();
-
       for (const session of data.sessions) {
         if (session.seat_map_id) {
           if (resolvedSeatMapCache.has(session.seat_map_id)) {
@@ -940,67 +939,110 @@ class OrganizerEventsService {
             }
           }
         }
+      }
 
-        const existingSession = session.id ? existingSessions.find((item) => item.id === session.id) : null;
+      const toTimeMs = (val) => (val ? new Date(val).getTime() : 0);
+      const isSameText = (a, b) => String(a || '') === String(b || '');
+
+      const sessionEntries = data.sessions.map((session) => {
+        const existingSession = session.id ? existingSessionMap.get(session.id) || null : null;
         const isNewOrChangedStartTime =
           !existingSession ||
-          new Date(existingSession.start_time).getTime() !== new Date(session.start_time).getTime() ||
-          new Date(existingSession.checkin_start_time || 0).getTime() !== new Date(session.checkin_start_time || 0).getTime();
+          toTimeMs(existingSession.start_time) !== toTimeMs(session.start_time) ||
+          toTimeMs(existingSession.checkin_start_time) !== toTimeMs(session.checkin_start_time);
 
         assertValidSessionTimes(session.start_time, session.end_time, isNewOrChangedStartTime, session.checkin_start_time);
         assertValidDirectSaleTimes(session.direct_sale_start_time, session.direct_sale_end_time);
-        await this.assertVenueAccessible(organizerId, session.venue_id);
-        await this.assertNoVenueOrSeatMapConflict({
-          venueId: session.venue_id,
-          seatMapId: session.seat_map_id || null,
-          startTime: session.start_time,
-          endTime: session.end_time,
-          excludeEventId: eventId,
-        });
 
-        const sessionData = {
-          session_name: session.session_name,
-          start_time: session.start_time,
-          end_time: session.end_time,
-          venue_id: session.venue_id,
-          seat_map_id: session.seat_map_id || null,
-          checkin_start_time: session.checkin_start_time || null,
-          direct_sale_start_time: session.direct_sale_start_time || null,
-          direct_sale_end_time: session.direct_sale_end_time || null,
-        };
-
-        let savedSession;
-        if (session.id && existingIds.has(session.id)) {
-          savedSession = await organizerEventsRepository.updateSession(session.id, eventId, sessionData);
-        } else {
-          savedSession = await organizerEventsRepository.createSession(eventId, sessionData);
+        if (!session.venue_id) {
+          throw new AppError('venue_id is required', 400, ErrorCodes.INVALID_INPUT);
         }
 
-        // Tự động khởi tạo session_seats cho session mới/cập nhật sơ đồ (Requirement 2)
-        if (savedSession?.id && savedSession.seat_map_id) {
-          await eventsRepository.ensureSessionSeats(savedSession.id);
-        }
+        const hasChanged =
+          !existingSession ||
+          !isSameText(existingSession.session_name, session.session_name) ||
+          toTimeMs(existingSession.start_time) !== toTimeMs(session.start_time) ||
+          toTimeMs(existingSession.end_time) !== toTimeMs(session.end_time) ||
+          !isSameText(existingSession.venue_id, session.venue_id) ||
+          !isSameText(existingSession.seat_map_id, session.seat_map_id) ||
+          toTimeMs(existingSession.checkin_start_time) !== toTimeMs(session.checkin_start_time) ||
+          toTimeMs(existingSession.direct_sale_start_time) !== toTimeMs(session.direct_sale_start_time) ||
+          toTimeMs(existingSession.direct_sale_end_time) !== toTimeMs(session.direct_sale_end_time);
+
+        const needsSeatSync = Boolean(
+          session.seat_map_id &&
+          (!existingSession || !isSameText(existingSession.seat_map_id, session.seat_map_id)),
+        );
+
+        return { session, existingSession, hasChanged, needsSeatSync };
+      });
+
+      const uniqueVenueIds = [...new Set(data.sessions.map((s) => s.venue_id).filter(Boolean))];
+      await Promise.all(uniqueVenueIds.map((venueId) => this.assertVenueAccessible(organizerId, venueId)));
+
+      await Promise.all(
+        sessionEntries
+          .filter((entry) => entry.hasChanged)
+          .map((entry) =>
+            this.assertNoVenueOrSeatMapConflict({
+              venueId: entry.session.venue_id,
+              seatMapId: entry.session.seat_map_id || null,
+              startTime: entry.session.start_time,
+              endTime: entry.session.end_time,
+              excludeEventId: eventId,
+            }),
+          ),
+      );
+
+      const savedSessions = await Promise.all(
+        sessionEntries.map(async (entry) => {
+          if (!entry.hasChanged) return entry.existingSession;
+          const { session, existingSession } = entry;
+          const sessionData = {
+            session_name: session.session_name,
+            start_time: session.start_time,
+            end_time: session.end_time,
+            venue_id: session.venue_id,
+            seat_map_id: session.seat_map_id || null,
+            checkin_start_time: session.checkin_start_time || null,
+            direct_sale_start_time: session.direct_sale_start_time || null,
+            direct_sale_end_time: session.direct_sale_end_time || null,
+          };
+
+          if (existingSession) {
+            return organizerEventsRepository.updateSession(session.id, eventId, sessionData);
+          }
+          return organizerEventsRepository.createSession(eventId, sessionData);
+        }),
+      );
+
+      // Tự động khởi tạo session_seats cho session mới/cập nhật sơ đồ (Requirement 2)
+      const seatSyncIds = savedSessions
+        .filter((saved, idx) => saved?.id && saved.seat_map_id && sessionEntries[idx].needsSeatSync)
+        .map((saved) => saved.id);
+      if (seatSyncIds.length) {
+        await Promise.all(seatSyncIds.map((id) => eventsRepository.ensureSessionSeats(id)));
       }
 
-      await organizerEventsRepository.syncEventTimesFromSessions(eventId);
+      if (sessionsToDelete.length > 0 || sessionEntries.some((entry) => entry.hasChanged)) {
+        await organizerEventsRepository.syncEventTimesFromSessions(eventId);
+      }
+      latestSessions = savedSessions.filter(Boolean);
     }
 
     if (Array.isArray(data.ticket_types)) {
-      const fullEvent = await organizerEventsRepository.findEventById(eventId, organizerId);
-      const sessions = fullEvent?.sessions || [];
-      const sessionIds = sessions.map((s) => s.id);
-      const existingTickets = fullEvent?.ticket_types || [];
+      const sessionIdSet = new Set(latestSessions.map((s) => String(s.id)));
+      const existingTickets = (currentEvent.ticket_types || []).filter((tt) =>
+        sessionIdSet.has(String(tt.event_session_id)),
+      );
+      const existingTicketKeySet = new Set(
+        existingTickets.map((tt) => `${tt.event_session_id}:${tt.id}`),
+      );
       const payloadIds = new Set(data.ticket_types.filter((tt) => tt.id).map((tt) => tt.id));
 
-      for (const existing of existingTickets) {
-        if (!payloadIds.has(existing.id)) {
-          await organizerEventsRepository.deleteTicketType(existing.id, existing.event_session_id);
-        }
-      }
-
-      for (const tt of data.ticket_types) {
+      const ticketTasks = data.ticket_types.map((tt) => {
         const sessionId = tt.event_session_id || tt.session_id;
-        if (!sessionId || !sessionIds.includes(sessionId)) {
+        if (!sessionId || !sessionIdSet.has(String(sessionId))) {
           throw new AppError('Invalid session for ticket type', 400, ErrorCodes.INVALID_INPUT);
         }
 
@@ -1014,27 +1056,40 @@ class OrganizerEventsService {
           throw new AppError('Ticket quantity must be > 0', 400, ErrorCodes.INVALID_INPUT);
         }
 
-        const ttData = {
-          name: tt.name,
-          description: tt.description,
-          price: tt.price,
-          quantity: tt.quantity,
-          max_per_order: tt.max_per_order,
-          sale_start: tt.sale_start,
-          sale_end: tt.sale_end,
-          is_seated: tt.is_seated,
+        return {
+          id: tt.id,
+          sessionId,
+          ttData: {
+            name: tt.name,
+            description: tt.description,
+            price: tt.price,
+            quantity: tt.quantity,
+            max_per_order: tt.max_per_order,
+            sale_start: tt.sale_start,
+            sale_end: tt.sale_end,
+            is_seated: tt.is_seated,
+          },
         };
+      });
 
-        if (tt.id) {
-          const existing = await organizerEventsRepository.findTicketType(sessionId, tt.id);
-          if (existing) {
-            await organizerEventsRepository.updateTicketType(tt.id, sessionId, ttData);
-          } else {
-            await organizerEventsRepository.createTicketType(sessionId, ttData);
-          }
-        } else {
-          await organizerEventsRepository.createTicketType(sessionId, ttData);
-        }
+      const ticketsToDelete = existingTickets.filter((existing) => !payloadIds.has(existing.id));
+      if (ticketsToDelete.length) {
+        await Promise.all(
+          ticketsToDelete.map((existing) =>
+            organizerEventsRepository.deleteTicketType(existing.id, existing.event_session_id),
+          ),
+        );
+      }
+
+      if (ticketTasks.length) {
+        await Promise.all(
+          ticketTasks.map(({ id, sessionId, ttData }) => {
+            if (id && existingTicketKeySet.has(`${sessionId}:${id}`)) {
+              return organizerEventsRepository.updateTicketType(id, sessionId, ttData);
+            }
+            return organizerEventsRepository.createTicketType(sessionId, ttData);
+          }),
+        );
       }
     }
 
@@ -1395,12 +1450,10 @@ class OrganizerEventsService {
 
   async assignZoneTicketTypes(userId, eventId, sessionId, payload) {
     const organizerId = await this.resolveOrganizerId(userId);
-    await this.assertOwnsEvent(organizerId, eventId);
-    const { permissions } = await this.getEditContext(eventId);
-    this.assertNotTimeLocked(permissions);
+    const event = await this.assertOwnsEvent(organizerId, eventId);
     await this.assertSessionMutableForDirectEdit(eventId, sessionId);
 
-    const session = await organizerEventsRepository.findSession(eventId, sessionId);
+    const session = (event.sessions || []).find((s) => String(s.id) === String(sessionId));
     if (!session) {
       throw new AppError('Session not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
@@ -1420,12 +1473,17 @@ class OrganizerEventsService {
       throw new AppError('Zone assignments are required', 400, ErrorCodes.INVALID_INPUT);
     }
 
+    const validTicketTypeIds = new Set(
+      (event.ticket_types || [])
+        .filter((tt) => String(tt.event_session_id) === String(sessionId))
+        .map((tt) => String(tt.id)),
+    );
+
     for (const item of assignments) {
       if (!item.zone_id || !item.ticket_type_id) {
         throw new AppError('Each assignment needs zone_id and ticket_type_id', 400, ErrorCodes.INVALID_INPUT);
       }
-      const tt = await organizerEventsRepository.findTicketType(sessionId, item.ticket_type_id);
-      if (!tt) {
+      if (!validTicketTypeIds.has(String(item.ticket_type_id))) {
         throw new AppError('Invalid ticket type for session', 400, ErrorCodes.INVALID_INPUT);
       }
     }
