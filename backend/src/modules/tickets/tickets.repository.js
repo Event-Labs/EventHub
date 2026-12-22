@@ -550,7 +550,7 @@ class TicketsRepository {
       return 'INVALID_ORDER';
     }
 
-    if (lockedTicket.session_status === 'POSTPONED' && lockedTicket.has_pending_reschedule_response) {
+    if (lockedTicket.has_pending_reschedule_response) {
       return 'TICKET_RESCHEDULE_PENDING';
     }
 
@@ -1046,19 +1046,32 @@ class TicketsRepository {
         throw new AppError('Không thể cập nhật trạng thái vé', 500, ErrorCodes.INTERNAL_SERVER_ERROR);
       }
 
-      // 5. Release seat if assigned (only if seat belongs to this order)
+      // 5. Release seat if assigned (only if seat belongs to this order and session's current seat_map)
       const seatIdToRelease = lockedTicket.session_seat_id || ticket.session_seat_id;
       if (seatIdToRelease) {
-        // Lock seat FOR UPDATE and release
         await client.query(
           `
-          UPDATE session_seats
+          UPDATE session_seats ss
           SET status = 'AVAILABLE', order_id = NULL
-          WHERE id = $1 AND order_id = $2
+          FROM event_sessions es, seats s
+          WHERE ss.id = $1
+            AND ss.order_id = $2
+            AND es.id = ss.event_session_id
+            AND s.id = ss.seat_id
+            AND es.status <> 'CANCELLED'
+            AND (es.seat_map_id IS NULL OR s.seat_map_id = es.seat_map_id)
           `,
           [seatIdToRelease, ticket.order_id],
         );
       }
+
+      // 5b. Resolve any PENDING reschedule response for this cancelled free ticket
+      await client.query(
+        `UPDATE event_reschedule_ticket_responses
+         SET response_status = 'CANCELLED', updated_at = NOW()
+         WHERE ticket_id = $1 AND response_status = 'PENDING'`,
+        [ticket.id],
+      );
 
       // 6. Check if any non-cancelled tickets remain in this order
       const { rows: [countRow] } = await client.query(
@@ -1078,6 +1091,10 @@ class TicketsRepository {
           [ticket.order_id],
         );
         finalOrderStatus = 'CANCELLED';
+        if (lockedOrder.promo_code_id) {
+          const ordersRepository = require('../orders/orders.repository');
+          await ordersRepository.revertPromoCodeUsageForOrder(ticket.order_id, client);
+        }
       }
 
       // 7. Append audit trail to orders

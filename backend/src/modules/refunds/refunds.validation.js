@@ -98,13 +98,33 @@ const processRefundSchema = z
 
 const refundQuerySchema = z.object({
   status: z
-    .enum(['ALL', 'PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED', 'REJECTED', 'REFUNDED', 'FAILED', 'DISPUTED'])
+    .enum([
+      'ALL',
+      'PENDING',
+      'APPROVED',
+      'AWAITING_BANK_INFO',
+      'PROCESSING',
+      'REFUND_PROCESSING',
+      'SUBMITTED',
+      'RECONCILING',
+      'REJECTED',
+      'REFUNDED',
+      'FAILED',
+      'DISPUTED',
+    ])
     .optional()
     .default('ALL'),
   eventId: z.string().uuid().optional().nullable(),
   keyword: z.string().trim().optional().nullable(),
   startDate: z.string().optional().nullable(),
   endDate: z.string().optional().nullable(),
+});
+
+const batchProcessRefundSchema = z.object({
+  refund_ids: z.array(z.string().uuid()).min(1, 'Vui lòng chọn ít nhất một yêu cầu hoàn tiền.').max(50, 'Tối đa 50 yêu cầu mỗi lần xử lý hàng loạt.'),
+  action: z.enum(['APPROVE']).optional().default('APPROVE'),
+  refund_method: z.enum(['PAYOS']).optional().default('PAYOS'),
+  organizer_note: z.string().trim().max(500).optional().nullable(),
 });
 
 const uuidParamSchema = z.object({
@@ -117,5 +137,6 @@ module.exports = {
   requestRefundSchema,
   processRefundSchema,
   refundQuerySchema,
+  batchProcessRefundSchema,
   uuidParamSchema,
 };

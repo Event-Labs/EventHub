@@ -53,6 +53,13 @@ function startNotificationScheduler() {
       } catch (error) {
         logger.error('Reschedule deadline scheduler failed:', error);
       }
+
+      try {
+        const paymentAuditService = require('../organizer-payments/paymentAudit.service');
+        await paymentAuditService.processNotificationOutboxBatch(20);
+      } catch (error) {
+        logger.error('Payment security outbox retry failed:', error);
+      }
     } finally {
       isRunning = false;
     }

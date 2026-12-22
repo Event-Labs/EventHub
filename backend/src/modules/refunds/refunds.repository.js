@@ -34,6 +34,16 @@ const REFUND_SELECT = `
   rr.refund_origin,
   rr.gateway_refund_ref,
   rr.failure_code,
+  rr.reconcile_note,
+  rr.active_payout_attempt_number,
+  rr.active_payout_reference_id,
+  rr.active_payout_idempotency_key,
+  rr.active_payout_provider_id,
+  rr.active_payout_status,
+  rr.payout_snapshot,
+  rr.reconcile_attempts,
+  rr.next_reconcile_at,
+  rr.needs_manual_review,
   rr.retry_count,
   rr.audit_trail,
   rr.requested_at,
@@ -86,7 +96,7 @@ const REFUND_JOINS = `
   LEFT JOIN order_items oi ON oi.id = t.order_item_id
   LEFT JOIN ticket_types tt ON tt.id = COALESCE(t.ticket_type_id, oi.ticket_type_id)
   LEFT JOIN event_sessions es ON es.id = COALESCE(t.event_session_id, tt.event_session_id)
-  JOIN users u_cust ON u_cust.id = rr.customer_id
+  LEFT JOIN users u_cust ON u_cust.id = rr.customer_id
   LEFT JOIN users u_proc ON u_proc.id = rr.processed_by_id
 `;
 
@@ -174,12 +184,26 @@ class RefundsRepository {
       FROM refund_requests
       WHERE ($1::uuid IS NULL OR order_id = $1)
         AND ($2::uuid IS NULL OR ticket_id = $2 OR ticket_id IS NULL)
-        AND status IN ('PENDING', 'APPROVED', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED', 'REFUNDED')
+        AND status IN ('PENDING', 'APPROVED', 'AWAITING_BANK_INFO', 'PROCESSING', 'REFUND_PROCESSING', 'SUBMITTED', 'RECONCILING', 'REFUNDED')
       LIMIT 1
       `,
       [orderId || null, ticketId || null],
     );
     return rows[0] || null;
+  }
+
+  async sumOpenRefundAmountsForOrder(orderId, excludeRefundId = null, client = db) {
+    const { rows: [row] } = await client.query(
+      `
+      SELECT COALESCE(SUM(refund_amount), 0)::numeric AS open_sum
+      FROM refund_requests
+      WHERE order_id = $1
+        AND ($2::uuid IS NULL OR id <> $2)
+        AND status NOT IN ('REJECTED', 'FAILED', 'REFUNDED')
+      `,
+      [orderId, excludeRefundId || null],
+    );
+    return Number(row?.open_sum || 0);
   }
 
   async findByGatewayOrTransactionRef({ payoutId = null, referenceId = null, txRef = null, refundId = null } = {}, client = db, forUpdate = false) {
@@ -500,6 +524,7 @@ class RefundsRepository {
     if (updates.organizer_transaction_ref !== undefined) addSet('organizer_transaction_ref', updates.organizer_transaction_ref);
     if (updates.gateway_refund_ref !== undefined) addSet('gateway_refund_ref', updates.gateway_refund_ref);
     if (updates.failure_code !== undefined) addSet('failure_code', updates.failure_code);
+    if (updates.reconcile_note !== undefined) addSet('reconcile_note', updates.reconcile_note);
     if (updates.retry_count !== undefined) addSet('retry_count', updates.retry_count);
     if (updates.audit_trail !== undefined) addSet('audit_trail', JSON.stringify(updates.audit_trail), '::jsonb');
     if (updates.processed_by_id !== undefined) addSet('processed_by_id', updates.processed_by_id);

@@ -132,7 +132,7 @@ export function OrganizerRefundDetailPage() {
     staleTime: 60 * 1000,
   })
   const paymentChannel = paymentChannelQuery.data
-  const isPayOSConnected = Boolean(paymentChannel?.client_id && paymentChannel?.is_active !== false)
+  const isPayOSConnected = Boolean(paymentChannel?.client_id && paymentChannel?.status === 'ACTIVE')
 
   // Proof upload state
   const [proofFile, setProofFile] = useState(null)
@@ -232,11 +232,16 @@ export function OrganizerRefundDetailPage() {
 
   const isPending = item?.status === 'PENDING'
   const isFailed = item?.status === 'FAILED'
+  const isReconciling = item?.status === 'RECONCILING'
   const isApprovedOrProcessing =
-    item?.status === 'APPROVED' || item?.status === 'PROCESSING' || item?.status === 'REFUND_PROCESSING'
+    item?.status === 'APPROVED' ||
+    item?.status === 'AWAITING_BANK_INFO' ||
+    item?.status === 'PROCESSING' ||
+    item?.status === 'REFUND_PROCESSING'
   const isPayosInProgress =
-    (item?.status === 'PROCESSING' || item?.status === 'REFUND_PROCESSING') &&
-    Boolean(item?.gateway_refund_ref || item?.execution_mode === 'PAYOS_AUTO')
+    isReconciling ||
+    ((item?.status === 'PROCESSING' || item?.status === 'REFUND_PROCESSING') &&
+      Boolean(item?.gateway_refund_ref || item?.execution_mode === 'PAYOS_AUTO'))
   const canProcess = isPending || isFailed || isApprovedOrProcessing
 
   // Copy helper
@@ -641,10 +646,10 @@ export function OrganizerRefundDetailPage() {
 
                   {/* Option B: REJECT */}
                   <div
-                    onClick={() => setDecision('REJECT')}
-                    className={`cursor-pointer rounded-xl border p-4 transition-all flex items-start gap-3.5 ${decision === 'REJECT'
+                    onClick={() => { if (!isPayosInProgress) setDecision('REJECT') }}
+                    className={`rounded-xl border p-4 transition-all flex items-start gap-3.5 ${isPayosInProgress ? 'opacity-50 cursor-not-allowed border-white/10 bg-[#141e36]' : 'cursor-pointer ' + (decision === 'REJECT'
                       ? 'border-red-500 bg-red-500/10 ring-2 ring-red-500 shadow-lg shadow-red-500/10 [html.light_&]:bg-red-50/80 [html.light_&]:border-red-500 [html.light_&]:ring-red-500'
-                      : 'border-white/10 bg-[#141e36] hover:border-white/20 [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/90 [html.light_&]:hover:border-[#C99A47] [html.light_&]:hover:bg-[#F5EBDD]/40'
+                      : 'border-white/10 bg-[#141e36] hover:border-white/20 [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/90 [html.light_&]:hover:border-[#C99A47] [html.light_&]:hover:bg-[#F5EBDD]/40')
                       }`}
                   >
                     <div
@@ -728,10 +733,10 @@ export function OrganizerRefundDetailPage() {
 
                     {/* OPTION 2: Manual Bank Transfer */}
                     <div
-                      onClick={() => setRefundMethod('MANUAL_BANK_TRANSFER')}
-                      className={`relative flex flex-col justify-between p-4 rounded-xl border cursor-pointer transition-all ${refundMethod === 'MANUAL_BANK_TRANSFER'
+                      onClick={() => { if (!isPayosInProgress) setRefundMethod('MANUAL_BANK_TRANSFER') }}
+                      className={`relative flex flex-col justify-between p-4 rounded-xl border transition-all ${isPayosInProgress ? 'opacity-50 cursor-not-allowed border-white/10 bg-[#141e36]' : 'cursor-pointer ' + (refundMethod === 'MANUAL_BANK_TRANSFER'
                         ? 'border-amber-400 bg-amber-400/10 shadow-lg shadow-amber-400/10 ring-2 ring-amber-400 [html.light_&]:border-amber-500 [html.light_&]:bg-amber-50/80 [html.light_&]:ring-amber-500'
-                        : 'border-white/10 bg-[#141e36] hover:border-white/25 [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/90 [html.light_&]:hover:border-[#C99A47] [html.light_&]:hover:bg-[#F5EBDD]/40'
+                        : 'border-white/10 bg-[#141e36] hover:border-white/25 [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/90 [html.light_&]:hover:border-[#C99A47] [html.light_&]:hover:bg-[#F5EBDD]/40')
                         }`}
                     >
                       <div className="space-y-2">
@@ -846,6 +851,17 @@ export function OrganizerRefundDetailPage() {
                             </div>
                           )}
 
+                          {isPayosInProgress && (
+                            <div className="mb-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-200 [html.light_&]:border-amber-400 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-900">
+                              <p className="font-bold">
+                                Giao dịch hoàn tiền đang được đối soát với đơn vị thanh toán. Vui lòng không thực hiện lại giao dịch để tránh phát sinh chuyển tiền trùng.
+                              </p>
+                              {item?.reconcile_note && (
+                                <p className="mt-1 opacity-90">{item.reconcile_note}</p>
+                              )}
+                            </div>
+                          )}
+
                           {/* Submit PayOS / Sync PayOS CTA */}
                           <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
                             {isPayosInProgress && (
@@ -871,7 +887,7 @@ export function OrganizerRefundDetailPage() {
                                   Đang kết nối cổng PayOS...
                                 </>
                               ) : isPayosInProgress ? (
-                                'Đang chờ PayOS xác nhận'
+                                'Đang đối soát / chờ PayOS xác nhận'
                               ) : (
                                 'Thực hiện hoàn tiền qua PayOS'
                               )}
@@ -1183,7 +1199,7 @@ export function OrganizerRefundDetailPage() {
                             </button>
                             <button
                               type="button"
-                              disabled={!transactionRef.trim() || !isConfirmed || processMutation.isPending || isUploadingProof}
+                              disabled={isPayosInProgress || !transactionRef.trim() || !isConfirmed || processMutation.isPending || isUploadingProof}
                               onClick={handleManualSubmit}
                               className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-6 py-3 text-xs font-black text-slate-950 shadow-lg shadow-amber-400/20 hover:bg-amber-300 transition disabled:opacity-50"
                             >
@@ -1256,7 +1272,7 @@ export function OrganizerRefundDetailPage() {
                   <div className="flex items-center justify-end pt-2 border-t border-white/5 [html.light_&]:border-slate-200">
                     <button
                       type="button"
-                      disabled={!organizerNote.trim() || processMutation.isPending}
+                      disabled={isPayosInProgress || !organizerNote.trim() || processMutation.isPending}
                       onClick={handleRejectSubmit}
                       className="inline-flex items-center justify-center rounded-xl bg-red-500 px-6 py-3 text-xs font-black text-white hover:bg-red-400 transition disabled:opacity-50 shadow-lg shadow-red-500/20"
                     >

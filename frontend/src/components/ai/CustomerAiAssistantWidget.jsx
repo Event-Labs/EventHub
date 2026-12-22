@@ -61,6 +61,48 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
   const toast = useToast();
   const isEnglish = sessionLocale === 'en';
   const [tick, setTick] = useState(0);
+  const [cancelledEventIds, setCancelledEventIds] = useState(() => new Set());
+  const [allHoldsCancelled, setAllHoldsCancelled] = useState(false);
+  const [cancelledHoldKeys, setCancelledHoldKeys] = useState(() => {
+    try {
+      const stored = JSON.parse(window.sessionStorage.getItem(CANCELLED_AI_HOLDS_STORAGE_KEY) || '[]');
+      return new Set(Array.isArray(stored) ? stored : []);
+    } catch {
+      return new Set();
+    }
+  });
+
+  useEffect(() => {
+    const handleBookingDraftCleared = (event) => {
+      const eventId = event.detail?.eventId;
+      if (event.detail?.reason === 'cancelled' && eventId) {
+        setCancelledEventIds((current) => new Set(current).add(String(eventId)));
+        const holdExpiresAt = event.detail?.holdExpiresAt;
+        if (holdExpiresAt) {
+          const holdKey = `${eventId}:${holdExpiresAt}`;
+          let stored = [];
+          try {
+            const parsed = JSON.parse(window.sessionStorage.getItem(CANCELLED_AI_HOLDS_STORAGE_KEY) || '[]');
+            if (Array.isArray(parsed)) stored = parsed;
+          } catch { }
+          const updated = new Set(stored).add(holdKey);
+          try {
+            window.sessionStorage.setItem(CANCELLED_AI_HOLDS_STORAGE_KEY, JSON.stringify([...updated]));
+          } catch (error) {
+            console.warn('Could not persist cancelled AI booking hold:', error);
+          }
+          setCancelledHoldKeys(updated);
+        }
+      } else if (event.detail?.reason === 'cancelled' && !eventId) {
+        setAllHoldsCancelled(true);
+      }
+    };
+
+    window.addEventListener('eventhub-booking-draft-cleared', handleBookingDraftCleared);
+    return () => {
+      window.removeEventListener('eventhub-booking-draft-cleared', handleBookingDraftCleared);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => setTick((v) => v + 1), 1000);
@@ -83,6 +125,10 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
   if (lastIndex < content.length) {
     parts.push({ type: 'text', text: content.substring(lastIndex) });
   }
+
+  const safeDecode = (value) => {
+    try { return decodeURIComponent(value || '').trim(); } catch { return String(value || '').trim(); }
+  };
 
   // Navigation handler for BOOKING action
   const handleBookingNavigate = async (args) => {
@@ -160,9 +206,6 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
     ] = args || [];
     if (!eventId) return;
     const quantity = parseInt(quantityStr, 10) || 1;
-    const safeDecode = (str) => {
-      try { return decodeURIComponent(str || '').trim(); } catch { return String(str || '').trim(); }
-    };
     const buyerPhone = safeDecode(buyerPhoneEnc);
     const buyerName = safeDecode(buyerNameEnc);
     const buyerEmail = safeDecode(buyerEmailEnc);
@@ -280,8 +323,8 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
       if (hasSeatMap) {
         navigate('/booking/seats', { state: { cart } });
       } else {
-        // Sự kiện không có chỗ ngồi -> Chuyển thẳng đến trang xác nhận vé
-        navigate('/booking/review', { state: { cart } });
+        const hasCompleteBuyerInfo = Boolean(buyerName && buyerEmail && buyerPhone);
+        navigate(hasCompleteBuyerInfo ? '/booking/review' : '/booking/attendees', { state: { cart } });
       }
     } catch (err) {
       console.error('Failed to prepare booking cart, falling back to event page:', err);
@@ -309,13 +352,13 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
         email: (proposal.buyer?.email || '').trim(),
         phone: (proposal.buyer?.phone || '').trim(),
       };
-      if ((!effectiveBuyer.name || !effectiveBuyer.email) && isAuthenticated()) {
+      if ((!effectiveBuyer.name || !effectiveBuyer.email || !effectiveBuyer.phone) && isAuthenticated()) {
         try {
           const profile = await getProfile();
           effectiveBuyer = {
-            name: effectiveBuyer.name || profile?.full_name || '',
-            email: effectiveBuyer.email || profile?.email || '',
-            phone: effectiveBuyer.phone || profile?.phone || '',
+            name: effectiveBuyer.name || String(profile?.full_name || '').trim(),
+            email: effectiveBuyer.email || String(profile?.email || '').trim(),
+            phone: effectiveBuyer.phone || String(profile?.phone || '').trim(),
           };
         } catch {}
       }
@@ -406,7 +449,10 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
       }
       saveBookingDraft(cart, 'ai-assistant');
 
-      if (proposal.requireAttendeeInfo && !proposal.isAttendeesComplete) {
+      const hasCompleteBuyerInfo = Boolean(
+        effectiveBuyer.name.trim() && effectiveBuyer.email.trim() && effectiveBuyer.phone.trim()
+      );
+      if (!hasCompleteBuyerInfo || (proposal.requireAttendeeInfo && !proposal.isAttendeesComplete)) {
         navigate('/booking/attendees', { state: { cart } });
       } else {
         navigate('/booking/review', { state: { cart } });
@@ -455,17 +501,20 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
   // Auto-navigation for PREFILL_BOOKING action
   const prefillAction = parts.find(p => p.type === 'action' && p.action === 'PREFILL_BOOKING');
   const prefillKey = prefillAction ? prefillAction.args.join(',') : null;
+  const hasCompletePrefillBuyerInfo = Boolean(
+    prefillAction && [4, 5, 6].every((index) => safeDecode(prefillAction.args[index]))
+  );
   const hasPrefilled = useRef(false);
 
   useEffect(() => {
-    if (prefillAction && !hasPrefilled.current) {
+    if (prefillAction && hasCompletePrefillBuyerInfo && !hasPrefilled.current) {
       hasPrefilled.current = true;
       const timer = setTimeout(() => {
         handlePrefillNavigate(prefillAction.args);
       }, 1200);
       return () => clearTimeout(timer);
     }
-  }, [prefillKey]);
+  }, [prefillKey, hasCompletePrefillBuyerInfo]);
 
   // Handle CLEAR_BOOKING action to instantly clear holds and dismiss active hold floating bar
   const clearAction = parts.find(p => p.type === 'action' && p.action === 'CLEAR_BOOKING');
@@ -473,7 +522,7 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
     if (clearAction) {
       const targetEventId = clearAction.args?.[0] || null;
       try {
-        clearBookingDraft(targetEventId);
+        clearBookingDraft(targetEventId, { reason: 'cancelled' });
         clearBookingDraft(); // Unconditionally clear active draft too
         window.sessionStorage.removeItem('eventhub-booking-draft');
         window.dispatchEvent(new CustomEvent('eventhub-booking-draft-cleared', { detail: { eventId: targetEventId } }));
@@ -512,11 +561,19 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
           if (!proposal) return null;
 
           const proposalSecondsLeft = proposal.holdExpiresAt ? secondsLeft(proposal.holdExpiresAt) : 0;
-          const isProposalExpired = proposal.holdExpiresAt ? proposalSecondsLeft <= 0 : false;
+          const holdKey = proposal.holdExpiresAt ? `${proposal.eventId}:${proposal.holdExpiresAt}` : null;
+          const isProposalCancelled = allHoldsCancelled ||
+            cancelledEventIds.has(String(proposal.eventId)) ||
+            Boolean(holdKey && cancelledHoldKeys.has(holdKey));
+          const isProposalExpired = !isProposalCancelled && proposal.holdExpiresAt ? proposalSecondsLeft <= 0 : false;
           const seatsList = proposal.seats || [];
           const hasSeatList = seatsList.length > 0;
           const attendeeCount = (proposal.attendees || []).length;
           const isComplete = proposal.isAttendeesComplete;
+          const hasBuyerInfo = ['name', 'email', 'phone'].every(
+            (field) => typeof proposal.buyer?.[field] === 'string' && proposal.buyer[field].trim()
+          );
+          const hasMissingBookingInfo = !hasBuyerInfo || (proposal.requireAttendeeInfo && !isComplete);
 
           return (
             <div key={i} data-no-translate className="mt-3 overflow-hidden rounded-2xl border border-slate-700/60 bg-[#111728]/95 p-4 sm:p-5 text-white shadow-xl backdrop-blur-md transition-all">
@@ -528,11 +585,15 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
                   </span>
                 </div>
                 <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                  isProposalExpired
+                  isProposalCancelled
+                    ? 'text-slate-400 bg-slate-800/60 border-slate-600/50'
+                    : isProposalExpired
                     ? 'text-rose-400 bg-rose-950/40 border-rose-500/40'
                     : 'text-[#E6C17A] bg-[#C99A47]/10 border-[#C99A47]/30'
                 }`}>
-                  {isProposalExpired
+                  {isProposalCancelled
+                    ? (isEnglish ? 'Hold cancelled' : 'Đã hủy giữ chỗ')
+                    : isProposalExpired
                     ? (isEnglish ? 'Hold time expired' : 'Đã hết hạn giữ vé')
                     : proposal.holdExpiresAt
                       ? (isEnglish ? `Holding (${formatCountdown(proposalSecondsLeft)})` : `Giữ chỗ (${formatCountdown(proposalSecondsLeft)})`)
@@ -677,13 +738,17 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
                 )}
 
                 {/* Hold Expiration Notice if expired */}
-                {isProposalExpired && (
+                {(isProposalExpired || isProposalCancelled) && (
                   <div className="rounded-lg bg-rose-950/40 border border-rose-500/30 p-2.5 text-[11px] text-rose-300 leading-relaxed flex items-center gap-2">
                     <AlertCircle className="size-4 shrink-0 text-rose-400" />
                     <span>
-                      {isEnglish 
-                        ? 'Ticket hold time (15 minutes) for this suggestion has expired. Please chat to select tickets again.' 
-                        : 'Thời gian giữ vé (15 phút) cho đề xuất này đã hết hạn. Vui lòng chat để chọn lại vé mới.'}
+                      {isProposalCancelled
+                        ? (isEnglish
+                          ? 'This ticket hold was cancelled. Please chat again to create a new proposal.'
+                          : 'Đề xuất giữ chỗ này đã bị hủy. Vui lòng nhắn lại để tạo đề xuất mới.')
+                        : (isEnglish
+                          ? 'Ticket hold time (15 minutes) for this suggestion has expired. Please chat to select tickets again.'
+                          : 'Thời gian giữ vé (15 phút) cho đề xuất này đã hết hạn. Vui lòng chat để chọn lại vé mới.')}
                     </span>
                   </div>
                 )}
@@ -701,18 +766,23 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
               <div className="mt-4 space-y-2.5">
                 <button
                   type="button"
+                  disabled={isProposalExpired || isProposalCancelled}
                   onClick={() => handleProposalConfirm(proposal)}
-                  className={`w-full rounded-xl py-2.5 px-4 text-xs font-bold transition-all active:scale-[0.98] cursor-pointer shadow-md flex items-center justify-center ${
-                    isProposalExpired
+                  className={`w-full rounded-xl py-2.5 px-4 text-xs font-bold transition-all active:scale-[0.98] cursor-pointer shadow-md flex items-center justify-center disabled:cursor-not-allowed disabled:opacity-60 ${
+                    isProposalExpired || isProposalCancelled
                       ? 'bg-rose-900/60 hover:bg-rose-800/80 text-rose-200 border border-rose-500/30'
                       : 'hover:brightness-110'
                   }`}
-                  style={isProposalExpired ? undefined : { background: 'linear-gradient(135deg, #C99A47, #E6C17A)', color: '#0D1B2A' }}
+                  style={isProposalExpired || isProposalCancelled ? undefined : { background: 'linear-gradient(135deg, #C99A47, #E6C17A)', color: '#0D1B2A' }}
                 >
                   <span>
-                    {isProposalExpired 
+                    {isProposalCancelled
+                      ? (isEnglish ? 'Hold cancelled' : 'Đã hủy giữ chỗ')
+                      : isProposalExpired
                       ? (isEnglish ? 'Hold time has expired' : 'Thời gian giữ vé đã hết hạn') 
-                      : (isEnglish ? 'Confirm & Proceed to Payment' : 'Xác nhận & Đi tới Thanh toán')}
+                      : hasMissingBookingInfo
+                        ? (isEnglish ? 'Complete required information' : 'Bổ sung thông tin bắt buộc')
+                        : (isEnglish ? 'Confirm & Proceed to Payment' : 'Xác nhận & Đi tới Thanh toán')}
                   </span>
                 </button>
 
@@ -721,7 +791,8 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
                     <button
                       type="button"
                       onClick={() => handleProposalManualSeat(proposal)}
-                      className="hover:text-[#E6C17A] underline transition-colors cursor-pointer"
+                      disabled={isProposalExpired || isProposalCancelled}
+                      className="hover:text-[#E6C17A] underline transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {isEnglish ? 'I want to pick seats on map' : 'Tôi muốn tự chọn trên sơ đồ'}
                     </button>
@@ -749,7 +820,7 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
                     type="button"
                     onClick={() => {
                       try {
-                        clearBookingDraft(proposal?.eventId);
+                        clearBookingDraft(proposal?.eventId, { reason: 'cancelled' });
                         window.sessionStorage.removeItem('eventhub-booking-draft');
                         window.dispatchEvent(new CustomEvent('eventhub-booking-draft-cleared', { detail: { eventId: proposal?.eventId } }));
                         if (isAuthenticated()) {
@@ -792,6 +863,7 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
 
         if (part.action === 'PREFILL_BOOKING') {
           const isSeatBooking = content.toLowerCase().includes('ghế') || content.toLowerCase().includes('sơ đồ') || content.toLowerCase().includes('seat');
+          const hasBuyerInfo = [4, 5, 6].every((index) => safeDecode(part.args[index]));
           return (
             <button
               key={i}
@@ -802,7 +874,11 @@ function ActionMessage({ content, navigate, setInput, onSendMessage, sessionLoca
               style={{ background: 'linear-gradient(135deg, #C99A47, #E6C17A)', color: '#0D1B2A' }}
             >
               <span>
-                {isSeatBooking 
+                {!hasBuyerInfo
+                  ? (isSeatBooking
+                    ? (isEnglish ? 'Continue to choose seats and complete information' : 'Tiếp tục chọn ghế và bổ sung thông tin')
+                    : (isEnglish ? 'Enter buyer information' : 'Nhập thông tin người mua'))
+                  : isSeatBooking
                   ? (isEnglish ? 'Click here to choose seats on seat map' : 'Nhấn vào đây để chọn ghế trên sơ đồ')
                   : (isEnglish ? 'Click here to review & confirm tickets' : 'Nhấn vào đây để xem lại & xác nhận vé')}
               </span>
@@ -827,6 +903,10 @@ function getActiveSessionStorageKey(userKey) {
   return userKey ? `${ACTIVE_SESSION_STORAGE_KEY_PREFIX}${userKey}` : null;
 }
 
+function hasUserMessages(session) {
+  return Array.isArray(session?.messages) && session.messages.some((message) => message.role === 'user');
+}
+
 const DEFAULT_GREETING_VI = `Xin chào bạn! Mình là Eve – Trợ lý AI của EventHub.
 
 Eve luôn sẵn sàng hỗ trợ bạn tìm kiếm sự kiện, tra cứu giá vé, đặt chỗ nhanh và giải đáp thắc mắc. Hôm nay bạn đang quan tâm đến sự kiện nào nè?`;
@@ -839,6 +919,8 @@ const DEFAULT_GREETING = {
   role: 'assistant',
   content: DEFAULT_GREETING_VI
 };
+
+const CANCELLED_AI_HOLDS_STORAGE_KEY = 'eventhub_ai_cancelled_holds';
 
 function getSessionLocale(session) {
   if (session?.locale === 'en' || session?.locale === 'vi') return session.locale;
@@ -931,6 +1013,7 @@ export function CustomerAiAssistantWidget({ enabled = true }) {
   const handleSendMessageRef = useRef(null);
   const abortControllerRef = useRef(null);
   const textareaRef = useRef(null);
+  const discardedSessionIdsRef = useRef(new Set());
 
   // Synchronize isTypingRef with isTyping state
   useEffect(() => {
@@ -1172,6 +1255,8 @@ export function CustomerAiAssistantWidget({ enabled = true }) {
 
   // When userKey changes (e.g. account switch), reload sessions for that specific user and sync with Database
   useEffect(() => {
+    discardedSessionIdsRef.current.clear();
+
     if (!userKey || !isAuthenticated()) {
       setSessions([createNewSession(isEnglish)]);
       setActiveSessionId(null);
@@ -1188,7 +1273,11 @@ export function CustomerAiAssistantWidget({ enabled = true }) {
     getAiChatSessions()
       .then(async (dbSessions) => {
         if (!isMounted) return;
-        const safeDbSessions = Array.isArray(dbSessions) ? dbSessions.map(ensureGreeting) : [];
+        const safeDbSessions = Array.isArray(dbSessions)
+          ? dbSessions
+            .filter((session) => !discardedSessionIdsRef.current.has(session.id))
+            .map(ensureGreeting)
+          : [];
         const dbSessionIds = new Set(safeDbSessions.map((s) => s.id));
 
         // Find any local cached sessions that are not in the DB yet
@@ -1299,29 +1388,59 @@ export function CustomerAiAssistantWidget({ enabled = true }) {
             ]
           };
           setSessions((prev) => prev.map((s) => (s.id === currentActive.id ? updated : s)));
-          saveAiChatSession(updated).catch(() => {});
         } else {
           // Existing session with messages: DO NOT alter it! Keep it 100% intact!
           // Switch to a new chat session in the new language as requested by user
           const newSession = createNewSession(isEnglish);
           setSessions((prev) => [newSession, ...prev]);
           setActiveSessionId(newSession.id);
-          saveAiChatSession(newSession).catch(() => {});
         }
       }
     }
   }, [language, isEnglish, sessions, activeSessionId]);
 
+  const discardUntouchedSession = (sessionId) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session || hasUserMessages(session)) return false;
+
+    discardedSessionIdsRef.current.add(sessionId);
+    setSessions((prev) => prev.filter((item) => item.id !== sessionId));
+    deleteAiChatSession(sessionId).catch((error) => {
+      console.warn('[CustomerAiAssistantWidget] Failed to delete unused chat session:', error);
+    });
+    return true;
+  };
+
+  const handleOpenChat = () => {
+    if (!sessions.some((session) => session.id === activeSessionId)) {
+      const session = sessions[0] || createNewSession(isEnglish);
+      if (sessions.length === 0) setSessions([session]);
+      setActiveSessionId(session.id);
+    }
+    setIsOpen(true);
+  };
+
+  const handleCloseChat = () => {
+    if (activeSession) {
+      const wasDiscarded = discardUntouchedSession(activeSession.id);
+      if (wasDiscarded) setActiveSessionId(null);
+    }
+    setIsOpen(false);
+  };
+
   const handleCreateNewChat = () => {
+    if (activeSession) discardUntouchedSession(activeSession.id);
     const newSession = createNewSession(isEnglish);
     setSessions((prev) => [newSession, ...prev]);
     setActiveSessionId(newSession.id);
     setShowHistoryDrawer(false);
     setInput('');
-    saveAiChatSession(newSession).catch(() => {});
   };
 
   const handleSelectSession = (sessionId) => {
+    if (sessionId !== activeSessionId && activeSession) {
+      discardUntouchedSession(activeSession.id);
+    }
     setActiveSessionId(sessionId);
     setShowHistoryDrawer(false);
   };
@@ -1334,7 +1453,6 @@ export function CustomerAiAssistantWidget({ enabled = true }) {
       const fresh = createNewSession(isEnglish);
       setSessions([fresh]);
       setActiveSessionId(fresh.id);
-      saveAiChatSession(fresh).catch(() => {});
     } else {
       setSessions(updated);
       if (activeSessionId === sessionId) {
@@ -1500,7 +1618,7 @@ export function CustomerAiAssistantWidget({ enabled = true }) {
   return (
     <>
       <button
-        onClick={() => setIsOpen(true)}
+        onClick={handleOpenChat}
         className={`fixed bottom-[76px] right-4 sm:bottom-6 sm:right-6 z-40 grid size-12 sm:size-14 place-items-center rounded-full bg-gradient-to-r from-primary to-indigo-500 text-white shadow-lg shadow-primary/20 transition-all hover:scale-105 hover:shadow-xl ${isOpen ? 'scale-0 opacity-0' : 'scale-100 opacity-100'}`}
         aria-label={isEnglish ? "Open AI assistant" : "Mở trợ lý AI"}
       >
@@ -1551,7 +1669,7 @@ export function CustomerAiAssistantWidget({ enabled = true }) {
           </div>
 
           <button
-            onClick={() => setIsOpen(false)}
+            onClick={handleCloseChat}
             className="grid size-9 min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] place-items-center rounded-full text-slate-400 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
             title={isEnglish ? "Close" : "Đóng"}
           >

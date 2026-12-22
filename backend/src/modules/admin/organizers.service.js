@@ -95,7 +95,7 @@ class AdminOrganizersService {
             const dec = fieldCrypto.decrypt(channel.bank_account_number, id, 'bank_account_number', { allowLegacy: true });
             masked = fieldCrypto.maskTail(dec);
           } catch {
-            masked = fieldCrypto.maskTail(channel.bank_account_number);
+            masked = '****';
           }
         }
         return {

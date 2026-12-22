@@ -79,7 +79,6 @@ async function run() {
           await client.query('COMMIT');
         } catch (txErr) {
           await client.query('ROLLBACK');
-          client.release();
           throw txErr;
         } finally {
           client.release();

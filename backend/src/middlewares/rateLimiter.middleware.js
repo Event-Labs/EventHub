@@ -87,6 +87,7 @@ function createDistributedRateLimiter({
     ipPoolMultiplier = 5, // Higher threshold for shared office/NAT IPs
     message = 'Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau giây lát.',
     keyGenerator = null,
+    failMode = 'open', // 'open' | 'closed' (use 'closed' for sensitive OTP/financial actions in production)
 }) {
     return async (req, res, next) => {
         const allowPerfBypass =
@@ -155,7 +156,11 @@ function createDistributedRateLimiter({
 
             return next();
         } catch (err) {
-            // Fail open to avoid blocking legitimate users on Redis glitch
+            if (failMode === 'closed' && process.env.NODE_ENV === 'production') {
+                return res.status(503).json(
+                    ApiResponse.error('Hệ thống bảo mật đang tạm bận. Vui lòng thử lại sau giây lát.', 503, 'RATE_LIMITER_UNAVAILABLE')
+                );
+            }
             return next();
         }
     };
@@ -207,12 +212,66 @@ const checkoutRateLimiter = createDistributedRateLimiter({
     message: 'Quá nhiều yêu cầu tạo đơn hàng. Vui lòng kiểm tra lại đơn hàng hiện có.',
 });
 
+const paymentSettingsWriteLimiter = createDistributedRateLimiter({
+    action: 'payment_settings_write',
+    windowMs: 60000,
+    max: parseInt(process.env.RATE_LIMIT_PAYMENT_WRITE_MAX || '6', 10),
+    failMode: 'closed',
+    message: 'Bạn đã gửi quá nhiều yêu cầu cập nhật cài đặt thanh toán. Vui lòng thử lại sau 1 phút.',
+});
+
+const paymentConnectionTestLimiter = createDistributedRateLimiter({
+    action: 'payment_connection_test',
+    windowMs: 60000,
+    max: parseInt(process.env.RATE_LIMIT_PAYMENT_TEST_MAX || '8', 10),
+    failMode: 'closed',
+    message: 'Bạn đã gửi quá nhiều yêu cầu kiểm tra kết nối PayOS. Vui lòng thử lại sau 1 phút.',
+});
+
+const sensitiveOtpRequestLimiter = createDistributedRateLimiter({
+    action: 'sensitive_otp_request',
+    windowMs: 60000,
+    max: parseInt(process.env.RATE_LIMIT_SENSITIVE_OTP_REQ_MAX || '3', 10),
+    failMode: 'closed',
+    message: 'Bạn đã yêu cầu mã OTP quá nhiều lần. Vui lòng đợi 1 phút trước khi gửi lại.',
+});
+
+const sensitiveOtpVerifyLimiter = createDistributedRateLimiter({
+    action: 'sensitive_otp_verify',
+    windowMs: 60000,
+    max: parseInt(process.env.RATE_LIMIT_SENSITIVE_OTP_VERIFY_MAX || '6', 10),
+    failMode: 'closed',
+    message: 'Bạn đã thử xác thực mã OTP quá nhiều lần. Vui lòng thử lại sau.',
+});
+
+const refundActionLimiter = createDistributedRateLimiter({
+    action: 'refund_action',
+    windowMs: 60000,
+    max: parseInt(process.env.RATE_LIMIT_REFUND_ACTION_MAX || '15', 10),
+    failMode: 'closed',
+    message: 'Bạn đã gửi quá nhiều yêu cầu xử lý hoàn tiền. Vui lòng thử lại sau giây lát.',
+});
+
+const refundBankUpdateLimiter = createDistributedRateLimiter({
+    action: 'refund_bank_update',
+    windowMs: 60000,
+    max: parseInt(process.env.RATE_LIMIT_REFUND_BANK_MAX || '6', 10),
+    failMode: 'closed',
+    message: 'Bạn đã cập nhật thông tin ngân hàng hoàn tiền quá nhiều lần. Vui lòng thử lại sau.',
+});
+
 createRateLimiter.createRateLimiter = createRateLimiter;
 createRateLimiter.createDistributedRateLimiter = createDistributedRateLimiter;
 createRateLimiter.holdSeatsRateLimiter = holdSeatsRateLimiter;
 createRateLimiter.releaseSeatHoldsRateLimiter = releaseSeatHoldsRateLimiter;
 createRateLimiter.checkAvailabilityRateLimiter = checkAvailabilityRateLimiter;
 createRateLimiter.checkoutRateLimiter = checkoutRateLimiter;
+createRateLimiter.paymentSettingsWriteLimiter = paymentSettingsWriteLimiter;
+createRateLimiter.paymentConnectionTestLimiter = paymentConnectionTestLimiter;
+createRateLimiter.sensitiveOtpRequestLimiter = sensitiveOtpRequestLimiter;
+createRateLimiter.sensitiveOtpVerifyLimiter = sensitiveOtpVerifyLimiter;
+createRateLimiter.refundActionLimiter = refundActionLimiter;
+createRateLimiter.refundBankUpdateLimiter = refundBankUpdateLimiter;
 createRateLimiter.default = createRateLimiter;
 
 module.exports = createRateLimiter;

@@ -708,7 +708,7 @@ const client = new Proxy(memoryEngine, {
         } catch (err) {
           if (isQuotaOrConnectionError(err)) {
             switchToFallback(err.message);
-            if (typeof target[prop] === 'function') {
+            if (useMemoryFallback && typeof target[prop] === 'function') {
               return target[prop](...args);
             }
           }

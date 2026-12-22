@@ -6,6 +6,7 @@ const {
   requestRefundSchema,
   processRefundSchema,
   refundQuerySchema,
+  batchProcessRefundSchema,
   uuidParamSchema,
 } = require('./refunds.validation');
 
@@ -112,21 +113,11 @@ class RefundsController {
 
   batchProcessRefunds = async (req, res, next) => {
     try {
-      const { refund_ids, action = 'APPROVE', refund_method = 'PAYOS', organizer_note } = req.body || {};
-      if (!Array.isArray(refund_ids) || refund_ids.length === 0) {
-        throw new AppError('Vui lòng chọn ít nhất một yêu cầu hoàn tiền để xử lý.', 400, ErrorCodes.INVALID_INPUT);
-      }
-      if (refund_method !== 'PAYOS') {
-        throw new AppError(
-          'Xử lý hàng loạt chỉ hỗ trợ phương thức "Hoàn tiền tự động qua PayOS". Với hình thức chuyển khoản thủ công, Ban tổ chức vui lòng xử lý từng yêu cầu để nhập mã giao dịch và tải lên biên lai đối soát theo đúng quy định.',
-          400,
-          ErrorCodes.INVALID_INPUT,
-        );
-      }
+      const payload = batchProcessRefundSchema.parse(req.body || {});
       const data = await refundsService.batchProcessRefundsByOrganizer(
         req.user.sub,
-        refund_ids,
-        { action, refund_method: 'PAYOS', organizer_note },
+        payload.refund_ids,
+        { action: payload.action, refund_method: payload.refund_method, organizer_note: payload.organizer_note },
         req.user.sub,
         getUserRole(req.user),
       );

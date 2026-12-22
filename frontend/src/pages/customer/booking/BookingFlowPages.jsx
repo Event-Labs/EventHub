@@ -1089,10 +1089,20 @@ export function BookingSeatsPage() {
     setResettingSelection(true)
     try {
       if (hasActiveSeatHold(displayCart)) {
+        const holdExpiresAt = displayCart.holdExpiresAt || displayCart.hold_expires_at || null
         await releaseSeatHolds({
           event_id: displayCart.eventId,
           session_seat_ids: displayCart.items.flatMap((item) => item.sessionSeatIds || []),
         })
+        if (holdExpiresAt) {
+          window.dispatchEvent(new CustomEvent('eventhub-booking-draft-cleared', {
+            detail: {
+              eventId: displayCart.eventId,
+              holdExpiresAt,
+              reason: 'cancelled',
+            },
+          }))
+        }
       }
 
       const resetCart = {
@@ -2661,7 +2671,7 @@ export function BookingPaymentPage() {
     if (!orderId) return
     try {
       await cancelOrder(orderId)
-      clearBookingDraft(cart?.eventId || cart?.eventSlug)
+      clearBookingDraft(cart?.eventId || cart?.eventSlug, { reason: 'cancelled' })
       toast.success(isEnglish ? 'Booking cancelled.' : 'Đã hủy đặt vé.')
     } catch (err) {
       if (err?.response?.status === 404) {
@@ -3404,7 +3414,7 @@ function OrderCard({
               }
 
               setCancelOpen(false)
-              clearBookingDraft(cart?.eventId || cart?.eventSlug)
+              clearBookingDraft(cart?.eventId || cart?.eventSlug, { reason: 'cancelled' })
               const returnPath = cart?.eventSlug
                 ? `/events/${cart.eventSlug}`
                 : cart?.eventId

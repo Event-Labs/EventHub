@@ -132,7 +132,7 @@ function getScanVisualState(scan, isEnglish) {
   }
 }
 
-const RECENT_SCANS_PAGE_SIZE = 5
+const RECENT_SCANS_PAGE_SIZE = 3
 
 function mapHistoryItemToScan(it) {
   return {
@@ -157,6 +157,28 @@ function mapHistoryItemToScan(it) {
     checked_in_at: it.checked_in_at || null,
     scanned_at: it.scanned_at,
   }
+}
+
+function isValidQrBoxPts(pts) {
+  if (!Array.isArray(pts) || pts.length !== 8) return false
+  let minX = 1000
+  let maxX = 0
+  let minY = 1000
+  let maxY = 0
+  for (let i = 0; i < 4; i += 1) {
+    const x = Number(pts[i * 2])
+    const y = Number(pts[i * 2 + 1])
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1000 || y < 0 || y > 1000) {
+      return false
+    }
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+  }
+  const w = maxX - minX
+  const h = maxY - minY
+  return w >= 25 && h >= 25 && w <= 960 && h <= 960
 }
 
 function DeviceLiveConsoleContent({
@@ -194,6 +216,7 @@ function DeviceLiveConsoleContent({
   const [qrDetectedState, setQrDetectedState] = useState(null) // null | { ok: boolean }
 
   // Live scanned ticket state
+  const openedAtMsRef = useRef(Date.now())
   const [lastScan, setLastScan] = useState(null)
   const [recentScans, setRecentScans] = useState([])
   const [recentScansPage, setRecentScansPage] = useState(1)
@@ -264,7 +287,7 @@ function DeviceLiveConsoleContent({
       const poly = polyRef.current
       const target = qrBoxTargetRef.current
       const now = Date.now()
-      const fresh = target && Array.isArray(target.pts) && target.pts.length === 8 && now - target.ts <= 1500
+      const fresh = target && isValidQrBoxPts(target.pts) && now - target.ts <= 600
 
       if (poly && fresh) {
         if (!qrBoxVisRef.current) {
@@ -277,8 +300,10 @@ function DeviceLiveConsoleContent({
         for (let i = 0; i < 4; i += 1) {
           const tx = target.pts[i * 2]
           const ty = target.pts[i * 2 + 1]
-          cur[i * 2] += (tx - cur[i * 2]) * 0.38
-          cur[i * 2 + 1] += (ty - cur[i * 2 + 1]) * 0.38
+          const gx = tx - cur[i * 2]
+          const gy = ty - cur[i * 2 + 1]
+          cur[i * 2] = Math.abs(gx) < 0.8 ? tx : cur[i * 2] + gx * 0.54
+          cur[i * 2 + 1] = Math.abs(gy) < 0.8 ? ty : cur[i * 2 + 1] + gy * 0.54
           const dx = h ? 1000 - cur[i * 2] : cur[i * 2]
           const dy = v ? 1000 - cur[i * 2 + 1] : cur[i * 2 + 1]
           ptsAttr.push(`${dx.toFixed(1)},${dy.toFixed(1)}`)
@@ -317,12 +342,18 @@ function DeviceLiveConsoleContent({
               wait_ack_ms: 0,
             }).catch(() => {})
           }
-          if (data.qr_box?.pts && Array.isArray(data.qr_box.pts) && data.qr_box.pts.length === 8) {
+          if (isValidQrBoxPts(data.qr_box?.pts)) {
             qrBoxTargetRef.current = { ok: Boolean(data.qr_box.ok), pts: data.qr_box.pts, ts: Date.now() }
             setQrDetectedState((prev) => (prev?.ok === Boolean(data.qr_box.ok) ? prev : { ok: Boolean(data.qr_box.ok) }))
+          } else if (data.qr_box === null) {
+            qrBoxTargetRef.current = null
+            setQrDetectedState((prev) => (prev === null ? prev : null))
           }
           if (data.last_scan) {
-            setLastScan((prev) => pickNewerScan(prev, data.last_scan))
+            const scanMs = data.last_scan.scanned_at ? new Date(data.last_scan.scanned_at).getTime() : 0
+            if (scanMs >= openedAtMsRef.current) {
+              setLastScan((prev) => pickNewerScan(prev, data.last_scan))
+            }
           }
           if (recentScansPageRef.current === 1 && Array.isArray(data.recent_scans) && data.recent_scans.length > 0) {
             setRecentScans((prev) => (prev.length > 0 ? prev : data.recent_scans.slice(0, RECENT_SCANS_PAGE_SIZE)))
@@ -348,12 +379,18 @@ function DeviceLiveConsoleContent({
       try {
         const data = JSON.parse(ev.data)
         setLiveStatus(data)
-        if (data?.qr_box?.pts) {
+        if (isValidQrBoxPts(data?.qr_box?.pts)) {
           qrBoxTargetRef.current = { ok: Boolean(data.qr_box.ok), pts: data.qr_box.pts, ts: Date.now() }
           setQrDetectedState({ ok: Boolean(data.qr_box.ok) })
+        } else if (data?.qr_box === null) {
+          qrBoxTargetRef.current = null
+          setQrDetectedState((prev) => (prev === null ? prev : null))
         }
         if (data?.last_scan) {
-          setLastScan((prev) => pickNewerScan(prev, data.last_scan))
+          const scanMs = data.last_scan.scanned_at ? new Date(data.last_scan.scanned_at).getTime() : 0
+          if (scanMs >= openedAtMsRef.current) {
+            setLastScan((prev) => pickNewerScan(prev, data.last_scan))
+          }
         }
         if (recentScansPageRef.current === 1 && Array.isArray(data?.recent_scans) && data.recent_scans.length > 0) {
           setRecentScans((prev) => (prev.length > 0 ? prev : data.recent_scans.slice(0, RECENT_SCANS_PAGE_SIZE)))
@@ -368,7 +405,7 @@ function DeviceLiveConsoleContent({
       sseHealthy = true
       try {
         const data = JSON.parse(ev.data)
-        if (data && Array.isArray(data.pts) && data.pts.length === 8) {
+        if (data && isValidQrBoxPts(data.pts)) {
           qrBoxTargetRef.current = { ok: Boolean(data.ok), pts: data.pts, ts: Date.now() }
           setQrDetectedState((prev) => (prev?.ok === Boolean(data.ok) ? prev : { ok: Boolean(data.ok) }))
         } else {
@@ -434,10 +471,10 @@ function DeviceLiveConsoleContent({
           if (!resp.ok) return
           const d = await resp.json()
           if (cancelled) return
-          if (d && Array.isArray(d.pts) && d.pts.length === 8) {
+          if (d && isValidQrBoxPts(d.pts)) {
             qrBoxTargetRef.current = { ok: Boolean(d.ok), pts: d.pts, ts: Date.now() }
             setQrDetectedState((prev) => (prev?.ok === Boolean(d.ok) ? prev : { ok: Boolean(d.ok) }))
-          } else if (qrBoxTargetRef.current && Date.now() - qrBoxTargetRef.current.ts > 450) {
+          } else if (qrBoxTargetRef.current && Date.now() - qrBoxTargetRef.current.ts > 350) {
             qrBoxTargetRef.current = null
             setQrDetectedState(null)
           }
@@ -478,9 +515,6 @@ function DeviceLiveConsoleContent({
         setRecentScans(mapped)
         setRecentScansTotal(total)
         setRecentScansTotalPages(totalPages)
-        if (recentScansPage === 1 && mapped.length > 0) {
-          setLastScan((prev) => prev || mapped[0])
-        }
       })
       .catch(() => {})
       .finally(() => {
@@ -936,32 +970,6 @@ function DeviceLiveConsoleContent({
               </div>
             </div>
 
-            {/* Stream Quick Action Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#121c38] px-3 py-2 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFlipH((v) => !v)}
-                  className={`admin-secondary h-8 px-2.5 text-xs ${flipH ? 'border-primary/60 text-primary' : ''}`}
-                >
-                  <Camera className="size-3.5" />
-                  <span>{isEnglish ? 'Flip H' : 'Lật ngang'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFlipV((v) => !v)}
-                  className={`admin-secondary h-8 px-2.5 text-xs ${flipV ? 'border-primary/60 text-primary' : ''}`}
-                >
-                  <Camera className="size-3.5" />
-                  <span>{isEnglish ? 'Flip V' : 'Lật dọc'}</span>
-                </button>
-              </div>
-
-              <span className="text-[11px] font-medium text-slate-400">
-                {isEnglish ? 'Auto QR Detection Active' : 'Chế độ tự động nhận diện QR'}
-              </span>
-            </div>
-
             {/* Pixel-exact SSD1306 128x64 OLED Hardware Mirror */}
             <OledMirrorScreen
               wifiConnected={Boolean(isCommandOnline || device.is_online)}
@@ -1157,22 +1165,22 @@ function DeviceLiveConsoleContent({
                   )}
                 </div>
               ) : (
-                <div className="mt-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-white/10 py-6 text-center [html.light_&]:border-slate-300">
+                <div className="mt-4 flex min-h-[260px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 px-4 py-6 text-center [html.light_&]:border-slate-300">
                   <ScanLine className="size-7 text-slate-400" />
                   <p className="mt-2 text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">
-                    {isEnglish ? 'Ready to scan QR ticket' : 'Đưa mã QR vào trước camera ESP32'}
+                    {isEnglish ? 'No ticket scanned yet' : 'Chưa có vé nào được quét'}
                   </p>
                   <p className="mt-1 max-w-xs text-xs text-slate-400">
                     {isEnglish
-                      ? 'Ticket holder, tier, seat, and check-in status will appear here instantly.'
-                      : 'Tên khách, hạng vé, số ghế và kết quả check-in sẽ hiện ngay tại đây.'}
+                      ? 'Scan a QR ticket in front of the ESP32 camera to view its details here.'
+                      : 'Quét mã QR vé trước camera ESP32 để hiển thị thông tin vé tại đây.'}
                   </p>
                 </div>
               )}
             </div>
 
             {/* Recent Scan Stream Feed */}
-            <div className="flex flex-1 min-h-0 flex-col rounded-xl border border-white/10 bg-[#121c38] p-3.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+            <div className="flex flex-col rounded-xl border border-white/10 bg-[#121c38] p-3.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
               <div className="mb-2.5 flex shrink-0 items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-white [html.light_&]:text-[#0D1B2A]">
                   <History className="size-3.5 text-primary" />
@@ -1193,7 +1201,7 @@ function DeviceLiveConsoleContent({
                   {isEnglish ? 'No scan events yet.' : 'Chưa có lượt quét nào được ghi nhận.'}
                 </p>
               ) : (
-                <ul className={`min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1 transition-opacity ${recentScansLoading ? 'opacity-60' : ''}`}>
+                <ul className={`space-y-1.5 transition-opacity ${recentScansLoading ? 'opacity-60' : ''}`}>
                   {recentScans.slice(0, RECENT_SCANS_PAGE_SIZE).map((item, idx) => {
                     const st = getScanVisualState(item, isEnglish)
                     return (
@@ -1787,7 +1795,6 @@ export function DeviceLiveConsoleModal({
       maxWidth="max-w-6xl"
       title={
         <div className="flex items-center gap-2.5">
-          <Video className="size-5 text-primary" />
           <span className="truncate">
             {isEnglish ? 'Live Camera & Hardware Console' : 'Trạm Camera QR & Điều khiển thiết bị'}
             {device?.name ? ` — ${device.name}` : ''}
