@@ -41,6 +41,8 @@ import { useToast } from '@/providers/ToastProvider.jsx'
 import { OrganizerEventPicker } from './OrganizerEventPicker.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 
+const STAFF_EVENT_PRIORITY = ['UPCOMING', 'RUNNING', 'ENDED', 'DRAFT', 'CANCELLED']
+
 const getAutoLocale = () =>
   ((typeof document !== 'undefined' && document.documentElement.lang === 'en') ||
    (typeof localStorage !== 'undefined' && localStorage.getItem('eventhub_locale') === 'en'))
@@ -303,6 +305,7 @@ export function OrganizerStaffManagementPage() {
             label="Chọn sự kiện"
             allowAll={false}
             placeholder="Chọn sự kiện để phân công nhân sự..."
+            priorityOrder={STAFF_EVENT_PRIORITY}
           />
         </div>
 

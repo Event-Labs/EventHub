@@ -48,6 +48,8 @@ import AnimatedNumber from '@/components/AnimatedNumber.jsx'
 import { getCategoryName } from '@/i18n/categoryNames.js'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
 
+const EVENT_PICKER_PRIORITY = ['RUNNING', 'ENDED', 'UPCOMING', 'HIDDEN', 'DRAFT', 'CANCELLED']
+
 // ─── Formatters & Utilities ──────────────────────────────────────────────────
 
 const getAutoLocale = () =>
@@ -1359,6 +1361,7 @@ export function OrganizerDashboardPage() {
             onSelectEvent={handleSelectEvent}
             loading={eventsLoading}
             showTabsScrollbar
+            priorityOrder={EVENT_PICKER_PRIORITY}
           />
 
           {/* Date Range Filter */}

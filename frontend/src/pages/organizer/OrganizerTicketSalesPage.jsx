@@ -39,6 +39,8 @@ import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
 import { translateTicketName } from '@/i18n/eventTranslations.js'
 
+const EVENT_PICKER_PRIORITY = ['RUNNING', 'ENDED', 'UPCOMING', 'HIDDEN', 'DRAFT', 'CANCELLED']
+
 // ─── Formatters & Helpers ────────────────────────────────────────────────────
 
 function getAutoLocale() {
@@ -2161,6 +2163,7 @@ export function OrganizerTicketSalesPage() {
             selectedEventId={selectedEventId}
             onSelectEvent={handleSelectEvent}
             loading={eventsLoading}
+            priorityOrder={EVENT_PICKER_PRIORITY}
           />
 
           {/* Date Range Filter */}

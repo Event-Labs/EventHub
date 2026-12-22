@@ -442,8 +442,11 @@ class OrganizerOrdersRepository {
       db.query(
         `
         SELECT
+          es.id                                                         AS session_id,
+          COALESCE(es.session_name, TO_CHAR(es.start_time AT TIME ZONE 'Asia/Ho_Chi_Minh', 'DD/MM HH24:MI')) AS session_name,
+          es.start_time                                                 AS session_start_time,
           tt.id                                                         AS ticket_type_id,
-          tt.name                                                       AS ticket_type_name,
+          BTRIM(tt.name)                                                AS ticket_type_name,
           tt.price,
           COUNT(t.id)::int                                              AS total_tickets,
           COUNT(t.id) FILTER (WHERE t.status = 'USED')::int            AS checked_in,
@@ -452,8 +455,8 @@ class OrganizerOrdersRepository {
         JOIN event_sessions es ON es.id = tt.event_session_id
         LEFT JOIN tickets t ON t.ticket_type_id = tt.id AND t.status IN ('USED', 'VALID')
         WHERE es.event_id = $1
-        GROUP BY tt.id, tt.name, tt.price
-        ORDER BY tt.price ASC
+        GROUP BY es.id, es.session_name, es.start_time, tt.id, tt.name, tt.price
+        ORDER BY es.start_time ASC, tt.price ASC, BTRIM(tt.name) ASC
         `,
         [eventId],
       ),
@@ -474,6 +477,46 @@ class OrganizerOrdersRepository {
     ]);
 
     const overall = overallRes.rows[0] ?? { total_tickets: 0, checked_in: 0, valid: 0, cancelled: 0 };
+    const bySessionTicketType = byTicketTypeRes.rows.map((tt) => ({
+      ...tt,
+      checkin_rate: tt.total_tickets > 0
+        ? Math.round((tt.checked_in / tt.total_tickets) * 100)
+        : 0,
+    }));
+
+    const mergedTierMap = new Map();
+    for (const tt of bySessionTicketType) {
+      const key = `${String(tt.ticket_type_name || '').toLowerCase()}::${Number(tt.price || 0)}`;
+      const existing = mergedTierMap.get(key);
+      if (existing) {
+        existing.total_tickets += Number(tt.total_tickets || 0);
+        existing.checked_in += Number(tt.checked_in || 0);
+        existing.valid += Number(tt.valid || 0);
+      } else {
+        mergedTierMap.set(key, {
+          ticket_type_id: tt.ticket_type_id,
+          ticket_type_name: tt.ticket_type_name,
+          price: tt.price,
+          total_tickets: Number(tt.total_tickets || 0),
+          checked_in: Number(tt.checked_in || 0),
+          valid: Number(tt.valid || 0),
+        });
+      }
+    }
+
+    const byTicketType = Array.from(mergedTierMap.values())
+      .map((tt) => ({
+        ...tt,
+        checkin_rate: tt.total_tickets > 0
+          ? Math.round((tt.checked_in / tt.total_tickets) * 100)
+          : 0,
+      }))
+      .sort((a, b) => {
+        const priceDiff = Number(a.price || 0) - Number(b.price || 0);
+        if (priceDiff !== 0) return priceDiff;
+        return String(a.ticket_type_name || '').localeCompare(String(b.ticket_type_name || ''));
+      });
+
     return {
       overall: {
         ...overall,
@@ -487,12 +530,8 @@ class OrganizerOrdersRepository {
           ? Math.round((s.checked_in / s.total_tickets) * 100)
           : 0,
       })),
-      by_ticket_type: byTicketTypeRes.rows.map((tt) => ({
-        ...tt,
-        checkin_rate: tt.total_tickets > 0
-          ? Math.round((tt.checked_in / tt.total_tickets) * 100)
-          : 0,
-      })),
+      by_ticket_type: byTicketType,
+      by_session_ticket_type: bySessionTicketType,
       checkin_timeline: timelineRes.rows.map((r) => r.checked_in_at),
     };
   }

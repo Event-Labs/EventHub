@@ -37,6 +37,35 @@ function fmtEventDate(iso) {
   }
 }
 
+function getEventPriorityBucket(ev) {
+  const key = ev?._opStatus?.key
+  const group = ev?._opStatus?.group
+  if (key === 'CANCELLED' || key === 'SUSPENDED') return key
+  return group || key || ''
+}
+
+function getEventPriorityRank(ev, priorityOrder) {
+  if (!Array.isArray(priorityOrder) || priorityOrder.length === 0) return 0
+  const key = ev?._opStatus?.key
+  const effectiveBucket = getEventPriorityBucket(ev)
+  if (key && priorityOrder.includes(key)) return priorityOrder.indexOf(key)
+  if (effectiveBucket && priorityOrder.includes(effectiveBucket)) {
+    return priorityOrder.indexOf(effectiveBucket)
+  }
+  return priorityOrder.length
+}
+
+function getEventSortTime(ev, bucket) {
+  if (bucket === 'UPCOMING') {
+    const raw = ev?.start_time || ev?.end_time
+    const ts = raw ? new Date(raw).getTime() : Number.POSITIVE_INFINITY
+    return Number.isNaN(ts) ? Number.POSITIVE_INFINITY : ts
+  }
+  const raw = ev?.end_time || ev?.start_time
+  const ts = raw ? new Date(raw).getTime() : 0
+  return Number.isNaN(ts) ? 0 : ts
+}
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 export function OrganizerEventPicker({
@@ -52,6 +81,7 @@ export function OrganizerEventPicker({
   statusResolver = getEventOperationalStatus,
   customTabs = null,
   showTabsScrollbar = false,
+  priorityOrder = null,
 }) {
   const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -157,7 +187,7 @@ export function OrganizerEventPicker({
 
   // Filtered list based on search and active tab
   const filteredEvents = useMemo(() => {
-    return enrichedEvents.filter((ev) => {
+    const matched = enrichedEvents.filter((ev) => {
       // Tab filter
       if (activeTab !== 'ALL') {
         if (ev._opStatus.group !== activeTab) return false
@@ -170,7 +200,23 @@ export function OrganizerEventPicker({
       const cat = (ev.category_name || '').toLowerCase()
       return title.includes(q) || enTitle.includes(q) || cat.includes(q)
     })
-  }, [enrichedEvents, activeTab, searchQuery])
+
+    if (!Array.isArray(priorityOrder) || priorityOrder.length === 0) {
+      return matched
+    }
+
+    return [...matched].sort((a, b) => {
+      const rankDiff = getEventPriorityRank(a, priorityOrder) - getEventPriorityRank(b, priorityOrder)
+      if (rankDiff !== 0) return rankDiff
+
+      const bucketA = getEventPriorityBucket(a)
+      const bucketB = getEventPriorityBucket(b)
+      if (bucketA === 'UPCOMING' && bucketB === 'UPCOMING') {
+        return getEventSortTime(a, 'UPCOMING') - getEventSortTime(b, 'UPCOMING')
+      }
+      return getEventSortTime(b, bucketB) - getEventSortTime(a, bucketA)
+    })
+  }, [enrichedEvents, activeTab, searchQuery, priorityOrder])
 
   // Currently selected event object
   const selectedEvent = useMemo(() => {
@@ -202,17 +248,28 @@ export function OrganizerEventPicker({
       }))
     }
 
-    const list = [
-      { key: 'ALL', label: isEnglish ? 'All' : 'Tất cả', count: counts.ALL },
+    const statusTabs = [
       { key: 'RUNNING', label: isEnglish ? 'Happening Now' : 'Đang diễn ra', count: counts.RUNNING, isLive: true },
       { key: 'UPCOMING', label: isEnglish ? 'Upcoming' : 'Sắp tới', count: counts.UPCOMING },
       { key: 'ENDED', label: isEnglish ? 'Ended' : 'Đã kết thúc', count: counts.ENDED },
     ]
     if (counts.DRAFT > 0) {
-      list.push({ key: 'DRAFT', label: isEnglish ? 'Draft & Pending' : 'Bản nháp & Chờ duyệt', count: counts.DRAFT })
+      statusTabs.push({ key: 'DRAFT', label: isEnglish ? 'Draft & Pending' : 'Bản nháp & Chờ duyệt', count: counts.DRAFT })
     }
-    return list
-  }, [counts, isEnglish, customTabs])
+
+    if (Array.isArray(priorityOrder) && priorityOrder.length > 0) {
+      statusTabs.sort((a, b) => {
+        const idxA = priorityOrder.includes(a.key) ? priorityOrder.indexOf(a.key) : priorityOrder.length
+        const idxB = priorityOrder.includes(b.key) ? priorityOrder.indexOf(b.key) : priorityOrder.length
+        return idxA - idxB
+      })
+    }
+
+    return [
+      { key: 'ALL', label: isEnglish ? 'All' : 'Tất cả', count: counts.ALL },
+      ...statusTabs,
+    ]
+  }, [counts, isEnglish, customTabs, priorityOrder])
 
   const displayLabel = label === 'Phạm vi sự kiện' ? (isEnglish ? 'Event Scope' : 'Phạm vi sự kiện') : (isEnglish && VI_TO_EN[label] ? VI_TO_EN[label] : label)
   const displayPlaceholder = placeholder === 'Chọn sự kiện...' ? (isEnglish ? 'Select event...' : 'Chọn sự kiện...') : placeholder
