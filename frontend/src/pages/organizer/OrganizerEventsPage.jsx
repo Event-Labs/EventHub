@@ -166,9 +166,7 @@ function PublishConfirmModal({ event, onConfirm, onClose, loading }) {
       <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0b1329] p-6 shadow-2xl shadow-black/90 text-white">
         {/* Header */}
         <div className="flex items-start gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-success/15">
-            <Globe className="size-5 text-success" />
-          </span>
+          <Globe className="mt-1 size-6 shrink-0 text-[#E6C17A]" />
           <div>
             <h3 className="text-xl font-black text-white">{isEnglish ? 'Confirm Publication' : 'Xác nhận xuất bản'}</h3>
             <p className="mt-1 text-sm text-slate-300">
@@ -186,13 +184,11 @@ function PublishConfirmModal({ event, onConfirm, onClose, loading }) {
         </div>
 
         {/* Info note */}
-        <div className="mt-4 rounded-xl border border-tertiary/30 bg-tertiary/[0.08] p-3 text-xs text-primary">
-          <ul className="list-inside list-disc space-y-1">
-            <li>{isEnglish ? 'The event will appear in search results and homepage.' : 'Sự kiện sẽ xuất hiện trong danh sách tìm kiếm và trang chủ.'}</li>
-            <li>{isEnglish ? 'Attendees can purchase tickets immediately after publishing.' : 'Người dùng có thể mua vé ngay sau khi xuất bản.'}</li>
-            <li>{isEnglish ? 'You can still edit event details after publishing.' : 'Bạn vẫn có thể chỉnh sửa thông tin sau khi xuất bản.'}</li>
-          </ul>
-        </div>
+        <ul className="mt-4 list-inside list-disc space-y-1.5 text-xs text-white">
+          <li>{isEnglish ? 'The event will appear in search results and homepage.' : 'Sự kiện sẽ xuất hiện trong danh sách tìm kiếm và trang chủ.'}</li>
+          <li>{isEnglish ? 'Attendees can purchase tickets immediately after publishing.' : 'Người dùng có thể mua vé ngay sau khi xuất bản.'}</li>
+          <li>{isEnglish ? 'You can still edit event details after publishing.' : 'Bạn vẫn có thể chỉnh sửa thông tin sau khi xuất bản.'}</li>
+        </ul>
 
         {/* Buttons */}
         <div className="mt-6 flex gap-3">
