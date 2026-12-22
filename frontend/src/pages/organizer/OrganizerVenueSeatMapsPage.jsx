@@ -841,12 +841,6 @@ export function OrganizerVenueSeatMapsPage() {
   function openEditor(seatMapId) {
     if (!seatMapId && currentPlan && !currentPlan.seat_map_enabled) {
       toast.error('Gói dịch vụ hiện tại không hỗ trợ sơ đồ ghế. Vui lòng nâng cấp gói để sử dụng tính năng này.')
-      navigate('/organizer/subscriptions', {
-        state: {
-          returnTo: `/organizer/venues/${venueId}/seat-maps`,
-          message: 'Tính năng thiết kế Sơ đồ ghế ngồi yêu cầu gói dịch vụ hỗ trợ sơ đồ ghế. Vui lòng nâng cấp gói để sử dụng.',
-        },
-      })
       return
     }
     setEditingSeatMapId(seatMapId)

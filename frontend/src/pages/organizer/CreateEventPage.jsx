@@ -2041,12 +2041,6 @@ function Step3TicketsSeats({
     if (type === seatingType) return
     if (type === 'ASSIGNED' && organizerPlan && !organizerPlan.seat_map_enabled) {
       toast.error('Gói dịch vụ hiện tại không hỗ trợ sơ đồ ghế. Vui lòng nâng cấp gói để sử dụng tính năng này.')
-      navigate('/organizer/subscriptions', {
-        state: {
-          returnTo: isEditMode && eventId ? `/organizer/events/${eventId}/edit` : '/organizer/events/create',
-          message: 'Tính năng Sơ đồ ghế ngồi yêu cầu gói hỗ trợ sơ đồ ghế. Vui lòng nâng cấp gói dịch vụ để sử dụng.',
-        },
-      })
       return
     }
     if (type === 'GENERAL') {
@@ -5760,12 +5754,6 @@ export function CreateEventPage() {
             onClick={() => {
               if (organizerPlan && !organizerPlan.ai_event_creation_enabled) {
                 toast.error('Gói dịch vụ hiện tại không hỗ trợ tính năng Tạo sự kiện bằng AI. Vui lòng nâng cấp gói để sử dụng.')
-                navigate('/organizer/subscriptions', {
-                  state: {
-                    returnTo: '/organizer/events/create',
-                    message: 'Tính năng Tạo sự kiện bằng AI yêu cầu gói Chuyên Nghiệp hoặc Doanh Nghiệp. Vui lòng nâng cấp gói dịch vụ.',
-                  },
-                })
                 return
               }
               setIsAiDocModalOpen(true)

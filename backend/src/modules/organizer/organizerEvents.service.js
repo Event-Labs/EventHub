@@ -1447,6 +1447,7 @@ class OrganizerEventsService {
     if (!organizer) {
       throw new AppError('Organizer profile not found', 403, ErrorCodes.AUTH_FORBIDDEN);
     }
+    await subscriptionGuard.assertAiEventCreationAllowed(organizer.id);
 
     const {
       topic = '',

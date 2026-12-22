@@ -2100,7 +2100,7 @@ export function OrganizerTicketSalesPage() {
 
       if (comparison.enabled) {
         const compRange = getDateRange('custom', { from: comparison.from, to: comparison.to })
-        const compParams = { dateFrom: compRange.dateFrom, dateTo: compRange.dateTo }
+        const compParams = { dateFrom: compRange.dateFrom, dateTo: compRange.dateTo, isComparison: 'true' }
         if (selectedEventId) compParams.eventId = selectedEventId
         const compData = await fetchTicketSalesAnalytics(compParams)
         setComparisonAnalytics(compData)
@@ -2178,12 +2178,6 @@ export function OrganizerTicketSalesPage() {
             comparisonLocked={Boolean(currentPlan && !currentPlan.advanced_analytics_enabled)}
             onComparisonLockedClick={() => {
               toast.error('Tính năng so sánh dữ liệu chỉ dành cho gói nâng cao. Vui lòng nâng cấp gói để sử dụng.')
-              navigate('/organizer/subscriptions', {
-                state: {
-                  returnTo: '/organizer/ticket-sales',
-                  message: 'Tính năng so sánh kỳ phân tích vé yêu cầu gói nâng cao. Vui lòng nâng cấp gói để sử dụng.',
-                },
-              })
             }}
             onPresetChange={setDatePreset}
             onCustomFromChange={setCustomFrom}

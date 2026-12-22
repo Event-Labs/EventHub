@@ -42,6 +42,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { createSeatMap, generateSeatMapFromImage, getSeatMap, updateSeatMap } from '@/services/organizerSeatMaps.js'
+import { fetchCurrentPlan } from '@/services/subscriptions.js'
 import { getApiMessage } from '@/lib/messages.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
@@ -1058,6 +1059,29 @@ function renderAuxElementBody(x, y, w, h, type = 'SCREEN', label = '', isLight =
 export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
   const { isEnglish } = useLanguage()
   const toast = useToast()
+  const [currentPlan, setCurrentPlan] = useState(null)
+  const [planLoaded, setPlanLoaded] = useState(false)
+
+  useEffect(() => {
+    fetchCurrentPlan()
+      .then((res) => {
+        if (res?.active && res?.plan) {
+          setCurrentPlan(res.plan)
+        }
+      })
+      .catch(() => setCurrentPlan(null))
+      .finally(() => setPlanLoaded(true))
+  }, [])
+
+  const isAiSeatMapLocked = planLoaded && (!currentPlan || !(currentPlan.ai_seat_map_enabled ?? currentPlan.custom_branding_enabled))
+
+  const handleAiSeatMapClick = () => {
+    if (isAiSeatMapLocked) {
+      toast.error('Gói dịch vụ hiện tại không hỗ trợ tính năng Tạo sơ đồ ghế bằng AI. Vui lòng nâng cấp gói để sử dụng.')
+      return
+    }
+    aiFileInputRef.current?.click()
+  }
   const stageShapes = useMemo(() => getStageShapes(isEnglish), [isEnglish])
   const canvasThemes = useMemo(() => getCanvasThemes(isEnglish), [isEnglish])
   const tools = useMemo(() => getTools(isEnglish), [isEnglish])
@@ -2461,6 +2485,10 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
     const file = e.target.files?.[0]
     if (e.target) e.target.value = ''
     if (!file) return
+    if (isAiSeatMapLocked) {
+      toast.error('Gói dịch vụ hiện tại không hỗ trợ tính năng Tạo sơ đồ ghế bằng AI. Vui lòng nâng cấp gói để sử dụng.')
+      return
+    }
 
     setAiGenerating(true)
     setError(null)
@@ -3408,10 +3436,14 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
         />
         <button
           type="button"
-          onClick={() => aiFileInputRef.current?.click()}
+          onClick={handleAiSeatMapClick}
           disabled={aiGenerating || saving}
           className="btn-seatmap-ai-led"
-          title={isEnglish ? "Upload seat map image for AI automatic recognition and layout generation" : "Tải ảnh sơ đồ ghế lên để AI tự động nhận diện và dựng sơ đồ"}
+          title={
+            isAiSeatMapLocked
+              ? (isEnglish ? 'Upgrade plan to unlock AI Seat Map' : 'Cần nâng cấp gói để dùng Tạo sơ đồ ghế bằng AI')
+              : (isEnglish ? 'Upload seat map image for AI automatic recognition and layout generation' : 'Tải ảnh sơ đồ ghế lên để AI tự động nhận diện và dựng sơ đồ')
+          }
         >
           <svg
             className="btn-seatmap-ai-led-svg"
@@ -3423,7 +3455,11 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
             <rect className="btn-seatmap-ai-led-beam-core" pathLength="100" />
           </svg>
           <span className="btn-seatmap-ai-led-content">
-            <Sparkles className={`size-3.5 ${aiGenerating ? 'animate-spin' : ''}`} />
+            {isAiSeatMapLocked ? (
+              <Lock className="size-3.5 text-amber-300" />
+            ) : (
+              <Sparkles className={`size-3.5 ${aiGenerating ? 'animate-spin' : ''}`} />
+            )}
             <span>{aiGenerating ? (isEnglish ? 'AI generating...' : 'AI đang dựng...') : (isEnglish ? 'Generate from Image (AI)' : 'Tạo từ ảnh (AI)')}</span>
           </span>
         </button>
@@ -3744,12 +3780,12 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                     <div className="grid grid-cols-1 gap-2">
                       <button
                         type="button"
-                        onClick={() => aiFileInputRef.current?.click()}
+                        onClick={handleAiSeatMapClick}
                         disabled={aiGenerating}
                         className="flex flex-col items-center justify-center gap-1 rounded-xl border border-[#C99A47]/60 bg-gradient-to-r from-[#C99A47]/15 to-[#E6C17A]/10 p-3 text-center hover:border-[#E6C17A] hover:from-[#C99A47]/25 hover:to-[#E6C17A]/20 transition disabled:opacity-50"
                       >
                         <span className="flex items-center gap-1.5 text-sm font-extrabold text-[#E6C17A]">
-                          <Sparkles className="size-4" />
+                          {isAiSeatMapLocked ? <Lock className="size-4 text-amber-300" /> : <Sparkles className="size-4" />}
                           {aiGenerating ? (isEnglish ? 'AI analyzing image...' : 'AI đang phân tích ảnh...') : (isEnglish ? 'Import map from image' : 'Nhập sơ đồ từ ảnh')}
                         </span>
                         <span className="text-[11px] text-subtle">

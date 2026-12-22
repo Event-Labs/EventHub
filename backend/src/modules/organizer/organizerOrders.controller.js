@@ -155,11 +155,12 @@ class OrganizerOrdersController {
 
   getRevenueStats = async (req, res, next) => {
     try {
-      const { eventId, dateFrom, dateTo } = req.query;
+      const { eventId, dateFrom, dateTo, isComparison } = req.query;
       const data = await organizerOrdersService.getRevenueStats(req.user.sub, {
         eventId: eventId || null,
         dateFrom: dateFrom || null,
         dateTo: dateTo || null,
+        isComparison: isComparison === 'true',
       });
       res.status(200).json(ApiResponse.success(data, 'Revenue stats fetched successfully'));
     } catch (err) {
@@ -170,11 +171,12 @@ class OrganizerOrdersController {
 
   getTicketSalesAnalytics = async (req, res, next) => {
     try {
-      const { eventId, dateFrom, dateTo } = req.query;
+      const { eventId, dateFrom, dateTo, isComparison } = req.query;
       const data = await organizerOrdersService.getTicketSalesAnalytics(req.user.sub, {
         eventId:  eventId  || null,
         dateFrom: dateFrom || null,
         dateTo:   dateTo   || null,
+        isComparison: isComparison === 'true',
       });
       res.status(200).json(ApiResponse.success(data, 'Ticket sales analytics fetched successfully'));
     } catch (err) {

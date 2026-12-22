@@ -552,6 +552,9 @@ class OrganizerOrdersService {
 
   async getRevenueStats(userId, filters = {}) {
     const organizerId = await this._resolveOrganizerId(userId);
+    if (filters.isComparison) {
+      await subscriptionGuard.assertAdvancedAnalyticsAllowed(organizerId);
+    }
     if (filters.eventId) {
       await this._assertOwnsEvent(organizerId, filters.eventId);
     }
@@ -560,6 +563,9 @@ class OrganizerOrdersService {
 
   async getTicketSalesAnalytics(userId, filters = {}) {
     const organizerId = await this._resolveOrganizerId(userId);
+    if (filters.isComparison) {
+      await subscriptionGuard.assertAdvancedAnalyticsAllowed(organizerId);
+    }
     if (filters.eventId) {
       await this._assertOwnsEvent(organizerId, filters.eventId);
     }
