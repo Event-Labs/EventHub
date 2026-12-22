@@ -59,6 +59,9 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
   const markerInstance = useRef(null)
   const searchTimer = useRef(null)
   const skipSearch = useRef(false)
+  const addressContainerRef = useRef(null)
+  const isAddressFocusedRef = useRef(false)
+  const userEditedAddressRef = useRef(false)
   const [form, setForm] = useState(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -109,6 +112,8 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
     setShowSuggestions(false)
     setError('')
     skipSearch.current = true
+    userEditedAddressRef.current = false
+    isAddressFocusedRef.current = false
   }, [open, editVenue, initialValues])
 
   const initialLat = editVenue?.latitude ?? initialValues?.latitude
@@ -138,6 +143,7 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
         const result = await reverseGeocode(lat, lng)
         if (result) {
           skipSearch.current = true
+          userEditedAddressRef.current = false
           applyGeocode(result, lat, lng)
         } else {
           setForm((f) => ({ ...f, latitude: lat, longitude: lng }))
@@ -176,7 +182,19 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
   }, [open, form.latitude, form.longitude, moveMarker])
 
   useEffect(() => {
-    if (!open) return undefined
+    if (!showSuggestions) return undefined
+    const handlePointerDown = (event) => {
+      if (!addressContainerRef.current?.contains(event.target)) {
+        isAddressFocusedRef.current = false
+        setShowSuggestions(false)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => document.removeEventListener('pointerdown', handlePointerDown)
+  }, [showSuggestions])
+
+  useEffect(() => {
+    if (!open || !userEditedAddressRef.current) return undefined
 
     if (skipSearch.current) {
       skipSearch.current = false
@@ -186,6 +204,7 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
     const query = form.address_line.trim()
     if (query.length < 3) {
       setSuggestions([])
+      setShowSuggestions(false)
       setSearching(false)
       return undefined
     }
@@ -200,10 +219,11 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
           lng: center?.lng,
         })
         setSuggestions(results)
-        setShowSuggestions(true)
+        setShowSuggestions(results.length > 0 && isAddressFocusedRef.current)
       } catch (err) {
         console.error(err)
         setSuggestions([])
+        setShowSuggestions(false)
       } finally {
         setSearching(false)
       }
@@ -216,6 +236,7 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
     const lat = Number(item.geometry?.lat)
     const lng = Number(item.geometry?.lng)
     skipSearch.current = true
+    userEditedAddressRef.current = false
     applyGeocode(item, lat, lng)
     moveMarker(lat, lng, true)
     setSuggestions([])
@@ -238,6 +259,7 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
 
     const parsed = parseOpenCageAddress(result)
     skipSearch.current = true
+    userEditedAddressRef.current = false
 
     // Check if the result is a low confidence / broad fallback (e.g. state or country instead of street)
     // OpenCage confidence: 10 is exact, 1 is large area. We can just use the geometry.
@@ -344,23 +366,30 @@ export function VenueFormModal({ open, editVenue, initialValues = null, onClose,
               <div className="text-xs text-muted mt-1 mb-2 leading-relaxed">
                 <span className="font-medium text-warning">Mẹo:</span> Nếu không tìm thấy số nhà chính xác, hãy chọn tên đường/phường gần nhất từ danh sách gợi ý (hoặc kéo marker trên bản đồ), sau đó <strong className="text-secondary">bổ sung số nhà</strong> vào ô địa chỉ.
               </div>
-              <div className="relative">
+              <div ref={addressContainerRef} className="relative">
                 <label className="mb-1 block text-xs font-bold text-white">
                   Địa chỉ <span className="text-red-500">*</span>
                 </label>
                 <input
                   className="h-10 w-full rounded-xl border border-border-soft/40 bg-panel-soft px-3 text-sm text-content outline-none focus:border-primary placeholder:text-muted"
                   value={form.address_line}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    userEditedAddressRef.current = true
                     setForm((f) => ({
                       ...f,
                       address_line: e.target.value,
                       latitude: null,
                       longitude: null,
                     }))
-                  }
-                  onFocus={() => suggestions.length && setShowSuggestions(true)}
-                  onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
+                  }}
+                  onFocus={() => {
+                    isAddressFocusedRef.current = true
+                    if (suggestions.length) setShowSuggestions(true)
+                  }}
+                  onBlur={() => {
+                    isAddressFocusedRef.current = false
+                    setTimeout(() => setShowSuggestions(false), 150)
+                  }}
                   placeholder="Nhập địa chỉ để tìm kiếm..."
                   autoComplete="off"
                 />
