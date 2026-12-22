@@ -15,6 +15,7 @@ import { PortalCloudsBackground } from '@/components/PortalCloudsBackground.jsx'
 import { DesktopNotificationToast } from '@/components/DesktopNotificationToast.jsx'
 import { LanguageSwitcher } from '@/i18n/LanguageSwitcher.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
+import { isDynamicImportError, tryRecoverFromChunkError } from '@/utils/chunkRecovery.js'
 import logoSrc from '@/assets/eventhub-logo.webp'
 
 const NAV_LABEL_MAP = {
@@ -103,7 +104,7 @@ function applyPortalTheme(theme) {
 class PortalErrorBoundary extends Component {
   constructor(props) {
     super(props)
-    this.state = { hasError: false, error: null }
+    this.state = { hasError: false, error: null, reloading: false }
   }
 
   static getDerivedStateFromError(error) {
@@ -112,16 +113,29 @@ class PortalErrorBoundary extends Component {
 
   componentDidCatch(error, errorInfo) {
     console.error('Portal uncaught render error:', error, errorInfo)
+    if (isDynamicImportError(error) && tryRecoverFromChunkError(error)) {
+      this.setState({ reloading: true })
+    }
   }
 
   componentDidUpdate(prevProps) {
     if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
-      this.setState({ hasError: false, error: null })
+      this.setState({ hasError: false, error: null, reloading: false })
     }
   }
 
   render() {
+    if (this.state.reloading) {
+      return (
+        <div className="flex min-h-[40vh] flex-col items-center justify-center p-8 text-center">
+          <div className="size-7 animate-spin rounded-full border-2 border-[#C99A47] border-t-transparent mb-3" />
+          <p className="text-xs font-semibold text-slate-300">Đang cập nhật phiên bản mới...</p>
+        </div>
+      )
+    }
+
     if (this.state.hasError) {
+      const isChunkErr = isDynamicImportError(this.state.error)
       return (
         <div className="flex min-h-[40vh] flex-col items-center justify-center p-8 text-center rounded-2xl border border-red-500/20 bg-red-500/10 backdrop-blur-md">
           <div className="size-12 rounded-2xl bg-red-500/20 grid place-items-center text-red-400 mb-3 border border-red-500/30">
@@ -131,15 +145,17 @@ class PortalErrorBoundary extends Component {
             Đã có lỗi xảy ra khi tải nội dung này
           </h2>
           <p className="text-xs text-slate-400 max-w-md mb-4">
-            {this.state.error?.message || 'Vui lòng làm mới trang hoặc thử lại sau.'}
+            {isChunkErr
+              ? 'Phiên bản mới của ứng dụng đã được cập nhật. Vui lòng tải lại trang.'
+              : (this.state.error?.message || 'Vui lòng làm mới trang hoặc thử lại sau.')}
           </p>
           <button
             type="button"
             onClick={() => {
-              this.setState({ hasError: false, error: null })
+              this.setState({ hasError: false, error: null, reloading: false })
               window.location.reload()
             }}
-            className="px-4 py-2 rounded-xl bg-[#C99A47] text-[#0D1B2A] text-xs font-bold hover:bg-[#E6C17A] transition shadow-md"
+            className="px-4 py-2 rounded-xl bg-[#C99A47] text-[#0D1B2A] text-xs font-bold hover:bg-[#E6C17A] transition shadow-md cursor-pointer"
           >
             Tải lại trang
           </button>

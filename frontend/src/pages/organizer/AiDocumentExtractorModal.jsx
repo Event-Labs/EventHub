@@ -586,7 +586,7 @@ export function AiDocumentExtractorModal({
                   </div>
                   <div className="h-1.5 w-full bg-[#0d172e] rounded-full overflow-hidden border border-white/10 p-0.5 [html.light_&]:bg-slate-200 [html.light_&]:border-slate-300">
                     <div
-                      className="h-full bg-gradient-to-r from-indigo-500 via-violet-500 to-purple-400 rounded-full transition-all duration-300 ease-out shadow-sm shadow-indigo-500/50"
+                      className="h-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] rounded-full transition-all duration-300 ease-out shadow-sm shadow-[#C99A47]/50"
                       style={{ width: `${loadingProgress}%` }}
                     />
                   </div>

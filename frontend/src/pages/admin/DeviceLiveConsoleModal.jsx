@@ -1180,7 +1180,7 @@ function DeviceLiveConsoleContent({
             </div>
 
             {/* Recent Scan Stream Feed */}
-            <div className="flex flex-col rounded-xl border border-white/10 bg-[#121c38] p-3.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+            <div className="flex flex-1 min-h-0 flex-col rounded-xl border border-white/10 bg-[#121c38] p-3.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
               <div className="mb-2.5 flex shrink-0 items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-white [html.light_&]:text-[#0D1B2A]">
                   <History className="size-3.5 text-primary" />
@@ -1201,7 +1201,7 @@ function DeviceLiveConsoleContent({
                   {isEnglish ? 'No scan events yet.' : 'Chưa có lượt quét nào được ghi nhận.'}
                 </p>
               ) : (
-                <ul className={`space-y-1.5 transition-opacity ${recentScansLoading ? 'opacity-60' : ''}`}>
+                <ul className={`min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1 transition-opacity ${recentScansLoading ? 'opacity-60' : ''}`}>
                   {recentScans.slice(0, RECENT_SCANS_PAGE_SIZE).map((item, idx) => {
                     const st = getScanVisualState(item, isEnglish)
                     return (
