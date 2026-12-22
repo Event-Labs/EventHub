@@ -663,6 +663,7 @@ export function BookingSeatsPage() {
   const [seatZoom, setSeatZoom] = useState(1)
   const [invalidSeatId, setInvalidSeatId] = useState(null)
   const [standingTicketType, setStandingTicketType] = useState(null)
+  const [standingArea, setStandingArea] = useState(null)
   const [resettingSelection, setResettingSelection] = useState(false)
   const [buyerProfile, setBuyerProfile] = useState(null)
 
@@ -1119,6 +1120,7 @@ export function BookingSeatsPage() {
       }
       setSelectedSeatIds([])
       setStandingTicketType(null)
+      setStandingArea(null)
       setCart(resetCart)
       saveBookingDraft(resetCart)
       if (hasSeatMap) {
@@ -1284,7 +1286,10 @@ export function BookingSeatsPage() {
                             toast.warning(`Khu vực "${ticketType.name}" đang tạm dừng bán.`)
                             return
                           }
-                          if (ticketType) setStandingTicketType(ticketType)
+                          if (ticketType) {
+                            setStandingTicketType(ticketType)
+                            setStandingArea(area)
+                          }
                         }}
                       />
                     </div>
@@ -1351,12 +1356,19 @@ export function BookingSeatsPage() {
       {standingTicketType && (
         <StandingQuantityModal
           ticketType={standingTicketType}
+          standingArea={standingArea}
+          matchingAreas={(seatsQuery.data?.seat_map?.config?.standingAreas || []).filter(
+            (a) => a?.name?.trim().toLowerCase() === standingTicketType.name?.trim().toLowerCase(),
+          )}
           quantity={Number((cart?.items || []).find(
             (item) => String(item.ticketType.id) === String(standingTicketType.id),
           )?.quantity || 0)}
           onDecrease={() => updateUnseatedQuantity(standingTicketType, -1)}
           onIncrease={() => updateUnseatedQuantity(standingTicketType, 1)}
-          onClose={() => setStandingTicketType(null)}
+          onClose={() => {
+            setStandingTicketType(null)
+            setStandingArea(null)
+          }}
         />
       )}
       {/* Mobile Sticky Floating Action Bar for Step 1 */}
@@ -3833,32 +3845,64 @@ function Input({ label, value, onChange, type = 'text', placeholder, required = 
   )
 }
 
-function StandingQuantityModal({ ticketType, quantity, onDecrease, onIncrease, onClose }) {
+function StandingQuantityModal({ ticketType, standingArea, matchingAreas = [], quantity, onDecrease, onIncrease, onClose }) {
   const { isEnglish } = useLanguage()
   const availability = ticketAvailability(ticketType)
+  const areaCapacity = Number(standingArea?.capacity || 0)
+  const zoneCount = matchingAreas.length
+  const ticketName = translateTicketName(ticketType.name, isEnglish)
+  const rawDescription = String(ticketType.description || '').trim()
+  const isDefaultStandingDesc =
+    !rawDescription ||
+    rawDescription === 'Khu vực đứng, không có ghế ngồi cố định.' ||
+    rawDescription === 'Standing area, no assigned seats.'
 
   return createPortal(
-    <div className={'fixed inset-0 z-50 grid place-items-center bg-black/70 p-4'} onClick={onClose}>
-      <div className={'w-full max-w-md rounded-xl border border-border-soft bg-panel p-6 shadow-2xl'} onClick={(event) => event.stopPropagation()}>
+    <div className={'fixed inset-0 z-50 grid place-items-center bg-black/80 p-4 backdrop-blur-sm'} onClick={onClose}>
+      <div className={'w-full max-w-md rounded-2xl border border-white/15 bg-[#0b1329] p-6 text-white shadow-[0_24px_80px_rgba(0,0,0,0.9)]'} onClick={(event) => event.stopPropagation()}>
         <div className={'flex items-start justify-between gap-4'}>
           <div>
-            <p className={'text-xs font-bold uppercase text-tertiary'}>{isEnglish ? 'Standing Area' : 'Khu vực đứng'}</p>
-            <h3 className={'mt-1 text-xl font-bold text-white'}>{translateTicketName(ticketType.name, isEnglish)}</h3>
+            <p className={'text-xs font-bold uppercase tracking-wider text-[#E6C17A]'}>{isEnglish ? 'Standing Area' : 'Khu vực đứng'}</p>
+            <h3 className={'mt-1 text-xl font-bold text-white'}>{ticketName}</h3>
           </div>
-          <button type={'button'} onClick={onClose} className={'text-muted hover:text-white'}><X className={'size-5'} /></button>
+          <button type={'button'} onClick={onClose} className={'text-slate-400 hover:text-white cursor-pointer'}><X className={'size-5'} /></button>
         </div>
-        <p className={'mt-4 whitespace-pre-line text-sm leading-6 text-muted'}>{ticketType.description || (isEnglish ? 'Standing area, no assigned seats.' : 'Khu vực đứng, không có ghế ngồi cố định.')}</p>
-        <p className={'mt-3 text-sm font-bold text-success'}>
-          {isEnglish ? `Remaining: ${availability.available}/${availability.total} tickets` : `Còn lại: ${availability.available}/${availability.total} vé`}
-        </p>
+        {!isDefaultStandingDesc && (
+          <p className={'mt-3 whitespace-pre-line text-sm leading-6 text-slate-300'}>{rawDescription}</p>
+        )}
+        {zoneCount > 1 ? (
+          <>
+            <p className={'mt-3 text-xs font-medium text-slate-300'}>
+              {isEnglish
+                ? `Selected zone capacity: ${areaCapacity} people (${zoneCount} zones in ${ticketName})`
+                : `Sức chứa khu đang chọn: ${areaCapacity} người (${zoneCount} khu cùng hạng ${ticketName})`}
+            </p>
+            <p className={'mt-1.5 text-sm font-bold text-success'}>
+              {isEnglish
+                ? `Remaining across ${ticketName}: ${availability.available}/${availability.total} tickets`
+                : `Còn lại toàn ${ticketName}: ${availability.available}/${availability.total} vé`}
+            </p>
+          </>
+        ) : (
+          <>
+            {areaCapacity > 0 && areaCapacity !== availability.total && (
+              <p className={'mt-3 text-xs font-medium text-slate-300'}>
+                {isEnglish ? `Zone capacity: ${areaCapacity} people` : `Sức chứa khu này: ${areaCapacity} người`}
+              </p>
+            )}
+            <p className={`${areaCapacity > 0 && areaCapacity !== availability.total ? 'mt-1.5' : 'mt-3'} text-sm font-bold text-success`}>
+              {isEnglish ? `Remaining: ${availability.available}/${availability.total} tickets` : `Còn lại: ${availability.available}/${availability.total} vé`}
+            </p>
+          </>
+        )}
         <div className={'mt-5 flex items-center justify-between gap-4'}>
-          <p className={'font-bold text-primary'}>{formatPrice(ticketType.price, isEnglish)} / {isEnglish ? 'ticket' : 'vé'}</p>
+          <p className={'text-base font-bold text-white'}>{formatPrice(ticketType.price, isEnglish)} / {isEnglish ? 'ticket' : 'vé'}</p>
           <QuantityStepper quantity={quantity} onDecrease={onDecrease} onIncrease={onIncrease} />
         </div>
         <button
           type={'button'}
           onClick={onClose}
-          className={'mt-6 w-full rounded-md bg-tertiary py-3 font-bold text-white shadow-lg shadow-tertiary/30 transition duration-200 hover:-translate-y-0.5 hover:bg-orange-500 hover:shadow-xl hover:shadow-tertiary/40 active:translate-y-0'}
+          className={'btn-gold-primary mt-6 w-full py-3 font-bold cursor-pointer'}
         >
           {isEnglish ? 'Done' : 'Xong'}
         </button>
