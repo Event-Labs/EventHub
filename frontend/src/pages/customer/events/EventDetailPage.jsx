@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { fetchEventDetail, toggleFavorite, fetchActiveHold, cancelActiveHold } from '@/services/events.js'
+import { fetchEventDetail, fetchEventDescription, toggleFavorite, fetchActiveHold, cancelActiveHold } from '@/services/events.js'
 import { cn } from '@/lib/utils.js'
 import { sanitizeHtml } from '@/lib/sanitize.js'
 import { getApiMessage } from '@/lib/messages.js'
@@ -191,10 +191,17 @@ export function EventDetailPage() {
 
   const eventQuery = useQuery({
     queryKey: ['event-detail', eventId],
-    queryFn: () => fetchEventDetail(eventId),
+    queryFn: () => fetchEventDetail(eventId, { includeDescription: false }),
     placeholderData: () => findCachedEventPreview(queryClient, eventId, location.state?.eventPreview),
     staleTime: 30 * 1000,
     refetchInterval: 30_000,
+  })
+
+  const descriptionQuery = useQuery({
+    queryKey: ['event-description', eventId],
+    queryFn: () => fetchEventDescription(eventId),
+    enabled: Boolean(eventId),
+    staleTime: 5 * 60 * 1000,
   })
 
   useEffect(() => {
@@ -535,7 +542,13 @@ export function EventDetailPage() {
     })
   }
 
-  const rawOverview = event?.description || event?.short_description || (isEnglish ? 'Detailed information will be updated soon.' : 'Thông tin chi tiết đang được cập nhật.')
+  const rawOverview =
+    descriptionQuery.data?.description ||
+    event?.description ||
+    descriptionQuery.data?.short_description ||
+    event?.short_description ||
+    (isEnglish ? 'Detailed information will be updated soon.' : 'Thông tin chi tiết đang được cập nhật.')
+  const isOverviewLoading = descriptionQuery.isLoading && !descriptionQuery.data && !event?.description
   const overview = useMemo(() => formatOverviewHtml(rawOverview, isEnglish), [rawOverview, isEnglish])
   const sanitizedOverview = useMemo(() => sanitizeHtml(overview), [overview])
 
@@ -721,8 +734,18 @@ export function EventDetailPage() {
                 <div
                   ref={overviewContentRef}
                   className="block max-w-full text-sm sm:text-base leading-relaxed text-slate-300 font-normal ql-editor ql-content description-html p-0 !max-h-none [&_*]:max-w-full [&_table]:block [&_table]:overflow-x-auto [word-break:normal] [overflow-wrap:break-word] hyphens-none"
-                  dangerouslySetInnerHTML={{ __html: sanitizedOverview }}
-                />
+                >
+                  {isOverviewLoading ? (
+                    <div className="space-y-3 py-2 animate-pulse" aria-busy="true">
+                      <div className="h-4 w-3/4 rounded bg-white/10" />
+                      <div className="h-4 w-full rounded bg-white/10" />
+                      <div className="h-4 w-5/6 rounded bg-white/10" />
+                      <div className="h-36 w-full rounded-xl bg-white/5" />
+                    </div>
+                  ) : (
+                    <div dangerouslySetInnerHTML={{ __html: sanitizedOverview }} />
+                  )}
+                </div>
 
                 {/* Lớp phủ mờ mờ ở chân nội dung ngay phía trên mũi tên */}
                 {!overviewOpen && isOverviewOverflowing && (

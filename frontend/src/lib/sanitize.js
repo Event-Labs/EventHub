@@ -53,6 +53,8 @@ const ALLOWED_HTML_ATTR = [
   'rowspan',
   'width',
   'height',
+  'loading',
+  'decoding',
 ]
 
 const FORBID_TAGS = [
@@ -96,7 +98,31 @@ const FORBID_ATTR = [
   'xmlns',
 ]
 
-const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|avif);base64,[a-z0-9+/=\s]+$/i
+const SAFE_DATA_IMAGE_HEADER_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|avif);base64,/i
+
+function isValidBase64Payload(str) {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i)
+    const isAlphaNum =
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57)
+    if (
+      isAlphaNum ||
+      code === 43 || // +
+      code === 47 || // /
+      code === 61 || // =
+      code === 32 || // space
+      code === 10 || // \n
+      code === 13 || // \r
+      code === 9 // \t
+    ) {
+      continue
+    }
+    return false
+  }
+  return str.length > 0
+}
 const DANGEROUS_STYLE_RE = /expression\s*\(|url\s*\(|javascript:|vbscript:|@import|<|>|\{|\}/i
 
 let hooksInitialized = false
@@ -193,8 +219,10 @@ function sanitizeImageSrc(rawSrc) {
   if (!rawSrc || typeof rawSrc !== 'string') return ''
   const cleaned = stripControlChars(rawSrc)
   if (!cleaned) return ''
-  if (SAFE_DATA_IMAGE_RE.test(cleaned)) {
-    return cleaned
+  const headerMatch = SAFE_DATA_IMAGE_HEADER_RE.exec(cleaned)
+  if (headerMatch) {
+    const payload = cleaned.slice(headerMatch[0].length)
+    return isValidBase64Payload(payload) ? cleaned : ''
   }
   return sanitizeUrl(cleaned, { allowMailto: false, allowRelative: true })
 }

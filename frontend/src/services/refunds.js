@@ -1,6 +1,11 @@
 import { http } from '@/services/http.js'
 
 // Customer APIs
+export async function cancelRefundRequest(id) {
+  const response = await http.post('/refunds/' + id + '/cancel')
+  return response.data.data
+}
+
 export async function submitRefundRequest(payload) {
   const response = await http.post('/refunds', payload)
   return response.data.data

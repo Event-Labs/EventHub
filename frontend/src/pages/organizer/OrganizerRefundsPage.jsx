@@ -46,8 +46,22 @@ function formatCurrency(value) {
 function formatShortErrorMessage(error) {
   if (!error) return 'Vui lòng chọn phương thức "Chuyển khoản thủ công".'
   const lower = error.toLowerCase()
-  if (lower.includes('chi hộ') || lower.includes('601') || lower.includes('api key')) {
-    return 'PayOS chưa bật dịch vụ Chi hộ. Vui lòng chọn "Chuyển khoản thủ công".'
+  if (
+    lower.includes('etimedout') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound') ||
+    lower.includes('chưa sẵn sàng') ||
+    lower.includes('egress') ||
+    lower.includes('gateway') ||
+    lower.includes('proxy')
+  ) {
+    return 'Không thể kết nối máy chủ/proxy Chi hộ PayOS (timeout). Vui lòng thử lại sau hoặc chọn "Chuyển khoản thủ công".'
+  }
+  if (lower.includes('tạm khóa') || lower.includes('frozen')) {
+    return 'Kênh thanh toán/chi hộ PayOS đang tạm khóa khẩn cấp. Vui lòng mở khóa trước khi hoàn tiền tự động.'
+  }
+  if (lower.includes('chưa bật') || lower.includes('chưa kích hoạt') || lower.includes('601') || lower.includes('api key')) {
+    return 'PayOS chưa bật dịch vụ Chi hộ hoặc khóa không hợp lệ. Vui lòng chọn "Chuyển khoản thủ công".'
   }
   if (lower.includes('ip') || lower.includes('whitelist')) {
     return 'IP chưa có trong Whitelist PayOS. Vui lòng chọn "Chuyển khoản thủ công".'
@@ -83,6 +97,7 @@ export function OrganizerRefundsPage() {
     { value: 'REFUNDED', label: isEnglish ? 'Refunded' : 'Hoàn tiền thành công' },
     { value: 'DISPUTED', label: isEnglish ? 'Disputes' : 'Đang khiếu nại' },
     { value: 'FAILED', label: isEnglish ? 'Failed' : 'Hoàn tiền thất bại' },
+    { value: 'CANCELLED', label: isEnglish ? 'Cancelled' : 'Đã hủy' },
     { value: 'REJECTED', label: isEnglish ? 'Rejected' : 'Đã từ chối' },
   ], [isEnglish])
 
@@ -93,6 +108,7 @@ export function OrganizerRefundsPage() {
 
   const refundsQuery = useQuery({
     queryKey: ['organizer-refunds'],
+    refetchInterval: 15000,
     queryFn: () => fetchOrganizerRefundRequests(),
   })
 
@@ -267,182 +283,101 @@ export function OrganizerRefundsPage() {
       <div className="space-y-6">
 
         {/* Summary Cards - 2 Rows */}
-        <div className="space-y-3">
-          {/* Row 1: 4 Cards */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {/* Card 1: Tổng yêu cầu */}
-            <div
-              onClick={() => setSelectedStatus('ALL')}
-              className={`rounded-2xl border p-4 sm:p-5 shadow-xl transition-all cursor-pointer ${
-                selectedStatus === 'ALL'
-                  ? 'border-[#C99A47] bg-[#1a2544] ring-2 ring-[#C99A47]/40'
-                  : 'border-white/15 bg-[#0f172a] hover:border-white/30'
-              } [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/90 [html.light_&]:shadow-md`}
-            >
-              <p className="text-sm font-bold uppercase tracking-wider text-slate-300 [html.light_&]:text-[#1B365D]">
-                {isEnglish ? 'Total Requests' : 'Tổng yêu cầu'}
-              </p>
-              <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-white tracking-tight [html.light_&]:text-[#0D1B2A]">{counts.all}</p>
-            </div>
+        {(() => {
+          const cardBaseClass =
+            'glass-panel rounded-2xl border p-4 sm:p-5 shadow-[0_8px_32px_rgba(0,0,0,0.25)] transition-all duration-300 hover:-translate-y-0.5 cursor-pointer [html.light_&]:bg-none [html.light_&]:bg-white/95 [html.light_&]:border-[#C99A47]/30 [html.light_&]:shadow-md'
+          const getCardClass = (status) =>
+            `${cardBaseClass} ${
+              selectedStatus === status
+                ? 'border-white/25 bg-[#15213d]/90 ring-1 ring-white/15 [html.light_&]:border-[#1B365D]/40 [html.light_&]:ring-[#1B365D]/15'
+                : 'border-white/5 bg-[#0e172e]/80 hover:border-white/20'
+            }`
+          const titleClass = 'text-xs font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-[#536b88]'
+          const countClass =
+            'mt-2.5 font-display text-2xl sm:text-3xl font-black text-white tracking-tight drop-shadow-sm [html.light_&]:text-[#0D1B2A]'
 
-            {/* Card 2: Chờ duyệt */}
-            <div
-              onClick={() => setSelectedStatus('PENDING')}
-              className={`rounded-2xl border p-4 sm:p-5 shadow-xl shadow-amber-500/10 transition-all cursor-pointer ${
-                selectedStatus === 'PENDING'
-                  ? 'border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/40'
-                  : 'border-amber-500/40 bg-[#0f172a] hover:border-amber-400/80'
-              } [html.light_&]:border-amber-500/40 [html.light_&]:bg-amber-50/70 [html.light_&]:shadow-md`}
-            >
-              <p className="text-sm font-bold uppercase tracking-wider text-amber-300 [html.light_&]:text-amber-800">
-                {isEnglish ? 'Pending' : 'Chờ duyệt'}
-              </p>
-              <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-amber-400 tracking-tight [html.light_&]:text-amber-600">{counts.pending}</p>
-            </div>
+          const summaryRows = [
+            [
+              { status: 'ALL', label: isEnglish ? 'Total Requests' : 'Tổng yêu cầu', count: counts.all },
+              { status: 'PENDING', label: isEnglish ? 'Pending' : 'Chờ duyệt', count: counts.pending },
+              { status: 'APPROVED', label: isEnglish ? 'Approved' : 'Đã duyệt', count: counts.approved },
+              { status: 'PROCESSING', label: isEnglish ? 'Processing' : 'Đang xử lý', count: counts.processing },
+            ],
+            [
+              { status: 'REFUNDED', label: isEnglish ? 'Refunded' : 'Đã hoàn tiền', count: counts.refunded },
+              { status: 'DISPUTED', label: isEnglish ? 'Disputes' : 'Khiếu nại', count: counts.disputed, hasDot: counts.disputed > 0 },
+              { status: 'FAILED', label: isEnglish ? 'Failed' : 'Thất bại', count: counts.failed },
+              { status: 'REJECTED', label: isEnglish ? 'Rejected' : 'Từ chối', count: counts.rejected },
+            ],
+          ]
 
-            {/* Card 3: Đã duyệt */}
-            <div
-              onClick={() => setSelectedStatus('APPROVED')}
-              className={`rounded-2xl border p-4 sm:p-5 shadow-xl shadow-blue-500/10 transition-all cursor-pointer ${
-                selectedStatus === 'APPROVED'
-                  ? 'border-blue-400 bg-blue-500/15 ring-2 ring-blue-400/40'
-                  : 'border-blue-500/40 bg-[#0f172a] hover:border-blue-400/80'
-              } [html.light_&]:border-blue-500/40 [html.light_&]:bg-blue-50/70 [html.light_&]:shadow-md`}
-            >
-              <p className="text-sm font-bold uppercase tracking-wider text-blue-300 [html.light_&]:text-blue-800">
-                {isEnglish ? 'Approved' : 'Đã duyệt'}
-              </p>
-              <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-blue-400 tracking-tight [html.light_&]:text-blue-600">{counts.approved}</p>
+          return (
+            <div className="space-y-3">
+              {summaryRows.map((row, rowIdx) => (
+                <div key={rowIdx} className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {row.map((card) => (
+                    <div
+                      key={card.status}
+                      onClick={() => setSelectedStatus(card.status)}
+                      className={getCardClass(card.status)}
+                    >
+                      <p className={card.hasDot ? `${titleClass} flex items-center justify-between` : titleClass}>
+                        <span>{card.label}</span>
+                        {card.hasDot && (
+                          <span className="size-2 rounded-full bg-slate-300 [html.light_&]:bg-[#536b88] animate-pulse" />
+                        )}
+                      </p>
+                      <p className={countClass}>{card.count}</p>
+                    </div>
+                  ))}
+                </div>
+              ))}
             </div>
-
-            {/* Card 4: Đang xử lý */}
-            <div
-              onClick={() => setSelectedStatus('PROCESSING')}
-              className={`rounded-2xl border p-4 sm:p-5 shadow-xl shadow-orange-500/10 transition-all cursor-pointer ${
-                selectedStatus === 'PROCESSING'
-                  ? 'border-orange-400 bg-orange-500/15 ring-2 ring-orange-400/40'
-                  : 'border-orange-500/40 bg-[#0f172a] hover:border-orange-400/80'
-              } [html.light_&]:border-orange-500/40 [html.light_&]:bg-orange-50/70 [html.light_&]:shadow-md`}
-            >
-              <p className="text-sm font-bold uppercase tracking-wider text-orange-300 [html.light_&]:text-orange-800">
-                {isEnglish ? 'Processing' : 'Đang xử lý'}
-              </p>
-              <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-orange-400 tracking-tight [html.light_&]:text-orange-600">{counts.processing}</p>
-            </div>
-          </div>
-
-          {/* Row 2: 4 Cards */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {/* Card 5: Đã hoàn tiền */}
-            <div
-              onClick={() => setSelectedStatus('REFUNDED')}
-              className={`rounded-2xl border p-4 sm:p-5 shadow-xl shadow-emerald-500/10 transition-all cursor-pointer ${
-                selectedStatus === 'REFUNDED'
-                  ? 'border-emerald-400 bg-emerald-500/15 ring-2 ring-emerald-400/40'
-                  : 'border-emerald-500/40 bg-[#0f172a] hover:border-emerald-400/80'
-              } [html.light_&]:border-emerald-500/40 [html.light_&]:bg-emerald-50/70 [html.light_&]:shadow-md`}
-            >
-              <p className="text-sm font-bold uppercase tracking-wider text-emerald-300 [html.light_&]:text-emerald-800">
-                {isEnglish ? 'Refunded' : 'Đã hoàn tiền'}
-              </p>
-              <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-emerald-400 tracking-tight [html.light_&]:text-emerald-600">{counts.refunded}</p>
-            </div>
-
-            {/* Card 6: Khiếu nại */}
-            <div
-              onClick={() => setSelectedStatus('DISPUTED')}
-              className={`rounded-2xl border p-4 sm:p-5 shadow-xl transition-all cursor-pointer ${
-                selectedStatus === 'DISPUTED'
-                  ? 'border-rose-400 bg-rose-500/15 ring-2 ring-rose-400/40'
-                  : 'border-rose-500/35 bg-[#0f172a] hover:border-rose-400/80'
-              } [html.light_&]:border-rose-400/40 [html.light_&]:bg-rose-50/70 [html.light_&]:shadow-md`}
-            >
-              <p className="text-sm font-bold uppercase tracking-wider text-rose-300 [html.light_&]:text-rose-800 flex items-center justify-between">
-                <span>{isEnglish ? 'Disputes' : 'Khiếu nại'}</span>
-                {counts.disputed > 0 && <span className="size-2 rounded-full bg-rose-500 animate-pulse" />}
-              </p>
-              <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-rose-400 tracking-tight [html.light_&]:text-rose-600">{counts.disputed}</p>
-            </div>
-
-            {/* Card 7: Thất bại */}
-            <div
-              onClick={() => setSelectedStatus('FAILED')}
-              className={`rounded-2xl border p-4 sm:p-5 shadow-xl shadow-red-500/10 transition-all cursor-pointer ${
-                selectedStatus === 'FAILED'
-                  ? 'border-red-400 bg-red-500/15 ring-2 ring-red-400/40'
-                  : 'border-red-500/40 bg-[#0f172a] hover:border-red-400/80'
-              } [html.light_&]:border-red-500/40 [html.light_&]:bg-red-50/70 [html.light_&]:shadow-md`}
-            >
-              <p className="text-sm font-bold uppercase tracking-wider text-red-300 [html.light_&]:text-red-800">
-                {isEnglish ? 'Failed' : 'Thất bại'}
-              </p>
-              <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-red-400 tracking-tight [html.light_&]:text-red-600">{counts.failed}</p>
-            </div>
-
-            {/* Card 8: Từ chối */}
-            <div
-              onClick={() => setSelectedStatus('REJECTED')}
-              className={`rounded-2xl border p-4 sm:p-5 shadow-xl shadow-rose-500/10 transition-all cursor-pointer ${
-                selectedStatus === 'REJECTED'
-                  ? 'border-rose-400 bg-rose-500/15 ring-2 ring-rose-400/40'
-                  : 'border-rose-500/40 bg-[#0f172a] hover:border-rose-400/80'
-              } [html.light_&]:border-rose-500/40 [html.light_&]:bg-rose-50/70 [html.light_&]:shadow-md`}
-            >
-              <p className="text-sm font-bold uppercase tracking-wider text-rose-300 [html.light_&]:text-rose-800">
-                {isEnglish ? 'Rejected' : 'Từ chối'}
-              </p>
-              <p className="mt-2 font-mono text-2xl sm:text-3xl font-black text-rose-400 tracking-tight [html.light_&]:text-rose-600">{counts.rejected}</p>
-            </div>
-          </div>
-        </div>
+          )
+        })()}
 
         {/* Filters and Search Bar */}
-        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2">
-          {/* Left: Status Filter Pills */}
-          <div className="flex items-center gap-1 flex-wrap">
-            {statusFilters.map((f) => {
-              const isActive = selectedStatus === f.value
-              return (
-                <button
-                  key={f.value}
-                  onClick={() => setSelectedStatus(f.value)}
-                  className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
-                    isActive
-                      ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-sm shadow-[#C99A47]/30 border border-[#C99A47]'
-                      : 'border border-white/10 bg-[#151d34] text-slate-300 hover:bg-white/5 hover:text-white [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/85 [html.light_&]:text-[#1B365D] [html.light_&]:shadow-sm [html.light_&]:hover:bg-[#F5EBDD] [html.light_&]:hover:text-[#0D1B2A]'
-                  }`}
-                >
-                  <span>{f.label}</span>
-                </button>
-              )
-            })}
+        <div className="flex flex-col md:flex-row md:items-center gap-3">
+          {/* Left: Search Input */}
+          <div className="relative flex-1 min-w-0">
+            <Search className="absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400 [html.light_&]:text-[#1B365D]" />
+            <input
+              type="text"
+              placeholder={isEnglish ? 'Search ticket code, name, email...' : 'Tìm mã vé, tên, email...'}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-10 w-full rounded-full border border-white/15 bg-[#0d172e] pl-10 pr-4 text-xs font-normal text-white placeholder:text-white/40 focus:border-primary focus:outline-none [html.light_&]:border-[#C99A47]/35 [html.light_&]:bg-white/90 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-[#536b88] [html.light_&]:focus:border-[#C99A47] [html.light_&]:shadow-sm"
+            />
           </div>
 
-          {/* Right: Event Filter Select + Search Input */}
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Event Filter Select Dropdown (Cosmic UI) */}
+          {/* Right: Status Dropdown (with label) + Event Filter Dropdown */}
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-semibold text-white whitespace-nowrap [html.light_&]:text-[#0D1B2A]">
+                {isEnglish ? 'Status:' : 'Trạng thái:'}
+              </span>
+              <CosmicSelect
+                value={selectedStatus}
+                onChange={setSelectedStatus}
+                options={statusFilters}
+                size="sm"
+                placement="bottom"
+                minWidth="w-44 sm:w-48"
+                placeholder={isEnglish ? 'Select status...' : 'Chọn trạng thái...'}
+                buttonClassName="!h-10 !rounded-full !px-4 !text-xs !font-semibold"
+              />
+            </div>
+
             <CosmicSelect
               value={selectedEventId}
               onChange={setSelectedEventId}
               options={eventOptions}
               size="sm"
-              minWidth="w-40 sm:w-44"
-              icon={Calendar}
+              placement="bottom"
+              minWidth="w-44 sm:w-52"
               placeholder={isEnglish ? 'Select event...' : 'Chọn sự kiện...'}
-              buttonClassName="!h-9 !rounded-xl !text-xs !font-semibold"
+              buttonClassName="!h-10 !rounded-full !px-4 !text-xs !font-semibold"
             />
-
-            {/* Search Input */}
-            <div className="relative">
-              <Search className="absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-slate-400 [html.light_&]:text-[#1B365D]" />
-              <input
-                type="text"
-                placeholder={isEnglish ? 'Search ticket code, name, email...' : 'Tìm mã vé, tên, email...'}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-9 w-40 sm:w-44 rounded-xl border border-white/15 bg-[#0d172e] pl-8 pr-2.5 text-xs font-normal text-white placeholder:text-white/40 focus:border-primary focus:outline-none [html.light_&]:border-[#C99A47]/35 [html.light_&]:bg-white/90 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-[#536b88] [html.light_&]:focus:border-[#C99A47] [html.light_&]:shadow-sm"
-              />
-            </div>
           </div>
         </div>
 

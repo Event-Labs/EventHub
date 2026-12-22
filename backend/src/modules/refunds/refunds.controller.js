@@ -23,6 +23,16 @@ const getUserRole = (user) => {
 };
 
 class RefundsController {
+  cancelRefundRequest = async (req, res, next) => {
+    try {
+      const { id } = uuidParamSchema.parse(req.params);
+      const result = await refundsService.cancelRefundRequest(req.user.sub, id);
+      res.json(ApiResponse.success(result, 'Đã hủy yêu cầu hoàn tiền.'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
   submitRefundRequest = async (req, res, next) => {
     try {
       const payload = requestRefundSchema.parse(req.body);
@@ -132,6 +142,7 @@ class RefundsController {
       const ticketId = req.query.ticket_id || null;
       const orderId = req.query.order_id || null;
       const data = await refundsService.previewRefund(req.user.sub, ticketId, orderId);
+      res.set('Cache-Control', 'private, no-store');
       res.status(200).json(ApiResponse.success(data, 'Thông tin xem trước hoàn tiền'));
     } catch (error) {
       next(error);

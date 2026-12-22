@@ -15,6 +15,7 @@ jest.mock('../organizer-payments/organizerPayments.service', () => ({
 }));
 
 const db = require('../../infrastructure/database/db.client');
+const payoutAttempts = require('./refundPayoutAttempts.repository');
 const refundsService = require('./refunds.service');
 const refundsRepository = require('./refunds.repository');
 const ordersRepository = require('../orders/orders.repository');
@@ -47,6 +48,83 @@ describe('Refund Lifecycle - Ticket, Seat Inventory, Voucher & Idempotency Rules
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  describe('Customer cancellation', () => {
+    it.each([[15, 100], [7, 50], [2, 0]])('recalculates a new request %i days before entry', (days, rate) => {
+      const start = new Date('2027-02-01T00:00:00Z');
+      const result = refundRuleEngine.evaluateEligibility({
+        currentTime: new Date(start.getTime() - days * 86400000),
+        customerId: 'buyer',
+        order: { id: 'order', user_id: 'buyer', status: 'PAID', subtotal: 20000, total_amount: 20000 },
+        ticket: { id: 'ticket', customer_id: 'buyer', status: 'VALID', unit_price: 20000, session_start_time: start },
+        event: { id: 'event', start_time: start, refund_policy: {
+          allow_refund: true,
+          refund_rules: [{ days_before: 10, refund_rate: 100 }, { days_before: 3, refund_rate: 50 }],
+        } },
+        activeRefund: { status: 'CANCELLED', refund_rate: 100 },
+        validateReason: false,
+      });
+      expect(result.eligible).toBe(rate > 0);
+      expect(result.refundRate).toBe(rate);
+      expect(result.refundableAmount).toBe(200 * rate);
+    });
+
+    const refund = {
+      id: 'ref', order_id: 'order', ticket_id: 'ticket', customer_id: 'buyer',
+      organizer_id: 'org', event_id: 'event', order_total_amount: 20000, status: 'PENDING',
+    };
+
+    function setup(row, count = 1) {
+      const client = createMockClient(() => ({ rows: [], rowCount: count }));
+      db.getClient.mockResolvedValue(client);
+      jest.spyOn(refundsRepository, 'findByIdForUpdate').mockResolvedValue(row);
+      return client;
+    }
+
+    it('cancels only pending requests and restores the ticket without financial or seat writes', async () => {
+      const client = setup(refund);
+      await expect(refundsService.cancelRefundRequest('buyer', 'ref')).resolves.toEqual({
+        id: 'ref', status: 'CANCELLED',
+      });
+      const queries = client.query.mock.calls.map(([sql]) => sql).join(' ');
+      expect(queries).toMatch(/BEGIN.*FOR UPDATE/s);
+      expect(queries).toContain("customer_id = $2 AND status = 'PENDING'");
+      expect(queries).toContain('CUSTOMER_CANCEL_REFUND');
+      expect(queries).toContain("UPDATE tickets t SET status = 'VALID'");
+      expect(queries).toContain("t.status = 'REFUND_PENDING'");
+      expect(queries).not.toMatch(/session_seats|promo_codes|payment_orders|refunded_amount/);
+      expect(client.query).toHaveBeenLastCalledWith('COMMIT');
+      expect(require('../notifications/notifications.service').notifyOrganizer).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['APPROVED','PROCESSING','SUBMITTED','RECONCILING','AWAITING_BANK_INFO',
+      'COMPLETED','REFUNDED','FAILED','REJECTED','CANCELLED'])('rejects %s', async (status) => {
+      const client = setup({ ...refund, status });
+      await expect(refundsService.cancelRefundRequest('buyer', 'ref')).rejects.toThrow();
+      expect(client.query).toHaveBeenLastCalledWith('ROLLBACK');
+      expect(client.query).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not allow another buyer to cancel', async () => {
+      const client = setup(refund);
+      await expect(refundsService.cancelRefundRequest('other', 'ref')).rejects.toThrow();
+      expect(client.query).toHaveBeenLastCalledWith('ROLLBACK');
+    });
+
+    it('rolls back before unlocking tickets when the conditional update loses', async () => {
+      const client = setup(refund, 0);
+      await expect(refundsService.cancelRefundRequest('buyer', 'ref')).rejects.toThrow();
+      expect(client.query).toHaveBeenLastCalledWith('ROLLBACK');
+      expect(client.query.mock.calls.flat().join(' ')).not.toContain('UPDATE tickets');
+    });
+
+    it('blocks organizer approval after cancellation wins the lock', async () => {
+      const client = setup({ ...refund, status: 'CANCELLED' });
+      await expect(refundsService.processRefundByOrganizer('org', 'ref', { action: 'APPROVE' }, 'org'))
+        .rejects.toThrow(/đã hủy/);
+      expect(client.query).toHaveBeenLastCalledWith('ROLLBACK');
+    });
   });
 
   describe('1. Customer submits refund request (PENDING)', () => {
@@ -137,6 +215,9 @@ describe('Refund Lifecycle - Ticket, Seat Inventory, Voucher & Idempotency Rules
       customer_id: 'cust-2',
       organizer_id: 'org-2',
       event_organizer_id: 'org-2',
+      bank_name: 'MB Bank',
+      bank_account_number: '0123456789',
+      bank_account_name: 'TEST CUSTOMER',
       refund_amount: 100000,
       status: 'PENDING',
       execution_mode: null,
@@ -144,6 +225,11 @@ describe('Refund Lifecycle - Ticket, Seat Inventory, Voucher & Idempotency Rules
       order_total_amount: 100000,
       audit_trail: [],
     };
+
+    beforeEach(() => {
+      jest.spyOn(payoutAttempts, 'getNextAttemptNumber').mockResolvedValue(1);
+      jest.spyOn(payoutAttempts, 'createPreparedAttempt').mockImplementation(async (data) => ({ ...data, id: 'attempt-2' }));
+    });
 
     it('keeps ticket locked and inventory/voucher untouched when PayOS returns PROCESSING pending webhook', async () => {
       const client = createMockClient();
@@ -340,6 +426,7 @@ describe('Refund Lifecycle - Ticket, Seat Inventory, Voucher & Idempotency Rules
     };
 
     beforeEach(() => {
+      jest.spyOn(payoutAttempts, 'findByReferenceOrProviderId').mockResolvedValue(null);
       jest.spyOn(refundsRepository, 'findByGatewayOrTransactionRef').mockResolvedValue(processingRefund);
       jest.spyOn(refundsRepository, 'findPaymentOrderWithChannel').mockResolvedValue({ organizer_id: 'org-4' });
       jest.spyOn(refundsService, '_resolvePayosChannelForRefund').mockResolvedValue({ organizer_id: 'org-4' });
@@ -377,6 +464,7 @@ describe('Refund Lifecycle - Ticket, Seat Inventory, Voucher & Idempotency Rules
             ],
           };
         }
+        if (sql.includes('FROM session_seats ss')) return { rows: [{ id: 'seat-4' }] };
         if (sql.includes('FROM tickets')) {
           return {
             rows: [{ id: 'tkt-4', status: 'REFUND_PENDING', session_seat_id: 'seat-4', order_item_id: 'oi-4' }],
@@ -467,6 +555,7 @@ describe('Refund Lifecycle - Ticket, Seat Inventory, Voucher & Idempotency Rules
             ],
           };
         }
+        if (sql.includes('FROM session_seats ss')) return { rows: [{ id: 'seat-5a' }] };
         if (sql.includes('FROM tickets')) {
           return {
             rows: [{ id: 'tkt-5a', status: 'REFUND_PENDING', session_seat_id: 'seat-5a', order_item_id: 'oi-5' }],

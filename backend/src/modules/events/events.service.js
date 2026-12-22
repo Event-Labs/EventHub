@@ -109,7 +109,8 @@ function resolveStandingAreaColor(ticketType) {
 function mapDetail(row) {
   return {
     ...mapCard(row),
-    description: cleanHtmlSpaces(row.description),
+    description: row.description != null ? cleanHtmlSpaces(row.description) : null,
+    has_description: Boolean(row.has_description ?? (row.description && row.description.length > 0)),
     additional_terms: row.additional_terms || null,
     seating_rules: normalizeRules(row.seating_rules),
     require_attendee_info: Boolean(row.require_attendee_info),
@@ -133,6 +134,110 @@ function mapDetail(row) {
       active_hold_quantity: Number(ticketType.active_hold_quantity || 0),
       available_quantity: Math.max(0, Number(ticketType.available_quantity || 0)),
     })),
+  };
+}
+
+const DESCRIPTION_CACHE_MAX_EVENTS = 40;
+const DESCRIPTION_CACHE_MAX_BYTES = 80 * 1024 * 1024;
+const DESCRIPTION_CACHE_TTL_MS = 5 * 60 * 1000;
+const descriptionCache = new Map();
+const descriptionIdentifierIndex = new Map();
+let descriptionCacheTotalBytes = 0;
+
+function evictDescriptionEntry(eventId) {
+  const existing = descriptionCache.get(eventId);
+  if (!existing) return;
+  descriptionCacheTotalBytes = Math.max(0, descriptionCacheTotalBytes - (existing.totalBytes || 0));
+  descriptionCache.delete(eventId);
+}
+
+function getCachedDescriptionEntry(identifier) {
+  const key = String(identifier || '').trim();
+  if (!key) return null;
+  const resolvedId = descriptionCache.has(key) ? key : descriptionIdentifierIndex.get(key);
+  if (!resolvedId) return null;
+  const entry = descriptionCache.get(resolvedId);
+  if (!entry) {
+    descriptionIdentifierIndex.delete(key);
+    return null;
+  }
+  if (entry.expiresAt <= Date.now()) {
+    evictDescriptionEntry(resolvedId);
+    descriptionIdentifierIndex.delete(key);
+    return null;
+  }
+  descriptionCache.delete(resolvedId);
+  descriptionCache.set(resolvedId, entry);
+  return entry;
+}
+
+function setCachedDescriptionEntry(identifier, entry) {
+  const eventId = entry.id;
+  if (descriptionCache.has(eventId)) {
+    evictDescriptionEntry(eventId);
+  }
+  while (
+    descriptionCache.size >= DESCRIPTION_CACHE_MAX_EVENTS ||
+    (descriptionCache.size > 0 && descriptionCacheTotalBytes + entry.totalBytes > DESCRIPTION_CACHE_MAX_BYTES)
+  ) {
+    const oldestKey = descriptionCache.keys().next().value;
+    if (!oldestKey) break;
+    evictDescriptionEntry(oldestKey);
+  }
+  descriptionCache.set(eventId, entry);
+  descriptionCacheTotalBytes += entry.totalBytes;
+
+  if (descriptionIdentifierIndex.size > DESCRIPTION_CACHE_MAX_EVENTS * 4) {
+    descriptionIdentifierIndex.clear();
+  }
+  descriptionIdentifierIndex.set(eventId, eventId);
+  if (entry.slug) descriptionIdentifierIndex.set(entry.slug, eventId);
+  if (identifier) descriptionIdentifierIndex.set(String(identifier).trim(), eventId);
+}
+
+function extractInlineDescriptionImages(rawHtml, eventId, versionHash) {
+  const source = String(rawHtml || '');
+  if (!source) {
+    return { html: '', images: [], totalBytes: 0 };
+  }
+
+  const crypto = require('crypto');
+  const images = [];
+  let totalBytes = 0;
+
+  const rewritten = source.replace(/<img\b([^>]*)>/gi, (fullTag, attrs) => {
+    const isSelfClosing = /\/\s*$/.test(attrs);
+    let nextAttrs = attrs.replace(/\/\s*$/, '');
+    nextAttrs = nextAttrs.replace(
+      /\bsrc\s*=\s*(["'])(data:image\/([a-z0-9.+-]+);base64,([^"']*))\1/i,
+      (_m, quote, _dataUri, rawSubtype, base64Body) => {
+        const cleanBase64 = String(base64Body || '').replace(/\s+/g, '');
+        if (!cleanBase64) return `src=${quote}${quote}`;
+        const buffer = Buffer.from(cleanBase64, 'base64');
+        const normalizedSub = rawSubtype.toLowerCase() === 'jpg' ? 'jpeg' : rawSubtype.toLowerCase();
+        const mimeType = `image/${normalizedSub}`;
+        const etag = `"${crypto.createHash('sha1').update(buffer).digest('hex')}"`;
+        const index = images.length;
+        images.push({ buffer, mimeType, etag });
+        totalBytes += buffer.length;
+        const imagePath = `/api/events/${encodeURIComponent(eventId)}/description-image/${index}?v=${versionHash}`;
+        return `src=${quote}__EVENT_IMAGE_BASE__${imagePath}${quote}`;
+      },
+    );
+
+    if (!/\bloading\s*=/i.test(nextAttrs)) {
+      nextAttrs += ' loading="lazy"';
+    }
+    if (!/\bdecoding\s*=/i.test(nextAttrs)) {
+      nextAttrs += ' decoding="async"';
+    }
+    return isSelfClosing ? `<img${nextAttrs} />` : `<img${nextAttrs}>`;
+  });
+
+  return {
+    html: cleanHtmlSpaces(rewritten) || '',
+    images,
+    totalBytes,
   };
 }
 
@@ -191,12 +296,76 @@ class EventsService {
     };
   }
 
-  async getPublicEventDetail(identifier, userId) {
-    const event = await eventsRepository.findPublicEventByIdentifier(identifier, userId);
+  async getPublicEventDetail(identifier, userId, { includeDescription = true } = {}) {
+    const event = await eventsRepository.findPublicEventByIdentifier(identifier, userId, { includeDescription });
     if (!event) {
       throw new AppError('Event not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
     }
     return mapDetail(event);
+  }
+
+  async getPublicEventDescription(identifier, { baseUrl = '' } = {}) {
+    const cached = getCachedDescriptionEntry(identifier);
+    if (cached) {
+      return {
+        id: cached.id,
+        slug: cached.slug,
+        short_description: cached.short_description,
+        description: cached.html.replace(/__EVENT_IMAGE_BASE__/g, baseUrl),
+        image_count: cached.images.length,
+        updated_at: cached.updated_at,
+      };
+    }
+
+    const row = await eventsRepository.findPublicEventDescriptionByIdentifier(identifier);
+    if (!row) {
+      throw new AppError('Event not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    }
+
+    const versionHash = row.updated_at
+      ? String(new Date(row.updated_at).getTime())
+      : String(Date.now());
+    const extracted = extractInlineDescriptionImages(row.description, row.id, versionHash);
+
+    const entry = {
+      id: row.id,
+      slug: row.slug,
+      short_description: row.short_description || null,
+      html: extracted.html,
+      images: extracted.images,
+      totalBytes: extracted.totalBytes,
+      updated_at: row.updated_at || null,
+      expiresAt: Date.now() + DESCRIPTION_CACHE_TTL_MS,
+    };
+    setCachedDescriptionEntry(identifier, entry);
+
+    return {
+      id: entry.id,
+      slug: entry.slug,
+      short_description: entry.short_description,
+      description: entry.html.replace(/__EVENT_IMAGE_BASE__/g, baseUrl),
+      image_count: entry.images.length,
+      updated_at: entry.updated_at,
+    };
+  }
+
+  async getPublicEventDescriptionImage(identifier, imageIndex) {
+    const idx = Number.parseInt(String(imageIndex), 10);
+    if (!Number.isInteger(idx) || idx < 0) {
+      throw new AppError('Image not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    }
+
+    let entry = getCachedDescriptionEntry(identifier);
+    if (!entry) {
+      await this.getPublicEventDescription(identifier);
+      entry = getCachedDescriptionEntry(identifier);
+    }
+
+    const image = entry?.images?.[idx];
+    if (!image) {
+      throw new AppError('Image not found', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+    }
+    return image;
   }
 
   async getSessionSeats(sessionId, query) {

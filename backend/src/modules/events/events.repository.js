@@ -255,15 +255,44 @@ class EventsRepository {
     return { rows: listResult.rows, total: countResult.rows[0]?.total || 0 };
   }
 
-  async findPublicEventByIdentifier(identifier, userId = null) {
+  async findPublicEventByIdentifier(identifier, userId = null, { includeDescription = true } = {}) {
     await this.ensureRequireAttendeeInfoColumn();
     const rawIdentifier = String(identifier || '').trim();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawIdentifier);
     const identifierClause = isUuid ? 'e.id = $2::uuid' : 'e.slug = $2';
 
+    const targetEventSelect = includeDescription
+      ? 'SELECT e.*, (e.description IS NOT NULL AND length(e.description) > 0) AS has_description'
+      : `SELECT
+          e.id,
+          e.title,
+          e.slug,
+          e.short_description,
+          e.thumbnail_url,
+          e.banner_url,
+          e.status,
+          e.display_state,
+          e.sales_status,
+          e.sales_blocks,
+          e.cancel_reason_note,
+          e.cancel_reason_code,
+          e.start_time,
+          e.end_time,
+          e.created_at,
+          e.tags,
+          e.category_id,
+          e.organizer_id,
+          e.additional_terms,
+          e.seating_rules,
+          e.require_attendee_info,
+          e.refund_policy,
+          e.waiting_room_config,
+          NULL::text AS description,
+          (e.description IS NOT NULL AND length(e.description) > 0) AS has_description`;
+
     const buildDetailQuery = (whereClause) => `
       WITH target_event AS (
-        SELECT e.*
+        ${targetEventSelect}
         FROM events e
         WHERE e.deleted_at IS NULL
           AND e.approval_status = 'APPROVED'
@@ -385,6 +414,7 @@ class EventsRepository {
         price_summary.min_price,
         price_summary.max_price,
         e.description,
+        e.has_description,
         e.additional_terms,
         e.seating_rules,
         e.require_attendee_info,
@@ -528,6 +558,61 @@ class EventsRepository {
     }
 
     return null;
+  }
+
+  async findPublicEventDescriptionByIdentifier(identifier) {
+    const rawIdentifier = String(identifier || '').trim();
+    if (!rawIdentifier) return null;
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawIdentifier);
+    const whereClause = isUuid ? 'e.id = $1::uuid' : 'e.slug = $1';
+
+    const directQuery = `
+      SELECT e.id, e.slug, e.description, e.short_description, e.updated_at
+      FROM events e
+      WHERE e.deleted_at IS NULL
+        AND e.approval_status = 'APPROVED'
+        AND e.visibility = 'PUBLIC'
+        AND ${whereClause}
+      LIMIT 1
+    `;
+    const directRes = await db.query(directQuery, [rawIdentifier]);
+    if (directRes.rows[0]) {
+      return directRes.rows[0];
+    }
+
+    const cleanTitle = rawIdentifier.replace(/[-_]+/g, ' ').trim();
+    const noAcc = cleanTitle
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[đĐ]/g, 'd')
+      .toLowerCase();
+    const words = noAcc.split(/\s+/).filter((w) => w.length > 2);
+    const w1 = words[0] || '';
+    const w2 = words[words.length - 1] || '';
+
+    const fallbackQuery = `
+      SELECT e.id, e.slug, e.description, e.short_description, e.updated_at
+      FROM events e
+      WHERE e.deleted_at IS NULL
+        AND e.approval_status = 'APPROVED'
+        AND e.visibility = 'PUBLIC'
+        AND (
+          e.slug ILIKE $1 || '%'
+          OR lower(e.title) = lower($1)
+          OR lower(e.title) ILIKE '%' || lower($2) || '%'
+          OR (e.slug ILIKE '%' || $3 || '%' AND e.slug ILIKE '%' || $4 || '%')
+        )
+      ORDER BY
+        CASE
+          WHEN lower(e.title) = lower($1) THEN 0
+          WHEN e.slug ILIKE $1 || '%' THEN 1
+          WHEN lower(e.title) ILIKE '%' || lower($2) || '%' THEN 2
+          ELSE 3
+        END ASC
+      LIMIT 1
+    `;
+    const fallbackRes = await db.query(fallbackQuery, [rawIdentifier, cleanTitle, w1, w2]);
+    return fallbackRes.rows[0] || null;
   }
 
   async findSessionSeats(sessionId, ticketTypeId = null) {
@@ -1326,7 +1411,29 @@ class EventsRepository {
         expiresAt = activeSession.expires_at;
       } else {
         const expResult = await client.query(`SELECT now() + ($1 * interval '1 second') AS expired_at`, [HOLD_SECONDS]);
-        expiresAt = expResult.rows[0].expired_at;
+        const defaultExpiresAt = expResult.rows[0].expired_at;
+        expiresAt = defaultExpiresAt;
+
+        if (payload?.supersede_order_id) {
+          const oldOrderRes = await client.query(
+            `SELECT expired_at FROM orders WHERE id = $1 AND user_id = $2 LIMIT 1`,
+            [payload.supersede_order_id, userId],
+          );
+          const oldExpiredAt = oldOrderRes.rows[0]?.expired_at;
+          if (oldExpiredAt) {
+            const oldMs = new Date(oldExpiredAt).getTime();
+            if (oldMs <= Date.now()) {
+              throw new AppError(
+                'Thời gian giữ vé (15 phút) đã hết hạn. Vui lòng chọn lại ghế/vé.',
+                409,
+                ErrorCodes.ORDER_TICKET_UNAVAILABLE,
+              );
+            }
+            if (oldMs < new Date(defaultExpiresAt).getTime()) {
+              expiresAt = oldExpiredAt;
+            }
+          }
+        }
 
         const insertSessionRes = await client.query(
           `

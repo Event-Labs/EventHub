@@ -1340,6 +1340,14 @@ export function BookingSeatsPage() {
               ) : null}
             </Panel>
           )}
+          <div className="flex items-start gap-2.5 pt-1 text-xs sm:text-sm text-amber-100 [html.light_&]:text-amber-950">
+            <Clock className="mt-0.5 size-4 sm:size-5 shrink-0 text-[#E6C17A] [html.light_&]:text-amber-700" />
+            <p className="leading-relaxed italic">
+              {isEnglish
+                ? 'You have 15 minutes to complete your booking details and payment after confirming your seat or ticket type selection. After this time, unpaid tickets will be automatically released.'
+                : 'Bạn có 15 phút để hoàn tất thông tin đặt vé và thanh toán kể từ khi xác nhận chọn ghế hoặc loại vé. Sau thời gian này, vé chưa được thanh toán sẽ tự động được giải phóng.'}
+            </p>
+          </div>
         </section>
         <OrderCard
           cart={displayCart}
@@ -2261,7 +2269,10 @@ export function BookingReviewPage() {
       if (orderToSupersede) {
         await cancelOrder(orderToSupersede).catch(() => {})
         const reholdKey = `rehold-${nextCart.eventId}-${Date.now()}`
-        const reheld = await holdSeats(availabilityPayloadFromCart(nextCart), reholdKey).catch(() => null)
+        const reheld = await holdSeats(
+          { ...availabilityPayloadFromCart(nextCart), supersede_order_id: orderToSupersede },
+          reholdKey,
+        ).catch(() => null)
         if (reheld?.hold_expires_at) {
           nextCart.holdId = reheld.hold_id || nextCart.holdId
           nextCart.holdExpiresAt = reheld.hold_expires_at
@@ -2302,10 +2313,12 @@ export function BookingReviewPage() {
       }
 
       toast.success('Đã tạo thanh toán PayOS. Vui lòng hoàn tất thanh toán trong thời gian giữ vé.')
+      const resolvedExpiresAt = checkoutData.order?.expired_at || nextCart?.holdExpiresAt || nextCart?.hold_expires_at
       const paymentCart = {
         ...nextCart,
         orderId: checkoutData.order?.id,
-        holdExpiresAt: checkoutData.order?.expired_at || nextCart?.holdExpiresAt,
+        holdExpiresAt: resolvedExpiresAt,
+        hold_expires_at: resolvedExpiresAt,
         currentStep: 4,
         currentPath: `/booking/payment?orderId=${checkoutData.order?.id || ''}`,
       }
@@ -2662,10 +2675,12 @@ export function BookingPaymentPage() {
       }
       toast.success('Đã tạo thanh toán PayOS. Vui lòng hoàn tất thanh toán trong thời gian giữ vé.')
       setCheckout(data)
+      const resolvedExpiresAt = data.order?.expired_at || cart?.holdExpiresAt || cart?.hold_expires_at
       const paymentCart = {
         ...cart,
         orderId: data.order?.id,
-        holdExpiresAt: data.order?.expired_at || cart?.holdExpiresAt,
+        holdExpiresAt: resolvedExpiresAt,
+        hold_expires_at: resolvedExpiresAt,
         currentStep: 4,
         currentPath: `/booking/payment?orderId=${data.order?.id || ''}`,
       }
@@ -2833,8 +2848,15 @@ export function BookingPaymentPage() {
     )
   }
 
+  const effectivePaymentExpiresAt = order?.expired_at || cart?.holdExpiresAt || cart?.hold_expires_at || null
+  const paymentShellCart = {
+    ...cart,
+    holdExpiresAt: effectivePaymentExpiresAt,
+    hold_expires_at: effectivePaymentExpiresAt,
+  }
+
   return (
-    <BookingShell step={4} cart={cart}>
+    <BookingShell step={4} cart={paymentShellCart}>
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px] items-start w-full max-w-full">
         <section className="space-y-4 sm:space-y-5 min-w-0 w-full max-w-full">
           <Panel>
@@ -2956,17 +2978,62 @@ function BookingShell({ step, cart, children }) {
   )
 
   const holdExpiresAt =
-    hasSeatsHeld && holdExpiresAtRaw
+    (hasSeatsHeld || step >= 2) && holdExpiresAtRaw
       ? holdExpiresAtRaw
-      : step >= 2 && !holdExpiresAtRaw
-        ? new Date(Date.now() + 15 * 60 * 1000).toISOString()
-        : null
+      : null
   const remaining = secondsLeft(holdExpiresAt)
+  const warnedThresholdsRef = useRef({})
 
   useEffect(() => {
     const timer = window.setInterval(() => setTick((value) => value + 1), 1000)
     return () => window.clearInterval(timer)
   }, [])
+
+  useEffect(() => {
+    if (!holdExpiresAt || remaining <= 0) return
+    const storageKey = `eh_hold_warn_${holdExpiresAt}`
+    let stored = {}
+    try {
+      stored = JSON.parse(sessionStorage.getItem(storageKey) || '{}') || {}
+    } catch (_) {
+      stored = {}
+    }
+    const local = warnedThresholdsRef.current[holdExpiresAt] || {}
+    const hasWarned = (key) => Boolean(local[key] || stored[key])
+    const markWarned = (keys) => {
+      const next = { ...local, ...stored }
+      keys.forEach((k) => {
+        next[k] = true
+      })
+      warnedThresholdsRef.current[holdExpiresAt] = next
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(next))
+      } catch (_) {}
+    }
+
+    if (remaining <= 30 && !hasWarned('30')) {
+      markWarned(['300', '120', '30'])
+      toast.error(
+        isEnglish
+          ? 'Only 30 seconds left! Complete payment now before your tickets are automatically released.'
+          : 'Chỉ còn 30 giây! Vui lòng hoàn tất thanh toán ngay trước khi vé tự động được giải phóng.',
+      )
+    } else if (remaining <= 120 && !hasWarned('120')) {
+      markWarned(['300', '120'])
+      toast.warning(
+        isEnglish
+          ? 'Only 2 minutes left to hold your tickets! Please complete your details and payment soon.'
+          : 'Chỉ còn 2 phút giữ vé! Vui lòng hoàn tất thông tin và thanh toán trước khi vé tự động được giải phóng.',
+      )
+    } else if (remaining <= 300 && !hasWarned('300')) {
+      markWarned(['300'])
+      toast.warning(
+        isEnglish
+          ? '5 minutes remaining to complete your booking details and payment.'
+          : 'Còn 5 phút giữ vé để hoàn tất thông tin đặt vé và thanh toán.',
+      )
+    }
+  }, [holdExpiresAt, remaining, toast, isEnglish])
 
   useEffect(() => {
     if (!holdExpiresAt) {
@@ -3106,19 +3173,57 @@ function BookingShell({ step, cart, children }) {
           </button>
         </div>
         {cart?.eventTitle && (
-          <div className="mb-3.5 sm:mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 rounded-xl sm:rounded-2xl border border-primary/25 bg-slate-900/70 p-3 sm:p-5 shadow-xl backdrop-blur-md">
-            <div className="min-w-0 flex-1">
-              <span className="text-[10px] font-black uppercase tracking-widest text-primary">
-                {isEnglish ? 'Booking for Event' : 'Sự kiện đang đặt vé'}
-              </span>
-              <h2 className="mt-1 font-display text-lg sm:text-2xl font-black text-white drop-shadow-sm line-clamp-2">
-                {isEnglish ? (translatePhrase(cart.eventTitle, 'en') || cart.eventTitle) : cart.eventTitle}
-              </h2>
+          <div className="mb-3.5 sm:mb-8 space-y-3 rounded-xl sm:rounded-2xl border border-primary/25 bg-slate-900/70 p-3 sm:p-5 shadow-xl backdrop-blur-md">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
+              <div className="min-w-0 flex-1">
+                <span className="text-[10px] font-black uppercase tracking-widest text-primary">
+                  {isEnglish ? 'Booking for Event' : 'Sự kiện đang đặt vé'}
+                </span>
+                <h2 className="mt-1 font-display text-lg sm:text-2xl font-black text-white drop-shadow-sm line-clamp-2">
+                  {isEnglish ? (translatePhrase(cart.eventTitle, 'en') || cart.eventTitle) : cart.eventTitle}
+                </h2>
+              </div>
+              {holdExpiresAt && secondsLeft(holdExpiresAt) > 0 && (
+                <div
+                  className={`flex shrink-0 items-center gap-2 self-start sm:self-auto rounded-xl border px-3 py-1 sm:px-3.5 sm:py-1.5 font-mono text-base sm:text-xl font-black transition-colors ${
+                    remaining <= 30
+                      ? 'border-rose-500/80 bg-rose-500/20 text-rose-200 shadow-[0_0_16px_rgba(244,63,94,0.35)] animate-pulse'
+                      : remaining <= 120
+                        ? 'border-orange-400/70 bg-orange-500/20 text-orange-200 shadow-[0_0_14px_rgba(251,146,60,0.3)]'
+                        : remaining <= 300
+                          ? 'border-amber-400/60 bg-amber-500/15 text-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
+                          : 'border-white/20 bg-white/5 text-white shadow-[0_0_12px_rgba(255,255,255,0.1)]'
+                  }`}
+                >
+                  <Clock className="size-4 sm:size-5 shrink-0 animate-pulse" />
+                  <span>{formatCountdown(remaining)}</span>
+                </div>
+              )}
             </div>
-            {holdExpiresAt && secondsLeft(holdExpiresAt) > 0 && (
-              <div className="flex shrink-0 items-center gap-2 self-start sm:self-auto rounded-xl border border-white/20 bg-white/5 px-3 py-1 sm:px-3.5 sm:py-1.5 font-mono text-base sm:text-xl font-black text-white shadow-[0_0_12px_rgba(255,255,255,0.1)]">
-                <Clock className="size-4 sm:size-5 text-white animate-pulse shrink-0" />
-                <span className="text-white">{formatCountdown(remaining)}</span>
+            {holdExpiresAt && remaining > 0 && remaining <= 300 && (
+              <div
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs sm:text-sm font-semibold ${
+                  remaining <= 30
+                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
+                    : remaining <= 120
+                      ? 'border-orange-400/45 bg-orange-500/15 text-orange-200'
+                      : 'border-amber-400/40 bg-amber-500/10 text-amber-200'
+                }`}
+              >
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>
+                  {remaining <= 30
+                    ? (isEnglish
+                        ? 'Less than 30 seconds left! Please complete payment now before your tickets are released.'
+                        : 'Còn dưới 30 giây! Vui lòng hoàn tất thanh toán ngay trước khi vé tự động được giải phóng.')
+                    : remaining <= 120
+                      ? (isEnglish
+                          ? 'Less than 2 minutes left to hold your tickets! Please complete payment soon.'
+                          : 'Chỉ còn dưới 2 phút giữ vé! Vui lòng hoàn tất thanh toán sớm.')
+                      : (isEnglish
+                          ? 'Less than 5 minutes left to complete your booking and payment.'
+                          : 'Còn dưới 5 phút giữ vé để hoàn tất đặt vé và thanh toán.')}
+                </span>
               </div>
             )}
           </div>
