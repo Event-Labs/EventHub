@@ -214,12 +214,6 @@ export function OrganizerAttendeesPage() {
 
     if (currentPlan && !currentPlan.attendee_export_enabled) {
       toast.error('Gói dịch vụ hiện tại không hỗ trợ tính năng xuất danh sách người tham dự. Vui lòng nâng cấp gói để sử dụng.')
-      navigate('/organizer/subscriptions', {
-        state: {
-          returnTo: selectedEventId ? `/organizer/attendees?eventId=${selectedEventId}` : '/organizer/attendees',
-          message: 'Tính năng Xuất danh sách người tham dự yêu cầu gói hỗ trợ xuất dữ liệu. Vui lòng nâng cấp gói dịch vụ.',
-        },
-      })
       return
     }
 

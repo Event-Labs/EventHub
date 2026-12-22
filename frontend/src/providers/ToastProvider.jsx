@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
@@ -13,7 +14,7 @@ const TOAST_STYLES = {
   },
   error: {
     icon: AlertCircle,
-    className: 'border-error/30 bg-error/15 text-error',
+    className: 'border-rose-500/50 bg-[#1f0d14]/95 text-rose-200 [html.light_&]:border-rose-300 [html.light_&]:bg-rose-50 [html.light_&]:text-rose-700',
   },
   warning: {
     icon: AlertCircle,
@@ -144,14 +145,18 @@ export function ToastProvider({ children }) {
     return () => window.removeEventListener('eventhub:toast', handleToastEvent)
   }, [showToast])
 
+  const toastContainer = (
+    <div className="pointer-events-none fixed right-4 top-20 z-[100000] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-3">
+      {toasts.map((toast) => (
+        <ToastItem key={toast.id} toast={toast} onDismiss={dismiss} />
+      ))}
+    </div>
+  )
+
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="fixed right-4 top-20 z-[100] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-3">
-        {toasts.map((toast) => (
-          <ToastItem key={toast.id} toast={toast} onDismiss={dismiss} />
-        ))}
-      </div>
+      {typeof document !== 'undefined' ? createPortal(toastContainer, document.body) : toastContainer}
     </ToastContext.Provider>
   )
 }
@@ -237,7 +242,7 @@ function ToastItem({ toast, onDismiss }) {
   return (
     <div
       role="status"
-      className={`eventhub-toast ${toast.leaving ? 'eventhub-toast-leave' : 'eventhub-toast-enter'} flex items-start gap-3 rounded-lg border px-4 py-3 shadow-lg backdrop-blur-md ${config.className}`}
+      className={`eventhub-toast pointer-events-auto ${toast.leaving ? 'eventhub-toast-leave' : 'eventhub-toast-enter'} flex items-start gap-3 rounded-lg border px-4 py-3 shadow-lg backdrop-blur-md ${config.className}`}
     >
       <Icon className={`mt-0.5 size-5 shrink-0 ${config.iconClassName || ''}`} />
       <p className="min-w-0 flex-1 text-sm font-semibold leading-5">{displayMessage}</p>

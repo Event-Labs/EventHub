@@ -1196,7 +1196,7 @@ export function OrganizerDashboardPage() {
       // Comparison stats if enabled
       if (comparison.enabled) {
         const compRange = getDateRange('custom', { from: comparison.from, to: comparison.to })
-        const compParams = { dateFrom: compRange.dateFrom, dateTo: compRange.dateTo }
+        const compParams = { dateFrom: compRange.dateFrom, dateTo: compRange.dateTo, isComparison: 'true' }
         if (selectedEventId) compParams.eventId = selectedEventId
         const compData = await fetchRevenueStats(compParams)
         setComparisonStats(compData)
@@ -1219,12 +1219,6 @@ export function OrganizerDashboardPage() {
   const loadFinancialSummary = useCallback(async () => {
     if (currentPlan && !currentPlan.ai_report_enabled) {
       toast.error('Gói dịch vụ hiện tại không hỗ trợ Cố vấn & Báo cáo doanh thu AI. Vui lòng nâng cấp gói để sử dụng.')
-      navigate('/organizer/subscriptions', {
-        state: {
-          returnTo: '/organizer',
-          message: 'Tính năng Cố vấn & Báo cáo doanh thu AI yêu cầu gói Chuyên Nghiệp hoặc Doanh Nghiệp. Vui lòng nâng cấp gói để sử dụng.',
-        },
-      })
       return
     }
 
@@ -1307,8 +1301,13 @@ export function OrganizerDashboardPage() {
     : 0
 
   const [isExportingExcel, setIsExportingExcel] = useState(false)
+  const isExportLocked = Boolean(currentPlan && !currentPlan.attendee_export_enabled)
 
   const handleExportExcel = async () => {
+    if (isExportLocked) {
+      toast.error('Gói dịch vụ hiện tại không hỗ trợ tính năng Xuất báo cáo. Vui lòng nâng cấp gói để sử dụng.')
+      return
+    }
     setIsExportingExcel(true)
     try {
       await exportOrganizerRevenueToExcel({
@@ -1376,12 +1375,6 @@ export function OrganizerDashboardPage() {
             comparisonLocked={Boolean(currentPlan && !currentPlan.advanced_analytics_enabled)}
             onComparisonLockedClick={() => {
               toast.error('Tính năng so sánh dữ liệu chỉ dành cho gói nâng cao. Vui lòng nâng cấp gói để sử dụng.')
-              navigate('/organizer/subscriptions', {
-                state: {
-                  returnTo: '/organizer',
-                  message: 'Tính năng so sánh kỳ doanh thu yêu cầu gói nâng cao. Vui lòng nâng cấp gói để sử dụng.',
-                },
-              })
             }}
             onPresetChange={(val) => {
               pendingEventAutoRangeRef.current = false
@@ -1408,12 +1401,18 @@ export function OrganizerDashboardPage() {
           <button
             type="button"
             onClick={handleExportExcel}
-            disabled={isExportingExcel || !stats}
-            title={isEnglish ? 'Export metrics and revenue chart to Excel file (.xlsx)' : 'Xuất bảng số liệu và biểu đồ doanh thu ra file Excel (.xlsx)'}
+            disabled={isExportingExcel || (!isExportLocked && !stats)}
+            title={
+              isExportLocked
+                ? (isEnglish ? 'Upgrade plan to unlock Export Report' : 'Cần nâng cấp gói để mở khóa Xuất báo cáo')
+                : (isEnglish ? 'Export metrics and revenue chart to Excel file (.xlsx)' : 'Xuất bảng số liệu và biểu đồ doanh thu ra file Excel (.xlsx)')
+            }
             className="inline-flex h-10 items-center gap-2 rounded-xl border border-[#C99A47]/50 bg-[#C99A47]/10 px-3.5 sm:px-4 text-xs sm:text-sm font-bold text-[#E6C17A] shadow-sm backdrop-blur-md transition-all hover:border-[#E6C17A] hover:bg-[#C99A47]/20 hover:shadow-[0_0_15px_rgba(201,154,71,0.25)] active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed [html.light_&]:border-[#C99A47]/50 [html.light_&]:bg-[#FAF4EB]/80 [html.light_&]:text-[#8B5E0F] [html.light_&]:hover:border-[#C99A47] [html.light_&]:hover:bg-[#F5EBDD]"
           >
             {isExportingExcel ? (
               <Loader2 className="size-4 animate-spin text-[#E6C17A] [html.light_&]:text-[#8B5E0F]" />
+            ) : isExportLocked ? (
+              <Lock className="size-4 text-[#E6C17A] [html.light_&]:text-[#8B5E0F]" />
             ) : (
               <FileSpreadsheet className="size-4 text-[#E6C17A] [html.light_&]:text-[#8B5E0F]" />
             )}

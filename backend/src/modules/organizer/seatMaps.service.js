@@ -127,7 +127,10 @@ class SeatMapsService {
     return { deleted: true };
   }
 
-  async generateSeatMapFromImage(file) {
+  async generateSeatMapFromImage(userId, file) {
+    const organizerId = await this.resolveOrganizerId(userId);
+    await subscriptionGuard.assertAiSeatMapAllowed(organizerId);
+
     if (!file || !file.buffer) {
       throw new AppError('Vui lòng chọn file ảnh sơ đồ ghế (PNG, JPG, WEBP).', 400, ErrorCodes.INVALID_INPUT);
     }

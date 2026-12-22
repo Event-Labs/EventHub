@@ -8,6 +8,7 @@ import {
   AlertCircle,
   Percent,
   Loader2,
+  Lock,
   Check,
   X
 } from 'lucide-react'
@@ -21,6 +22,7 @@ import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 import { Modal } from '../../components/Modal.jsx'
 import promotionService from '../../services/promotions'
 import { fetchOrganizerEvents } from '../../services/organizerEvents'
+import { fetchCurrentPlan } from '@/services/subscriptions.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
 import { isEventEnded } from './eventStatusUtil.js'
 
@@ -234,7 +236,20 @@ function isEligiblePromoEvent(e) {
 
 export function OrganizerPromosPage() {
   const toast = useToast()
+  const [currentPlan, setCurrentPlan] = useState(null)
   const [promos, setPromos] = useState([])
+
+  useEffect(() => {
+    fetchCurrentPlan()
+      .then((res) => {
+        if (res?.active && res?.plan) {
+          setCurrentPlan(res.plan)
+        }
+      })
+      .catch(() => setCurrentPlan(null))
+  }, [])
+
+  const isPromoLocked = Boolean(currentPlan && !currentPlan.promo_code_enabled)
   const [events, setEvents] = useState([])
   const [loading, setLoading] = useState(true)
   const [filters, setFilters] = useState(DEFAULT_FILTERS)
@@ -469,12 +484,17 @@ export function OrganizerPromosPage() {
       action={
         <button
           className="flex items-center gap-2 org-btn-primary"
+          title={isPromoLocked ? 'Cần nâng cấp gói để tạo mã khuyến mãi' : 'Tạo mã khuyến mãi'}
           onClick={() => {
+            if (isPromoLocked) {
+              toast.error('Gói dịch vụ hiện tại không hỗ trợ tạo mã khuyến mãi. Vui lòng nâng cấp gói để sử dụng.')
+              return
+            }
             resetForm();
             setShowCreateModal(true);
           }}
         >
-          <Plus className="size-4" />
+          {isPromoLocked ? <Lock className="size-4" /> : <Plus className="size-4" />}
           Tạo mã khuyến mãi
         </button>
       }

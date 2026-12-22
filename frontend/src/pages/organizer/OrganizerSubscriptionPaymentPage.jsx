@@ -5,7 +5,6 @@ import {
   Clock3,
   ExternalLink,
   Loader2,
-  RefreshCw,
   XCircle,
 } from 'lucide-react'
 import { fetchSubscriptionPaymentStatus } from '@/services/subscriptions.js'
@@ -43,18 +42,15 @@ export function OrganizerSubscriptionPaymentPage() {
 
   const [data, setData]       = useState(null)
   const [loading, setLoading] = useState(true)
-  const [syncing, setSyncing] = useState(false)
   const [tick, setTick]       = useState(0)
 
-  const fetchStatus = useCallback(async (showLoader = false) => {
+  const fetchStatus = useCallback(async () => {
     if (!paymentId) return
-    if (showLoader) setSyncing(true)
     try {
       const result = await fetchSubscriptionPaymentStatus(paymentId)
       setData(result)
     } catch (_) {}
     finally {
-      setSyncing(false)
       setLoading(false)
     }
   }, [paymentId])
@@ -94,7 +90,11 @@ export function OrganizerSubscriptionPaymentPage() {
 
   if (!paymentId) {
     return (
-      <OrganizerPage title="Thanh toán gói dịch vụ">
+      <OrganizerPage
+        title="Thanh toán gói dịch vụ"
+        backLink={returnTo || '/organizer/subscriptions'}
+        backLabel="Quay lại"
+      >
         <OrganizerPanel className="py-16 text-center border-dashed">
           <p className="text-muted">Không tìm thấy thông tin thanh toán.</p>
         </OrganizerPanel>
@@ -131,7 +131,11 @@ export function OrganizerSubscriptionPaymentPage() {
   // ── Expired / Cancelled ──────────────────────────────────────────────────
   if (data?.status === 'EXPIRED' || cancelled || remaining === 0) {
     return (
-      <OrganizerPage title="Thanh toán gói dịch vụ">
+      <OrganizerPage
+        title="Thanh toán gói dịch vụ"
+        backLink={returnTo || '/organizer/subscriptions'}
+        backLabel="Quay lại"
+      >
         <OrganizerPanel className="py-16 text-center">
           <XCircle className="mx-auto size-14 text-error" />
           <h2 className="mt-4 text-xl font-extrabold text-content">Giao dịch đã hết hạn</h2>
@@ -154,7 +158,8 @@ export function OrganizerSubscriptionPaymentPage() {
   return (
     <OrganizerPage
       title="Thanh toán gói dịch vụ"
-
+      backLink={returnTo || '/organizer/subscriptions'}
+      backLabel="Quay lại"
     >
       <div className="grid gap-6 lg:grid-cols-[1fr_300px] text-content animate-in fade-in">
         {/* Main — QR + link */}
@@ -218,7 +223,7 @@ export function OrganizerSubscriptionPaymentPage() {
             </p>
             <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-panel-soft">
               <div
-                className="h-full rounded-full bg-primary transition-all"
+                className="h-full rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] transition-all"
                 style={{ width: `${Math.min(100, (remaining / (15 * 60)) * 100)}%` }}
               />
             </div>
@@ -233,34 +238,9 @@ export function OrganizerSubscriptionPaymentPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-muted">Số tiền</span>
-                <span className="font-bold text-primary">{fmtCurrency(payment?.amount)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted">Trạng thái</span>
-                <span className="font-bold text-warning">{data?.status ?? 'PENDING'}</span>
+                <span className="font-bold text-content">{fmtCurrency(payment?.amount)}</span>
               </div>
             </div>
-          </OrganizerPanel>
-
-          {/* Actions */}
-          <OrganizerPanel>
-            <button
-              type="button"
-              onClick={() => fetchStatus(true)}
-              disabled={syncing}
-              className="org-btn-secondary w-full"
-            >
-              <RefreshCw className={`size-4 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái'}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/organizer/subscriptions')}
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-error/30 bg-error/10 py-2.5 text-sm font-bold text-error transition hover:bg-error/20"
-            >
-              <XCircle className="size-4" />
-              Hủy & quay lại
-            </button>
           </OrganizerPanel>
         </div>
       </div>
