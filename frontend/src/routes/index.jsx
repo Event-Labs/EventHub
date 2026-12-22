@@ -1,6 +1,7 @@
 import { lazy } from 'react'
-import { createBrowserRouter, Navigate } from 'react-router-dom'
+import { createBrowserRouter, Navigate, useRouteError } from 'react-router-dom'
 import { AppLayout } from '@/layouts/AppLayout.jsx'
+import { isDynamicImportError, tryRecoverFromChunkError } from '@/utils/chunkRecovery.js'
 import { HomePage } from '@/pages/public/HomePage.jsx'
 import { EventsPage } from '@/pages/customer/events/EventsPage.jsx'
 import { EventDetailPage } from '@/pages/customer/events/EventDetailPage.jsx'
@@ -8,9 +9,57 @@ import { AdminNotificationsPage } from '@/pages/admin/AdminNotificationsPage.jsx
 import { OrganizerNotificationsPage } from '@/pages/organizer/OrganizerNotificationsPage.jsx'
 import { StaffNotificationsPage } from '@/pages/staff/StaffNotificationsPage.jsx'
 
-// Helper for lazy loading named exports
+// Helper for lazy loading named exports with automatic stale-chunk reload recovery
 const lazyNamed = (importer, name) =>
-  lazy(() => importer().then((m) => ({ default: m[name] || m.default })))
+  lazy(() =>
+    importer()
+      .then((m) => ({ default: m[name] || m.default }))
+      .catch((err) => {
+        if (tryRecoverFromChunkError(err)) {
+          return new Promise(() => {})
+        }
+        throw err
+      }),
+  )
+
+function RouteErrorFallback() {
+  const error = useRouteError()
+  const isChunkErr = isDynamicImportError(error)
+
+  if (isChunkErr && tryRecoverFromChunkError(error)) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#060b18] p-6 text-center text-white">
+        <div className="size-8 animate-spin rounded-full border-2 border-[#C99A47] border-t-transparent mb-3" />
+        <p className="text-sm font-semibold text-slate-200">Đang cập nhật phiên bản mới...</p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#060b18] p-6">
+      <div className="w-full max-w-md rounded-2xl border border-red-500/20 bg-red-500/10 p-8 text-center backdrop-blur-md">
+        <div className="mx-auto mb-3 grid size-12 place-items-center rounded-2xl border border-red-500/30 bg-red-500/20 text-red-400">
+          <span className="text-xl font-bold">!</span>
+        </div>
+        <h2 className="mb-1 text-base font-bold text-white">
+          Đã có lỗi xảy ra khi tải trang
+        </h2>
+        <p className="mb-5 text-xs leading-relaxed text-slate-300">
+          {isChunkErr
+            ? 'Phiên bản mới của ứng dụng đã được cập nhật. Vui lòng tải lại trang.'
+            : (error?.message || 'Vui lòng làm mới trang hoặc thử lại sau.')}
+        </p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="cursor-pointer rounded-xl bg-gradient-to-r from-[#C99A47] to-[#E6C17A] px-5 py-2.5 text-xs font-bold text-[#0D1B2A] shadow-md transition hover:brightness-105"
+        >
+          Tải lại trang
+        </button>
+      </div>
+    </div>
+  )
+}
 
 // Booking
 const BookingCheckoutPage = lazyNamed(() => import('@/pages/customer/booking/BookingCheckoutPage.jsx'), 'BookingCheckoutPage')
@@ -100,6 +149,7 @@ export const router = createBrowserRouter([
   {
     path: '/admin',
     element: <AdminLayout />,
+    errorElement: <RouteErrorFallback />,
     children: [
       {
         index: true,
@@ -194,6 +244,7 @@ export const router = createBrowserRouter([
   {
     path: '/organizer',
     element: <OrganizerLayout />,
+    errorElement: <RouteErrorFallback />,
     children: [
       {
         index: true,
@@ -296,6 +347,7 @@ export const router = createBrowserRouter([
   {
     path: '/staff',
     element: <StaffLayout />,
+    errorElement: <RouteErrorFallback />,
     children: [
       {
         index: true,
@@ -370,6 +422,7 @@ export const router = createBrowserRouter([
   {
     path: '/',
     element: <AppLayout />,
+    errorElement: <RouteErrorFallback />,
     children: [
       {
         index: true,
