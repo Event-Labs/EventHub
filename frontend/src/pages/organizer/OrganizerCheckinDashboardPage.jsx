@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import {
   BarChart3,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -28,6 +31,196 @@ import { CheckinTrendLineChart } from './checkin/CheckinTrendLineChart.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 
 const EVENT_PICKER_PRIORITY = ['RUNNING', 'ENDED', 'UPCOMING', 'HIDDEN', 'DRAFT', 'CANCELLED']
+
+function SessionFilterDropdown({ sessions = [], value = '', onChange, isEnglish = false }) {
+  const PAGE_SIZE = 5
+  const POPOVER_WIDTH = 240
+  const [isOpen, setIsOpen] = useState(false)
+  const [page, setPage] = useState(1)
+  const [popupStyle, setPopupStyle] = useState(null)
+  const triggerRef = useRef(null)
+  const popupRef = useRef(null)
+
+  const totalPages = Math.max(1, Math.ceil(sessions.length / PAGE_SIZE))
+  const paginatedSessions = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE
+    return sessions.slice(start, start + PAGE_SIZE)
+  }, [sessions, page])
+
+  const selectedSession = useMemo(
+    () => sessions.find((s) => String(s.session_id) === String(value)) || null,
+    [sessions, value],
+  )
+  const selectedLabel = selectedSession
+    ? selectedSession.session_name
+    : isEnglish
+      ? 'All sessions'
+      : 'Tất cả phiên'
+
+  const calculatePosition = useCallback(() => {
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect) return null
+    const itemCount = Math.min(sessions.length, PAGE_SIZE) + 1
+    const estimatedHeight = itemCount * 34 + (totalPages > 1 ? 42 : 16)
+    const spaceBelow = window.innerHeight - rect.bottom
+    const spaceAbove = rect.top
+    let top = rect.bottom + 6
+    if (spaceBelow < estimatedHeight && spaceAbove > spaceBelow) {
+      top = Math.max(12, rect.top - estimatedHeight - 6)
+    }
+    const right = Math.max(16, Math.min(window.innerWidth - POPOVER_WIDTH - 16, window.innerWidth - rect.right))
+    return { top, right }
+  }, [sessions.length, totalPages])
+
+  useLayoutEffect(() => {
+    if (!isOpen) return undefined
+    const updatePosition = () => {
+      const pos = calculatePosition()
+      if (pos) setPopupStyle(pos)
+    }
+    updatePosition()
+
+    const handlePointerDown = (event) => {
+      if (!triggerRef.current?.contains(event.target) && !popupRef.current?.contains(event.target)) {
+        setIsOpen(false)
+      }
+    }
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setIsOpen(false)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+    }
+  }, [isOpen, calculatePosition])
+
+  const handleToggle = () => {
+    if (!isOpen) {
+      const selectedIdx = value
+        ? sessions.findIndex((s) => String(s.session_id) === String(value))
+        : -1
+      setPage(selectedIdx >= 0 ? Math.floor(selectedIdx / PAGE_SIZE) + 1 : 1)
+      const pos = calculatePosition()
+      if (pos) setPopupStyle(pos)
+      setIsOpen(true)
+    } else {
+      setIsOpen(false)
+    }
+  }
+
+  const handleSelect = (nextValue) => {
+    onChange?.(nextValue)
+    setIsOpen(false)
+  }
+
+  return (
+    <div className="relative inline-block">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={handleToggle}
+        className={`flex h-8 w-[170px] items-center justify-between gap-2 rounded-lg border px-2.5 text-left text-xs font-semibold shadow-sm transition outline-none cursor-pointer ${
+          isOpen
+            ? 'border-primary/60 bg-[#0d172e] ring-2 ring-primary/20 text-white [html.light_&]:bg-white [html.light_&]:border-[#C99A47] [html.light_&]:text-[#0D1B2A]'
+            : 'border-white/15 bg-[#0d172e] text-white hover:border-white/30 [html.light_&]:bg-white [html.light_&]:border-[#C99A47]/40 [html.light_&]:text-[#0D1B2A]'
+        }`}
+      >
+        <span className="min-w-0 flex-1 truncate" title={selectedLabel}>
+          {selectedLabel}
+        </span>
+        <ChevronDown
+          className={`size-3.5 shrink-0 text-slate-400 transition-transform duration-200 ${
+            isOpen ? 'rotate-180 text-primary [html.light_&]:text-[#C99A47]' : ''
+          }`}
+        />
+      </button>
+
+      {isOpen && popupStyle &&
+        createPortal(
+          <div
+            ref={popupRef}
+            style={{
+              top: `${popupStyle.top}px`,
+              right: `${popupStyle.right}px`,
+              width: `${POPOVER_WIDTH}px`,
+            }}
+            className="fixed z-[9999] overflow-hidden rounded-xl border border-white/20 bg-[#0b1329]/95 p-1.5 text-white shadow-2xl shadow-black/95 backdrop-blur-2xl [html.light_&]:bg-white/98 [html.light_&]:border-[#C99A47]/35 [html.light_&]:text-[#0D1B2A] [html.light_&]:shadow-xl"
+          >
+            <div className="border-b border-white/10 pb-1 mb-1 [html.light_&]:border-slate-200">
+              <button
+                type="button"
+                onClick={() => handleSelect('')}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-all cursor-pointer ${
+                  value === ''
+                    ? 'border border-[#C99A47]/45 bg-gradient-to-r from-[#C99A47]/20 via-[#E6C17A]/15 to-[#C99A47]/20 font-bold text-[#E6C17A] [html.light_&]:bg-[#FAF4EB] [html.light_&]:border-[#C99A47]/50 [html.light_&]:text-[#0D1B2A]'
+                    : 'border border-transparent font-medium text-slate-300 hover:bg-white/10 hover:text-white [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-amber-50/80'
+                }`}
+              >
+                <span className="truncate flex-1">{isEnglish ? 'All sessions' : 'Tất cả phiên'}</span>
+                {value === '' && <Check className="size-3.5 shrink-0 text-[#E6C17A] [html.light_&]:text-[#C99A47]" />}
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              {paginatedSessions.map((s) => {
+                const isSelected = String(s.session_id) === String(value)
+                return (
+                  <button
+                    key={s.session_id}
+                    type="button"
+                    onClick={() => handleSelect(s.session_id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-all cursor-pointer ${
+                      isSelected
+                        ? 'border border-[#C99A47]/45 bg-gradient-to-r from-[#C99A47]/20 via-[#E6C17A]/15 to-[#C99A47]/20 font-bold text-[#E6C17A] [html.light_&]:bg-[#FAF4EB] [html.light_&]:border-[#C99A47]/50 [html.light_&]:text-[#0D1B2A]'
+                        : 'border border-transparent font-medium text-slate-300 hover:bg-white/10 hover:text-white [html.light_&]:text-[#1B365D] [html.light_&]:hover:bg-amber-50/80'
+                    }`}
+                  >
+                    <span className="truncate flex-1" title={s.session_name}>
+                      {s.session_name}
+                    </span>
+                    {isSelected && <Check className="size-3.5 shrink-0 text-[#E6C17A] [html.light_&]:text-[#C99A47]" />}
+                  </button>
+                )
+              })}
+            </div>
+
+            {totalPages > 1 && (
+              <div className="mt-1.5 flex items-center justify-between border-t border-white/10 pt-1.5 px-1 [html.light_&]:border-slate-200">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="grid size-6 place-items-center rounded-md border border-white/15 text-slate-300 hover:border-[#E6C17A] hover:text-[#E6C17A] disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer [html.light_&]:border-slate-300 [html.light_&]:text-slate-600"
+                  title={isEnglish ? 'Previous page' : 'Trang trước'}
+                >
+                  <ChevronLeft className="size-3.5" />
+                </button>
+                <span className="text-[11px] font-semibold text-slate-400 [html.light_&]:text-slate-600">
+                  {page} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="grid size-6 place-items-center rounded-md border border-white/15 text-slate-300 hover:border-[#E6C17A] hover:text-[#E6C17A] disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer [html.light_&]:border-slate-300 [html.light_&]:text-slate-600"
+                  title={isEnglish ? 'Next page' : 'Trang kế tiếp'}
+                >
+                  <ChevronRight className="size-3.5" />
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+    </div>
+  )
+}
 
 function fmtDateTime(iso) {
   if (!iso) return '—'
@@ -532,8 +725,11 @@ export function OrganizerCheckinDashboardPage() {
   )
 
   // 3. Reset and load on event change
+  const [selectedTicketSessionId, setSelectedTicketSessionId] = useState('')
+
   useEffect(() => {
     if (!selectedEventId) return
+    setSelectedTicketSessionId('')
     setStats(null)
     setInitialLoading(true)
     setError('')
@@ -555,7 +751,15 @@ export function OrganizerCheckinDashboardPage() {
   const overall = stats?.overall ?? { total_tickets: 0, checked_in: 0, valid: 0, cancelled: 0, checkin_rate: 0 }
   const bySession = stats?.by_session ?? []
   const byTicketType = stats?.by_ticket_type ?? []
+  const bySessionTicketType = stats?.by_session_ticket_type ?? []
   const timeline = stats?.checkin_timeline ?? []
+
+  const filteredTicketTypes = useMemo(() => {
+    if (!selectedTicketSessionId) return byTicketType
+    return bySessionTicketType.filter(
+      (tt) => String(tt.session_id) === String(selectedTicketSessionId),
+    )
+  }, [selectedTicketSessionId, byTicketType, bySessionTicketType])
 
   return (
     <OrganizerPage
@@ -657,14 +861,24 @@ export function OrganizerCheckinDashboardPage() {
 
           {/* ── ROW 4: TICKET ANALYTICS (CHECK-IN BY TICKET TYPE) ── */}
           <OrganizerPanel>
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Ticket className="size-5 text-[#E6C17A]" />
                 <h2 className="font-bold text-content text-base">{isEnglish ? 'Check-in by Ticket Tier' : 'Check-in theo hạng vé'}</h2>
               </div>
-              <span className="text-xs text-slate-400">{byTicketType.length} {isEnglish ? 'ticket tiers' : 'hạng vé'}</span>
+              <div className="flex flex-wrap items-center gap-3">
+                {bySession.length > 0 && (
+                  <SessionFilterDropdown
+                    sessions={bySession}
+                    value={selectedTicketSessionId}
+                    onChange={setSelectedTicketSessionId}
+                    isEnglish={isEnglish}
+                  />
+                )}
+                <span className="text-xs text-slate-400">{filteredTicketTypes.length} {isEnglish ? 'ticket tiers' : 'hạng vé'}</span>
+              </div>
             </div>
-            <TicketTypeStackedBarChart data={byTicketType} />
+            <TicketTypeStackedBarChart data={filteredTicketTypes} />
           </OrganizerPanel>
 
           {/* ── ROW 5: CHECK-IN TREND (OVER TIME) ── */}
