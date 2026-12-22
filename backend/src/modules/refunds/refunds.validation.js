@@ -108,6 +108,7 @@ const refundQuerySchema = z.object({
       'SUBMITTED',
       'RECONCILING',
       'REJECTED',
+      'CANCELLED',
       'REFUNDED',
       'FAILED',
       'DISPUTED',

@@ -14,6 +14,7 @@ router.post('/payos/webhook', refundsController.payosPayoutWebhook);
 router.use(protect);
 
 router.post('/', refundActionLimiter, refundsController.submitRefundRequest);
+router.post('/:id/cancel', refundActionLimiter, refundsController.cancelRefundRequest);
 router.post('/payout-info', refundBankUpdateLimiter, refundsController.submitPayoutInfo);
 router.post('/:id/confirm-bank', refundBankUpdateLimiter, refundsController.confirmPayoutBank);
 router.post('/confirm-bank', refundBankUpdateLimiter, refundsController.confirmPayoutBank);

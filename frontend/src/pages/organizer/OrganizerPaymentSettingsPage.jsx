@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -128,6 +129,7 @@ export function OrganizerPaymentSettingsPage() {
   const toast = useToast()
   const navigate = useNavigate()
   const location = useLocation()
+  const queryClient = useQueryClient()
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [testing, setTesting] = useState(false)
@@ -373,6 +375,7 @@ export function OrganizerPaymentSettingsPage() {
       setIsEditing(false)
       setTestState({ status: 'success', message: 'Kênh thanh toán đã được kết nối thành công.' })
       toast.success('Kênh thanh toán đã được kết nối thành công.')
+      queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
       if (returnTo) {
         navigate(returnTo, {
           replace: true,
@@ -464,6 +467,7 @@ export function OrganizerPaymentSettingsPage() {
           { headers: { 'X-Organizer-Sensitive-Token': sensitiveToken } },
         )
         toast.success('Đã tạm khóa khẩn cấp kênh thanh toán. Các đơn mới đã bị chặn, webhook & đối soát đơn cũ vẫn hoạt động.')
+        queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
         await fetchChannel()
       } catch (err) {
         toast.error(getApiMessage(err, 'Không thể tạm khóa kênh thanh toán.'))
@@ -480,6 +484,7 @@ export function OrganizerPaymentSettingsPage() {
           { headers: { 'X-Organizer-Sensitive-Token': sensitiveToken } },
         )
         toast.success('Đã mở khóa kênh thanh toán thành công.')
+        queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
         await fetchChannel()
       } catch (err) {
         toast.error(getApiMessage(err, 'Không thể mở khóa kênh thanh toán. Vui lòng xoay vòng API Key & Checksum Key mới nếu khóa cũ đã thu hồi.'))
@@ -496,6 +501,7 @@ export function OrganizerPaymentSettingsPage() {
           { headers: { 'X-Organizer-Sensitive-Token': sensitiveToken } },
         )
         toast.success('Đã vô hiệu hóa kênh thanh toán.')
+        queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
         await fetchChannel()
       } catch (err) {
         toast.error(getApiMessage(err, 'Không thể vô hiệu hóa kênh thanh toán.'))
@@ -529,6 +535,7 @@ export function OrganizerPaymentSettingsPage() {
         balance: data?.balance,
       })
       toast.success('Kết nối Kênh chi PayOS thành công!')
+      queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
       await fetchChannel()
     } catch (err) {
       const msg = getApiMessage(err, 'Không thể kết nối Kênh chi PayOS. Vui lòng kiểm tra lại cấu hình.')
@@ -1073,12 +1080,6 @@ export function OrganizerPaymentSettingsPage() {
                   )}
                 </div>
 
-                {isPayoutIdentityLocked && (
-                  <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-4 text-xs text-amber-200 [html.light_&]:bg-amber-50 [html.light_&]:border-amber-300 [html.light_&]:text-amber-900">
-                    Đang có {restrictions?.open_refunds_count || 0} nghĩa vụ hoàn tiền tồn đọng nên Client ID Kênh chi được khóa cố định. Bạn vẫn có thể xoay vòng API Key &amp; Checksum Key mới.
-                  </div>
-                )}
-
                 <div className="rounded-xl border border-border-soft/30 bg-panel-soft p-4 text-sm text-content space-y-1.5 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-200 [html.light_&]:text-[#0D1B2A]">
                   <p className="mb-2 font-bold text-primary [html.light_&]:text-[#B45309]">Kết nối Kênh chi đã lưu</p>
                   <p>
@@ -1097,25 +1098,6 @@ export function OrganizerPaymentSettingsPage() {
                     <span className="font-medium text-muted [html.light_&]:text-slate-500">Checksum Key (Kênh chi):</span>{' '}
                     {channel?.has_payout_checksum_key ? 'Đã lưu an toàn (mã hóa AES-256)' : 'Chưa cấu hình'}
                   </p>
-                  {serverIp && (
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border-soft/20 pt-3 [html.light_&]:border-slate-200">
-                      <p>
-                        <span className="font-medium text-muted [html.light_&]:text-slate-500">IP Outbound riêng:</span>{' '}
-                        <strong className="font-mono text-primary font-bold [html.light_&]:text-[#B45309]">{serverIp}</strong>
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(serverIp)
-                          toast.success(`Đã sao chép IP gửi đi riêng: ${serverIp}`)
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#C99A47] to-[#E6C17A] px-3 py-1.5 text-xs font-bold text-[#0D1B2A] hover:opacity-90 transition shadow-sm cursor-pointer"
-                      >
-                        <Copy className="size-3.5" />
-                        Sao chép IP
-                      </button>
-                    </div>
-                  )}
                 </div>
 
                 <div className="flex flex-wrap gap-3">

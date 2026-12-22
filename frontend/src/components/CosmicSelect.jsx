@@ -23,6 +23,7 @@ export function CosmicSelect({
   minWidth = 'min-w-[160px]',
   size = 'md', // 'sm' | 'md'
   align = 'auto', // 'auto' | 'left' | 'right'
+  placement = 'auto', // 'auto' | 'bottom' | 'top'
   label,
   icon: Icon,
 }) {
@@ -63,8 +64,14 @@ export function CosmicSelect({
     const estimatedHeight = Math.min(normalizedOptions.length * itemH + 16, 320)
 
     let top = rect.bottom + 6
-    // If not enough room below but enough room above, flip upward
-    if (spaceBelow < estimatedHeight && spaceAbove > spaceBelow) {
+    let maxHeight = 256
+    if (placement === 'bottom') {
+      top = rect.bottom + 6
+      maxHeight = Math.max(140, Math.min(260, spaceBelow - 16))
+    } else if (placement === 'top') {
+      top = Math.max(12, rect.top - estimatedHeight - 6)
+    } else if (spaceBelow < estimatedHeight && spaceAbove > spaceBelow) {
+      // If not enough room below but enough room above, flip upward
       top = Math.max(12, rect.top - estimatedHeight - 6)
     }
 
@@ -86,6 +93,7 @@ export function CosmicSelect({
         left: 'auto',
         minWidth: minW,
         maxWidth: Math.max(rect.width, maxW),
+        maxHeight,
       }
     }
 
@@ -97,8 +105,9 @@ export function CosmicSelect({
       right: 'auto',
       minWidth: minW,
       maxWidth: Math.max(rect.width, maxW),
+      maxHeight,
     }
-  }, [normalizedOptions.length, size, align])
+  }, [normalizedOptions.length, size, align, placement])
 
   // Synchronously compute position before browser paints whenever open
   useLayoutEffect(() => {
@@ -219,7 +228,10 @@ export function CosmicSelect({
               isSmall ? 'rounded-xl' : 'rounded-2xl'
             } ${dropdownClassName}`}
           >
-            <div className="max-h-64 space-y-1 overflow-y-auto overscroll-contain pr-0.5 no-scrollbar">
+            <div
+              className="max-h-64 space-y-1 overflow-y-auto overscroll-contain pr-0.5 no-scrollbar"
+              style={popupStyle.maxHeight ? { maxHeight: `${popupStyle.maxHeight}px` } : undefined}
+            >
               {normalizedOptions.map((opt) => {
                 const isSelected = String(opt.value) === String(value)
 

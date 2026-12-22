@@ -38,6 +38,10 @@ router.post('/:eventId/favorite/toggle', protect, eventsController.toggleFavorit
 
 router.get('/my-events', protect, eventsController.getOrganizerEvents);
 
+// Chi tiết mô tả sự kiện & ảnh trích xuất từ description (Cache 60 giây)
+router.get('/:identifier/description-image/:index', eventsController.getPublicEventDescriptionImage);
+router.get('/:identifier/description', cacheMiddleware(60, { isUserSpecific: false }), eventsController.getPublicEventDescription);
+
 // Chi tiết sự kiện: Cache 15 giây
 router.get('/:identifier', optionalAuth, cacheMiddleware(15), eventsController.getPublicEventDetail);
 

@@ -10,6 +10,7 @@ const RefundStatus = {
   REFUNDED: 'REFUNDED',
   FAILED: 'FAILED',
   REJECTED: 'REJECTED',
+  CANCELLED: 'CANCELLED',
 };
 
 const MandatoryOrigins = new Set([
@@ -20,7 +21,7 @@ const MandatoryOrigins = new Set([
 ]);
 
 const ACTIVE_ATTEMPT_STATUSES = new Set(['PREPARED', 'PROCESSING', 'SUBMITTED', 'RECONCILING']);
-const TERMINAL_REFUND_STATUSES = new Set([RefundStatus.REFUNDED, RefundStatus.REJECTED]);
+const TERMINAL_REFUND_STATUSES = new Set([RefundStatus.REFUNDED, RefundStatus.REJECTED, RefundStatus.CANCELLED]);
 
 function normalizeStatus(status) {
   const s = String(status || '').trim().toUpperCase();

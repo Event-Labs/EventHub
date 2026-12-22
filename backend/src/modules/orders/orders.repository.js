@@ -465,11 +465,55 @@ class OrdersRepository {
       }
       const attendeeQueues = requireAttendeeInfo ? buildAttendeeQueues(attendees) : new Map();
 
-      const expiresAtResult = await client.query(
-        `SELECT now() + ($1 * interval '1 second') AS expired_at`,
-        [HOLD_SECONDS],
+      let expiredAt = null;
+      const holdSessionRes = await client.query(
+        `
+        SELECT id, expires_at
+        FROM ticket_hold_sessions
+        WHERE user_id = $1 AND event_id = $2 AND status = 'ACTIVE'
+        ORDER BY created_at DESC
+        LIMIT 1
+        FOR UPDATE
+        `,
+        [userId, eventId],
       );
-      const expiredAt = expiresAtResult.rows[0].expired_at;
+      const activeHoldSession = holdSessionRes.rows[0];
+      if (activeHoldSession) {
+        if (new Date(activeHoldSession.expires_at).getTime() <= Date.now()) {
+          throw new AppError(
+            'Thời gian giữ vé (15 phút) đã hết hạn. Vui lòng chọn lại ghế/vé.',
+            409,
+            ErrorCodes.ORDER_TICKET_UNAVAILABLE,
+          );
+        }
+        expiredAt = activeHoldSession.expires_at;
+      } else {
+        const legacyHoldRes = await client.query(
+          `
+          SELECT MIN(th.expires_at) AS earliest_expires_at
+          FROM ticket_holds th
+          JOIN ticket_types tt ON tt.id = th.ticket_type_id
+          JOIN event_sessions es ON es.id = tt.event_session_id
+          WHERE th.user_id = $1
+            AND es.event_id = $2
+            AND th.status = 'ACTIVE'
+            AND th.order_id IS NULL
+            AND th.expires_at > now()
+          `,
+          [userId, eventId],
+        );
+        if (legacyHoldRes.rows[0]?.earliest_expires_at) {
+          expiredAt = legacyHoldRes.rows[0].earliest_expires_at;
+        }
+      }
+
+      if (!expiredAt) {
+        const expiresAtResult = await client.query(
+          `SELECT now() + ($1 * interval '1 second') AS expired_at`,
+          [HOLD_SECONDS],
+        );
+        expiredAt = expiresAtResult.rows[0].expired_at;
+      }
 
       const subtotal = items.reduce((sum, item) => {
         const ticketType = ticketTypeMap.get(item.ticket_type_id);
@@ -2701,7 +2745,7 @@ class OrdersRepository {
             'EVENT_CANCELLED',
             now(), now(), now()
           WHERE NOT EXISTS (
-            SELECT 1 FROM refund_requests WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED')
+            SELECT 1 FROM refund_requests WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED', 'CANCELLED')
           )
           `,
           [
@@ -2816,7 +2860,7 @@ class OrdersRepository {
             $12, 'EVENT_RESCHEDULED',
             now(), now(), now()
           WHERE NOT EXISTS (
-            SELECT 1 FROM refund_requests WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED')
+            SELECT 1 FROM refund_requests WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED', 'CANCELLED')
           )
           `,
           [
@@ -2943,7 +2987,7 @@ class OrdersRepository {
             $13,
             now(), now(), now()
           WHERE NOT EXISTS (
-            SELECT 1 FROM refund_requests WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED')
+            SELECT 1 FROM refund_requests WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED', 'CANCELLED')
           )
           `,
           [

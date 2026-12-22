@@ -26,7 +26,102 @@ const { resolveBankName, resolveBankBin, BIN_TO_BANK_NAME } = require('../../com
 const { extractDirectPayerBankInfo, isIntermediaryPayerAccount } = require('./refundAccountHelper');
 const crypto = require('crypto');
 
+// Apply the same session and event sale checks to single-ticket and order refunds.
+const REFUND_SEAT_CAN_REOPEN = `
+  es.status IN ('UPCOMING', 'ONGOING') AND es.end_time > NOW()
+  AND EXISTS (
+    SELECT 1 FROM events e
+    JOIN ticket_types tt ON tt.event_session_id = es.id
+    JOIN order_items oi ON oi.ticket_type_id = tt.id
+    JOIN tickets t ON t.order_item_id = oi.id
+    WHERE e.id = es.event_id AND e.status = 'PUBLISHED' AND e.deleted_at IS NULL
+      AND oi.order_id = ss.order_id AND COALESCE(t.session_seat_id, oi.session_seat_id) = ss.id
+      AND t.status = 'REFUNDED'
+      AND (tt.sale_start IS NULL OR tt.sale_start <= NOW())
+      AND (tt.sale_end IS NULL OR tt.sale_end >= NOW())
+      AND e.sales_status = 'ON_SALE' AND e.end_time > NOW()
+      AND NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(COALESCE(e.sales_blocks, '[]'::jsonb)) block
+        WHERE block->>'released_at' IS NULL AND (
+          COALESCE(block->'metadata'->>'scope', 'ALL') NOT IN ('SPECIFIC','SEATS','SESSIONS')
+          OR (block->'metadata'->'session_ids') @> to_jsonb(es.id::text)
+          OR block->'metadata'->>'ticket_type_id' = tt.id::text
+          OR (block->'metadata'->'seat_ids') @> to_jsonb(s.id::text)
+          OR (block->'metadata'->'seat_ids') @> to_jsonb(ss.id::text)
+        )
+      )
+  )`;
+
 class RefundsService {
+  async cancelRefundRequest(customerId, refundId) {
+    const client = await db.getClient();
+    let refund;
+    try {
+      await client.query('BEGIN');
+      // Organizer approval takes this same row lock before starting any payout.
+      refund = await refundsRepository.findByIdForUpdate(refundId, client);
+      if (!refund || refund.customer_id !== customerId) {
+        throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
+      }
+      if (refund.status !== 'PENDING') {
+        throw new AppError('Chỉ có thể hủy yêu cầu đang chờ duyệt.', 409, ErrorCodes.CONFLICT);
+      }
+      await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [refund.order_id]);
+      const result = await client.query(
+        `UPDATE refund_requests SET status = 'CANCELLED', updated_at = NOW(),
+           audit_trail = COALESCE(audit_trail, '[]'::jsonb) || jsonb_build_array(
+             jsonb_build_object('action','CUSTOMER_CANCEL_REFUND','actor_id',$2::uuid,
+                                'role','CUSTOMER','timestamp',NOW(),'from','PENDING','to','CANCELLED'))
+         WHERE id = $1 AND customer_id = $2 AND status = 'PENDING'`,
+        [refundId, customerId],
+      );
+      if (!result.rowCount) {
+        throw new AppError('Yêu cầu đã được xử lý.', 409, ErrorCodes.CONFLICT);
+      }
+      await client.query(
+        `UPDATE tickets t SET status = 'VALID'
+         FROM order_items oi, ticket_types tt, event_sessions es, events e
+         WHERE oi.order_id = $1 AND t.order_item_id = oi.id
+           AND ($2::uuid IS NULL OR t.id = $2)
+           AND tt.id = oi.ticket_type_id AND es.id = COALESCE(t.event_session_id, tt.event_session_id)
+           AND e.id = es.event_id AND e.status NOT IN ('CANCELLED','COMPLETED')
+           AND es.status NOT IN ('CANCELLED','COMPLETED')
+           AND COALESCE(es.end_time,e.end_time) > NOW()
+           AND t.status = 'REFUND_PENDING' AND t.checked_in_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM refund_requests r WHERE r.order_id = $1
+             AND (r.ticket_id IS NULL OR r.ticket_id = t.id)
+             AND r.status NOT IN ('CANCELLED','REJECTED','FAILED'))`,
+        [refund.order_id, refund.ticket_id],
+      );
+      await client.query(
+        `UPDATE orders SET status = $2, updated_at = NOW()
+         WHERE id = $1 AND status = 'REFUND_REQUESTED'
+           AND NOT EXISTS (SELECT 1 FROM refund_requests WHERE order_id = $1
+             AND status NOT IN ('CANCELLED','REJECTED','FAILED','REFUNDED'))`,
+        [refund.order_id, Number(refund.order_total_amount) === 0 ? 'CONFIRMED' : 'PAID'],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    try {
+      await notificationsService.notifyOrganizer(refund.organizer_id, {
+        eventId: refund.event_id,
+        title: 'Khách hàng đã hủy yêu cầu hoàn tiền',
+        content: `Khách hàng đã hủy yêu cầu hoàn tiền cho vé ${refund.ticket_code || refund.id}.`,
+        type: 'PAYMENT',
+        metadata: { refund_id: refundId, order_id: refund.order_id, event_id: refund.event_id,
+          action_url: `/organizer/refunds/${refundId}` },
+      });
+    } catch (error) {
+      logger.warn(`[NOTIFY_REFUND_CANCELLED] ${error.message}`);
+    }
+    return { id: refundId, status: 'CANCELLED' };
+  }
+
   /**
    * Customer submits a refund request for a ticket or order.
    * Performs validation via RefundRuleEngine, locks ticket atomically in REFUND_PENDING,
@@ -467,6 +562,9 @@ class RefundsService {
    * - Restores promo_codes.used_count & per-user eligibility ONLY when the entire order is refunded
    */
   async finalizeRefundSuccessInTx(client, lockedRefund, details = {}) {
+    if (lockedRefund.status === 'CANCELLED') {
+      throw new AppError('Yêu cầu hoàn tiền đã bị hủy.', 409, ErrorCodes.CONFLICT);
+    }
     const existingAudit = Array.isArray(lockedRefund.audit_trail) ? lockedRefund.audit_trail : [];
     const alreadyEffectsApplied = existingAudit.some(
       (entry) => entry && entry.action === 'FINALIZE_REFUND_EFFECTS',
@@ -522,7 +620,7 @@ class RefundsService {
              JOIN event_sessions es ON es.id = ss.event_session_id
              JOIN seats s ON s.id = ss.seat_id
              WHERE ss.id = $1
-               AND es.status <> 'CANCELLED'
+               AND ${REFUND_SEAT_CAN_REOPEN}
                AND (es.seat_map_id IS NULL OR s.seat_map_id = es.seat_map_id)`,
             [seatToRelease],
           );
@@ -557,7 +655,7 @@ class RefundsService {
              AND ss.status != 'AVAILABLE'
              AND es.id = ss.event_session_id
              AND s.id = ss.seat_id
-             AND es.status <> 'CANCELLED'
+             AND ${REFUND_SEAT_CAN_REOPEN}
              AND (es.seat_map_id IS NULL OR s.seat_map_id = es.seat_map_id)`,
           [lockedRefund.order_id],
         );
@@ -746,6 +844,9 @@ class RefundsService {
       }
 
       const { action, proof_url, transaction_ref, refund_method } = payload;
+      if (refund.status === 'CANCELLED') {
+        throw new AppError('Khách hàng đã hủy yêu cầu hoàn tiền.', 409, ErrorCodes.CONFLICT);
+      }
       const note = payload.organizer_note || payload.reject_reason || payload.note;
       const activeAttempt = await refundPayoutAttemptsRepository.findActiveByRefundIdForUpdate(refundId, client);
 
@@ -1130,7 +1231,7 @@ class RefundsService {
           await paymentAuditService.record({
             actorId: reviewerId,
             actorRole: 'SYSTEM',
-            organizerId: effectiveChannel?.organizer_id || refund.event_organizer_id || refund.organizer_id,
+            organizerId: effectiveChannel?.organizer_id || freshRefund.event_organizer_id || freshRefund.organizer_id,
             action: AuditActions.REFUND_RECONCILED,
             refundId,
             outcome: 'FAILURE',
@@ -1174,7 +1275,7 @@ class RefundsService {
         await paymentAuditService.record({
           actorId: reviewerId,
           actorRole: 'SYSTEM',
-          organizerId: effectiveChannel?.organizer_id || refund.event_organizer_id || refund.organizer_id,
+          organizerId: effectiveChannel?.organizer_id || freshRefund.event_organizer_id || freshRefund.organizer_id,
           action: AuditActions.REFUND_FAILED,
           refundId,
           outcome: 'FAILURE',
@@ -1951,9 +2052,7 @@ class RefundsService {
         if (directBank.accountNumber || directBank.accountHolder || directBank.bankName) {
           originalBankInfo = {
             bank_name: directBank.bankName || null,
-            account_number: directBank.accountNumber
-              ? `${directBank.accountNumber.slice(0, 3)}***${directBank.accountNumber.slice(-3)}`
-              : null,
+            account_number: directBank.isIntermediary ? null : directBank.accountNumber || null,
             account_holder: directBank.accountHolder || null,
           };
         }

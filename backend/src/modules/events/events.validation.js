@@ -49,7 +49,9 @@ const ticketAvailabilitySchema = z.object({
     .min(1),
 });
 
-const seatHoldSchema = ticketAvailabilitySchema;
+const seatHoldSchema = ticketAvailabilitySchema.extend({
+  supersede_order_id: z.string().uuid().optional().nullable(),
+});
 
 const seatHoldReleaseSchema = z.object({
   event_id: z.union([z.string().uuid(), z.string().min(1)]).optional().nullable(),

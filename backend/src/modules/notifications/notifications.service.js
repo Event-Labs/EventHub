@@ -555,7 +555,7 @@ class NotificationsService {
         LEFT JOIN LATERAL (
           SELECT COALESCE(SUM(rf.refund_amount), 0)::numeric AS sum_refund_amount
           FROM refund_requests rf
-          WHERE rf.order_id = o.id AND rf.status NOT IN ('REJECTED', 'FAILED')
+          WHERE rf.order_id = o.id AND rf.status NOT IN ('REJECTED', 'FAILED', 'CANCELLED')
         ) rf_agg ON TRUE
         WHERE o.id IN (
           SELECT DISTINCT oi.order_id

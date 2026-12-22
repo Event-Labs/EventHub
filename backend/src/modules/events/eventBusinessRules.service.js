@@ -948,7 +948,7 @@ class EventBusinessRulesService {
         `
         SELECT COALESCE(SUM(refund_amount), 0)::numeric AS open_sum
         FROM refund_requests
-        WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED', 'REFUNDED')
+        WHERE order_id = $1 AND status NOT IN ('REJECTED', 'FAILED', 'CANCELLED', 'REFUNDED')
         `,
         [ord.id],
       );
@@ -967,7 +967,7 @@ class EventBusinessRulesService {
         SELECT id FROM refund_requests
         WHERE order_id = $1
           AND ticket_id IS NULL
-          AND status NOT IN ('REJECTED', 'FAILED')
+          AND status NOT IN ('REJECTED', 'FAILED', 'CANCELLED')
         LIMIT 1
         `,
         [ord.id],

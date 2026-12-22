@@ -15,13 +15,14 @@ import {
   Star,
   Edit2,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useLocation } from 'react-router-dom'
 import { fetchTicketDetail, cancelFreeTicket } from '@/services/tickets.js'
 import { RescheduleActionModals } from './RescheduleResponsesSection.jsx'
 import {
   submitRefundRequest,
   fetchRefundPreview,
+  cancelRefundRequest,
   fetchMyRefundRequests,
   submitPayoutInfo,
   confirmPayoutBank,
@@ -180,6 +181,13 @@ function svgToRasterBlob(svg, format = 'png') {
   })
 }
 
+function isEventChangeRefund(request) {
+  return Boolean(
+    request?.reschedule_request_id ||
+    ['EVENT_CANCELLED', 'EVENT_RESCHEDULED'].includes(request?.refund_origin)
+  )
+}
+
 export function TicketDetailPage() {
   const { language, isVietnamese, isEnglish, t } = useLanguage()
   const { ticketId } = useParams()
@@ -303,11 +311,10 @@ export function TicketDetailPage() {
     ticket.event?.status === 'CANCELLED'
   )
 
-  const isEventCancelled = ticket.event?.status === 'CANCELLED' || ticket.status === 'REFUND_REQUESTED' || ticket.status === 'CANCELLED'
   const isTicketRefunded = ticket.status === 'REFUNDED' || refundRequest?.status === 'REFUNDED' || ticket.order?.status === 'REFUNDED'
   const hasProvidedPayout = Boolean(refundRequest?.bank_account_number)
   const needsPayoutInput = Boolean(
-    (isEventCancelled || refundRequest) &&
+    isEventChangeRefund(refundRequest) &&
     !hasProvidedPayout &&
     !isTicketRefunded &&
     refundRequest?.status !== 'REJECTED'
@@ -607,19 +614,17 @@ export function TicketDetailPage() {
         </div>
       </div>
 
-      <RefundDetailModal
-        isOpen={refundDetailOpen}
+      {refundDetailOpen && <RefundDetailModal
         onClose={() => setRefundDetailOpen(false)}
         ticket={ticket}
         refundRequest={refundRequest}
         isEnglish={isEnglish}
         onPayoutSubmitted={() => {
-          ticketQuery.refetch()
-          refundsQuery.refetch()
-          queryClient.invalidateQueries({ queryKey: ['my-refunds'] })
-          queryClient.invalidateQueries({ queryKey: ['ticket-detail'] })
+          for (const key of ['my-tickets', 'my-refunds', 'ticket-detail', 'organizer-refunds']) {
+            queryClient.invalidateQueries({ queryKey: [key] })
+          }
         }}
-      />
+      />}
 
       <RescheduleActionModals
         acceptTarget={rescheduleAcceptTarget}
@@ -743,6 +748,7 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
   const [bankName, setBankName] = useState('')
   const [accountNumber, setAccountNumber] = useState('')
   const [accountHolder, setAccountHolder] = useState('')
+  const [bankChoice, setBankChoice] = useState('')
 
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewData, setPreviewData] = useState(null)
@@ -751,6 +757,11 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
   useEffect(() => {
     if (!isOpen || !ticket?.id) return
     let isMounted = true
+    setPreviewData(null)
+    setBankChoice('')
+    setBankName('')
+    setAccountNumber('')
+    setAccountHolder('')
     setPreviewLoading(true)
     setPreviewError(null)
 
@@ -805,10 +816,20 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
   }
 
   const discountAmount = Math.max(0, originalPrice - actualPaid)
+  const paidAmount = Number(previewData?.paid_amount) > 0 ? Number(previewData.paid_amount) : actualPaid
+  const zeroRatePaidTicket = paidAmount > 0 && Number(previewData?.refund_rate) === 0
+  const originalBank = previewData?.original_bank_info
+  const canUseOriginal = Boolean(
+    !previewData?.requires_bank_info && !previewData?.paid_via_intermediary &&
+    originalBank?.bank_name && originalBank.account_number && originalBank.account_holder,
+  )
+  const needsBankChoice = canUseOriginal && !bankChoice
+  const requiresManualBankInput = !canUseOriginal || bankChoice === 'other'
 
   const handleSubmit = (e) => {
     e.preventDefault()
-    if (previewData && !previewData.eligible) {
+    if (!previewData || previewLoading || needsBankChoice || zeroRatePaidTicket || refundMutation.isPending) return
+    if (!previewData.eligible) {
       toast.error(previewData.reason || (isEnglish ? 'This ticket is not eligible for refund.' : 'Vé này không đủ điều kiện hoàn tiền.'))
       return
     }
@@ -818,27 +839,8 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
       return
     }
 
-    const requiresManualBankInput = Boolean(
-      previewData?.requires_bank_info && Number(previewData?.refund_amount ?? actualPaid) > 0,
-    )
-    const hasAnyBankField = Boolean(bankName.trim() || accountNumber.trim() || accountHolder.trim())
-    const hasFullBankInfo = Boolean(bankName.trim() && accountNumber.trim() && accountHolder.trim())
-
-    if (requiresManualBankInput && !hasFullBankInfo) {
-      toast.error(
-        isEnglish
-          ? 'This payment was made via an e-wallet / intermediary (e.g. ZaloPay) or lacks payer bank info. Please enter your personal Bank, Account Number, and Account Holder!'
-          : 'Đơn hàng thanh toán qua ví điện tử / cổng trung gian (như ZaloPay) hoặc chưa có STK nguồn. Vui lòng nhập đầy đủ Ngân hàng, Số tài khoản và Tên chủ tài khoản cá nhân!',
-      )
-      return
-    }
-
-    if (hasAnyBankField && !hasFullBankInfo) {
-      toast.error(
-        isEnglish
-          ? 'If you want to receive refund to a specific account, please fill in all 3 fields (Bank, Account Number, Account Holder)!'
-          : 'Nếu muốn nhận tiền qua tài khoản khác, vui lòng điền đầy đủ cả 3 thông tin: Ngân hàng, Số tài khoản và Tên chủ tài khoản!'
-      )
+    if (requiresManualBankInput && !(bankName.trim() && accountNumber.trim() && accountHolder.trim())) {
+      toast.error(isEnglish ? 'Please complete all bank details.' : 'Vui lòng nhập đầy đủ ngân hàng, số tài khoản và tên chủ tài khoản.')
       return
     }
 
@@ -847,7 +849,7 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
       order_id: ticket.order?.id,
       reason,
       customer_note: customerNote,
-      bank_info: hasFullBankInfo
+      bank_info: requiresManualBankInput
         ? {
           bank_name: bankName.trim(),
           account_number: accountNumber.trim(),
@@ -882,9 +884,7 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
             {/* Header */}
             <div className="flex-none flex items-center justify-between border-b border-white/5 bg-white/[0.02] px-6 py-4">
               <div className="flex items-center gap-2.5">
-                <div className="flex size-9 items-center justify-center rounded-xl bg-[#C99A47]/15 border border-[#E6C17A]/30 text-[#E6C17A]">
-                  <RotateCcw className="size-5" />
-                </div>
+                <RotateCcw className="size-5 shrink-0 text-[#E6C17A]" />
                 <div>
                   <h3 className="text-base font-black text-white">{isEnglish ? 'Request Ticket Refund' : 'Yêu cầu hoàn tiền vé'}</h3>
                   <p className="text-xs text-slate-400">{isEnglish ? 'Preview refund info & submit request to organizer' : 'Xem trước thông tin hoàn tiền & gửi yêu cầu đến ban tổ chức'}</p>
@@ -947,7 +947,7 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
                       <div>
                         <span className="text-slate-400 font-medium">{isEnglish ? 'Actually Paid: ' : 'Thực tế đã trả: '}</span>
                         <span className="font-bold text-[#E6C17A] drop-shadow-[0_0_5px_rgba(201,154,71,0.3)]">
-                          {formatCurrency(previewData && Number(previewData.paid_amount) > 0 ? previewData.paid_amount : actualPaid, isEnglish)}
+                          {formatCurrency(paidAmount, isEnglish)}
                         </span>
                       </div>
                       {ticket.session?.start_time && (
@@ -999,7 +999,7 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-[16px] border border-emerald-500/30 bg-emerald-500/10 p-4 text-[13px] shadow-[0_0_15px_rgba(16,185,129,0.1)]">
                       <span className="font-black text-emerald-300">{isEnglish ? 'Proposed refund amount:' : 'Số tiền hoàn đề xuất:'}</span>
                       <span className="text-lg font-black text-emerald-400 drop-shadow-[0_0_8px_rgba(52,211,153,0.4)]">
-                        {formatCurrency(previewData.refund_amount, isEnglish)}
+                        {Number(previewData.refund_amount) === 0 ? '0đ' : formatCurrency(previewData.refund_amount, isEnglish)}
                       </span>
                     </div>
 
@@ -1016,7 +1016,7 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
 
                     {/* Policy lines */}
                     {previewData.policy_text && (
-                      <div className="rounded-[16px] border border-cyan-500/30 bg-cyan-500/10 p-4 text-[12px] text-cyan-200 space-y-1">
+                      <div className="text-[12px] text-cyan-200 space-y-1">
                         <p className="font-bold text-cyan-300 mb-1">{isEnglish ? 'Event refund policy:' : 'Chính sách hoàn vé của sự kiện:'}</p>
                         <p className="whitespace-pre-line text-slate-300 leading-relaxed font-normal">
                           {previewData.policy_text}
@@ -1062,71 +1062,82 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
                   </div>
                 </div>
 
-                {/* Bank Account Info (Required for e-wallet/ZaloPay orders, Optional otherwise) */}
-                {(() => {
-                  const requiresManualBankInput = Boolean(
-                    previewData?.requires_bank_info && Number(previewData?.refund_amount ?? actualPaid) > 0,
-                  )
-                  return (
-                    <div className="space-y-4 rounded-[24px] border border-white/5 bg-white/[0.02] p-5 shadow-inner">
-                      <p className="text-[13px] font-bold text-slate-300">
-                        {requiresManualBankInput
-                          ? (isEnglish ? 'Personal bank account receiving refund' : 'Tài khoản ngân hàng cá nhân nhận tiền hoàn')
-                          : (isEnglish ? 'Bank account receiving refund (Optional)' : 'Tài khoản ngân hàng nhận tiền hoàn (Tùy chọn)')}
-                        {requiresManualBankInput && <span className="ml-1 text-error">*</span>}
+                {previewData && (
+                  <section className="space-y-4 rounded-[24px] border border-white/5 bg-white/[0.02] p-5 shadow-inner">
+                    <h4 className="text-sm font-bold text-slate-200">
+                      {isEnglish ? 'Refund bank account' : 'Tài khoản nhận tiền hoàn'}
+                    </h4>
+                    {canUseOriginal ? (
+                      <>
+                        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm text-slate-400">
+                          <dt>{isEnglish ? 'Account holder' : 'Tên chủ tài khoản'}</dt>
+                          <dd className="break-words text-right font-semibold text-white">{originalBank.account_holder}</dd>
+                          <dt>{isEnglish ? 'Account number' : 'Số tài khoản'}</dt>
+                          <dd className="text-right font-mono text-white">{originalBank.account_number}</dd>
+                          <dt>{isEnglish ? 'Bank' : 'Ngân hàng'}</dt>
+                          <dd className="break-words text-right text-white">{resolveBankName(originalBank.bank_name) || originalBank.bank_name}</dd>
+                        </dl>
+                        <fieldset className="space-y-2 border-t border-white/10 pt-3 text-sm text-slate-200">
+                          <legend className="sr-only">{isEnglish ? 'Choose a refund account' : 'Chọn tài khoản nhận tiền hoàn'}</legend>
+                          {[
+                            ['original', isEnglish ? 'I confirm this account' : 'Tôi đồng ý nhận tiền vào tài khoản này'],
+                            ['other', isEnglish ? 'Use another account' : 'Tôi muốn dùng tài khoản khác'],
+                          ].map(([value, label]) => (
+                            <label key={value} className="flex cursor-pointer items-center gap-2">
+                              <input type="radio" name="refundAccount" required className="accent-[#E6C17A]"
+                                checked={bankChoice === value} onChange={() => setBankChoice(value)} />
+                              {label}
+                            </label>
+                          ))}
+                        </fieldset>
+                      </>
+                    ) : (
+                      <p className="text-sm text-slate-400">
+                        {isEnglish ? 'The original payment account is unavailable. Enter your bank details below.' : 'Không thể dùng tài khoản thanh toán ban đầu. Vui lòng nhập thông tin tài khoản cá nhân bên dưới.'}
                       </p>
-
-                      {requiresManualBankInput && (
-                        <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 leading-relaxed">
-                          {isEnglish
-                            ? 'Orders paid via e-wallets (such as ZaloPay/MoMo) cannot be refunded directly to the wallet. Please enter your personal bank account to receive the refund.'
-                            : 'Giao dịch thanh toán qua ví điện tử / cổng trung gian (như ZaloPay) hoặc thiếu thông tin nguồn không thể tự động hoàn về ví. Vui lòng nhập đầy đủ số tài khoản ngân hàng cá nhân của bạn.'}
-                        </p>
-                      )}
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <select
-                          value={bankName}
-                          required={requiresManualBankInput}
-                          onChange={(e) => setBankName(e.target.value)}
-                          className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] transition-all shadow-inner cursor-pointer hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-[#0f172a] focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
-                        >
-                          <option value="" className="bg-[#0f172a] text-slate-400">
-                            {isEnglish ? '-- Select Bank --' : '-- Chọn ngân hàng --'}
-                          </option>
-                          {VIETNAMESE_BANKS.map((b) => {
-                            const display = getBankDisplayName(b)
-                            return (
-                              <option key={b.code} value={display} className="bg-[#0f172a] text-[#F5EBDD]">
-                                {display}
-                              </option>
-                            )
-                          })}
-                        </select>
+                    )}
+                    {requiresManualBankInput && (
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <select
+                            value={bankName}
+                            required={requiresManualBankInput}
+                            onChange={(e) => setBankName(e.target.value)}
+                            className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] transition-all shadow-inner cursor-pointer hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-[#0f172a] focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
+                          >
+                            <option value="" className="bg-[#0f172a] text-slate-400">
+                              {isEnglish ? '-- Select Bank --' : '-- Chọn ngân hàng --'}
+                            </option>
+                            {VIETNAMESE_BANKS.map((b) => {
+                              const display = getBankDisplayName(b)
+                              return (
+                                <option key={b.code} value={display} className="bg-[#0f172a] text-[#F5EBDD]">
+                                  {display}
+                                </option>
+                              )
+                            })}
+                          </select>
+                          <input
+                            type="text"
+                            required={requiresManualBankInput}
+                            placeholder={isEnglish ? 'Account number' : 'Số tài khoản'}
+                            value={accountNumber}
+                            onChange={(e) => setAccountNumber(e.target.value)}
+                            className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] placeholder-slate-500 transition-all shadow-inner hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-black/60 focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
+                          />
+                        </div>
                         <input
                           type="text"
                           required={requiresManualBankInput}
-                          placeholder={requiresManualBankInput
-                            ? (isEnglish ? 'Account Number' : 'Số tài khoản')
-                            : (isEnglish ? 'Account Number (Optional)' : 'Số tài khoản (Tùy chọn)')}
-                          value={accountNumber}
-                          onChange={(e) => setAccountNumber(e.target.value)}
+                          placeholder={isEnglish ? 'Account holder name' : 'Tên chủ tài khoản'}
+                          value={accountHolder}
+                          onChange={(e) => setAccountHolder(e.target.value.toUpperCase())}
                           className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] placeholder-slate-500 transition-all shadow-inner hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-black/60 focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
                         />
                       </div>
-                      <input
-                        type="text"
-                        required={requiresManualBankInput}
-                        placeholder={requiresManualBankInput
-                          ? (isEnglish ? 'Account Holder Name' : 'Tên chủ tài khoản')
-                          : (isEnglish ? 'Account Holder Name (Optional)' : 'Tên chủ tài khoản (Tùy chọn)')}
-                        value={accountHolder}
-                        onChange={(e) => setAccountHolder(e.target.value.toUpperCase())}
-                        className="w-full rounded-[16px] border border-white/10 bg-black/40 px-4 py-3 text-[13px] font-medium text-[#F5EBDD] placeholder-slate-500 transition-all shadow-inner hover:border-[#E6C17A] hover:shadow-[0_0_12px_rgba(201,154,71,0.25)] focus:border-[#E6C17A] focus:bg-black/60 focus:ring-1 focus:ring-[#E6C17A] focus:shadow-[0_0_16px_rgba(201,154,71,0.35)] focus:outline-none"
-                      />
-                    </div>
-                  )
-                })()}
+                    )}
+                </section>
+                )}
               </div>
 
               {/* Footer Section Buttons */}
@@ -1140,9 +1151,8 @@ function RefundButton({ ticket, onRefundSubmitted, isEnglish = false }) {
                 </button>
                 <button
                   type="submit"
-                  disabled={refundMutation.isPending || previewLoading || (previewData && !previewData.eligible)}
-                  className="btn-gold-primary px-7 py-2.5 text-[13px] font-bold cursor-pointer"
-                  style={{ background: 'linear-gradient(135deg, #C99A47, #E6C17A)', color: '#0D1B2A' }}
+                  disabled={refundMutation.isPending || previewLoading || !previewData?.eligible || zeroRatePaidTicket || needsBankChoice}
+                  className="btn-gold-primary px-7 py-2.5 text-[13px] font-bold enabled:cursor-pointer disabled:cursor-not-allowed disabled:grayscale"
                 >
                   {refundMutation.isPending ? (isEnglish ? 'Submitting...' : 'Đang gửi...') : (isEnglish ? 'Submit Request' : 'Gửi yêu cầu')}
                 </button>
@@ -1225,8 +1235,7 @@ function Info({ label, value }) {
   )
 }
 
-function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSubmitted, isEnglish = false }) {
-  if (!isOpen || !ticket) return null
+function RefundDetailModal({ onClose, ticket, refundRequest, onPayoutSubmitted, isEnglish = false }) {
 
   const toast = useToast()
   const eventTitle = isEnglish ? (translatePhrase(ticket.event?.title, 'en') || ticket.event?.title) : ticket.event?.title
@@ -1236,6 +1245,7 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
   }, [refundRequest])
 
   const status = currentRefundRequest?.status || (ticket.status === 'REFUNDED' ? 'REFUNDED' : 'PENDING')
+  const showBankConfirmation = status !== 'CANCELLED' && isEventChangeRefund(currentRefundRequest)
   const [bankName, setBankName] = useState(
     resolveBankName(currentRefundRequest?.bank_name) || currentRefundRequest?.bank_name || ''
   )
@@ -1304,14 +1314,14 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
   }, [currentRefundRequest, ticket])
 
   const needsPayoutInfo = Boolean(
-    currentRefundRequest &&
+    showBankConfirmation &&
     !currentRefundRequest.bank_account_number &&
     status !== 'REFUNDED' &&
     status !== 'REJECTED'
   )
 
   const canEditPayout = Boolean(
-    currentRefundRequest &&
+    showBankConfirmation &&
     currentRefundRequest.bank_account_number &&
     !currentRefundRequest.disputed &&
     ['PENDING', 'APPROVED', 'AWAITING_BANK_INFO', 'FAILED'].includes(status) &&
@@ -1468,6 +1478,8 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
             <CheckCircle2 className="size-3.5" /> {isEnglish ? 'Refunded Successfully' : 'Đã hoàn tiền thành công'}
           </span>
         )
+      case 'CANCELLED':
+        return <span className="text-sm font-semibold text-slate-300">{isEnglish ? 'Cancelled' : 'Đã hủy'}</span>
       case 'REJECTED':
         return (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/40 bg-red-500/15 px-3.5 py-1 text-xs font-bold text-red-300 shadow-[0_0_10px_rgba(239,68,68,0.3)]">
@@ -1519,16 +1531,9 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
             </div>
             <div className="text-right">
               <p className="text-[11px] font-bold text-white uppercase tracking-wider">{isEnglish ? 'Refund Amount' : 'Số tiền hoàn'}</p>
-              <p className="mt-1 text-xl font-black text-amber-400 drop-shadow-[0_0_10px_rgba(245,158,11,0.3)]">
+              <p className="mt-1 text-xl font-black text-white">
                 {formatCurrency(refundAmount, isEnglish)}
               </p>
-              {(Number(currentRefundRequest?.order_ticket_count) > 1 || !currentRefundRequest?.ticket_id) && (
-                <p className="text-[10px] text-amber-300/80 mt-0.5 font-medium">
-                  {isEnglish
-                    ? `(Refund for all ${currentRefundRequest?.order_ticket_count || ''} tickets in order)`
-                    : `(Hoàn cho toàn bộ ${currentRefundRequest?.order_ticket_count || ''} vé trong đơn)`}
-                </p>
-              )}
             </div>
           </div>
 
@@ -1589,7 +1594,7 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
           )}
 
           {/* Form to edit payout info when user clicks "Chỉnh sửa" */}
-          {isEditingPayout && (
+          {showBankConfirmation && isEditingPayout && (
             <div className="rounded-[20px] border border-amber-500/40 bg-amber-500/10 p-5 shadow-lg shadow-amber-500/5 animate-in fade-in duration-200">
               <div className="flex items-center justify-between mb-2">
                 <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
@@ -1678,7 +1683,7 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
           )}
 
           {/* Display submitted bank account info if already provided */}
-          {!needsPayoutInfo && !isEditingPayout && currentRefundRequest?.bank_name && (
+          {showBankConfirmation && !needsPayoutInfo && !isEditingPayout && currentRefundRequest?.bank_name && (
             <div className={`rounded-[20px] border p-4 ${isBankConfirmed ? 'border-blue-500/30 bg-blue-500/10' : 'border-amber-500/40 bg-amber-500/10'}`}>
               <div className="flex items-center justify-between gap-3 mb-2.5">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -1791,11 +1796,6 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
               <span className="text-slate-400 font-medium">{isEnglish ? 'Order ID:' : 'Mã đơn hàng:'}</span>
               <span className="font-mono font-bold text-white flex items-center gap-2">
                 #{ticket.order?.order_code || ticket.order?.id?.slice(0, 8)}
-                {Number(currentRefundRequest?.order_ticket_count) > 1 && (
-                  <span className="font-sans text-[11px] font-normal text-slate-400">
-                    ({currentRefundRequest.order_ticket_count} {isEnglish ? 'tickets' : 'vé'})
-                  </span>
-                )}
               </span>
             </div>
 
@@ -1842,7 +1842,7 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
               </div>
             )}
 
-            {(currentRefundRequest?.bank_name || refundRequest?.bank_name) && (
+            {!showBankConfirmation && (currentRefundRequest?.bank_name || refundRequest?.bank_name) && (
               <div className="flex justify-between items-start gap-4 border-b border-white/5 pb-2.5">
                 <div className="flex items-center gap-2">
                   <span className="text-slate-400 font-medium shrink-0">{isEnglish ? 'Receiving Account:' : 'Tài khoản nhận:'}</span>
@@ -2008,7 +2008,63 @@ function RefundDetailModal({ isOpen, onClose, ticket, refundRequest, onPayoutSub
             )
           )}
         </div>
+        <div className="flex shrink-0 flex-wrap justify-end gap-3 border-t border-white/10 bg-slate-900 px-6 py-4 text-sm font-semibold">
+          <button type="button" onClick={onClose} className="rounded-full bg-slate-700 px-5 py-2.5 text-white hover:bg-slate-600">
+            {isEnglish ? 'Close' : 'Đóng'}
+          </button>
+          {refundRequest?.id && refundRequest.status === 'PENDING' && (
+            <CancelRefundButton key={refundRequest.id} id={refundRequest.id} isEnglish={isEnglish}
+              onClose={onClose} onRefresh={onPayoutSubmitted} />
+          )}
+        </div>
       </div>
     </div>
+  )
+}
+
+function CancelRefundButton({ id, isEnglish, onClose, onRefresh }) {
+  const dialog = useRef(null)
+  const toast = useToast()
+  const cancel = useMutation({
+    mutationFn: cancelRefundRequest,
+    onSuccess: () => {
+      toast.success(isEnglish ? 'Refund request cancelled.' : 'Đã hủy yêu cầu hoàn tiền.')
+      onClose()
+    },
+    onError: (error) => {
+      dialog.current?.close()
+      toast.error(error.response?.data?.message || (isEnglish ? 'Unable to cancel the request.' : 'Không thể hủy yêu cầu hoàn tiền.'))
+    },
+    onSettled: onRefresh,
+  })
+
+  return (
+    <>
+      <button type="button" onClick={() => dialog.current.showModal()}
+        className="rounded-full border border-red-400 px-5 py-2.5 text-red-300 hover:bg-red-500/10">
+        {isEnglish ? 'Cancel refund request' : 'Hủy yêu cầu hoàn tiền'}
+      </button>
+      <dialog ref={dialog} aria-labelledby="cancel-refund-title"
+        onCancel={(event) => { if (cancel.isPending) event.preventDefault() }}
+        className="m-auto w-[calc(100%_-_2rem)] max-w-md rounded-3xl border border-white/10 bg-slate-900 p-6 text-white shadow-2xl backdrop:bg-black/75">
+        <h3 id="cancel-refund-title" className="text-lg font-bold">
+          {isEnglish ? 'Cancel refund request?' : 'Xác nhận hủy yêu cầu hoàn tiền?'}
+        </h3>
+        <div className="my-5 space-y-3 font-normal leading-relaxed text-slate-300">
+          <p>{isEnglish ? 'Your ticket will be restored and can be used to attend the event.' : 'Sau khi hủy, vé của bạn sẽ được khôi phục hiệu lực và có thể sử dụng để tham dự sự kiện.'}</p>
+          <p>{isEnglish ? 'If you request another refund, the policy will apply at the time of your new request.' : 'Nếu gửi lại yêu cầu hoàn tiền, hệ thống sẽ áp dụng chính sách hoàn tiền tại thời điểm gửi lại.'}</p>
+        </div>
+        <div className="flex flex-wrap justify-end gap-3">
+          <button type="button" disabled={cancel.isPending} onClick={() => dialog.current.close()}
+            className="rounded-full bg-slate-700 px-5 py-2.5 hover:bg-slate-600">
+            {isEnglish ? 'Go back' : 'Quay lại'}
+          </button>
+          <button type="button" disabled={cancel.isPending} onClick={() => cancel.mutate(id)}
+            className="rounded-full bg-red-600 px-5 py-2.5 hover:bg-red-500 disabled:opacity-50">
+            {cancel.isPending ? (isEnglish ? 'Cancelling…' : 'Đang hủy…') : (isEnglish ? 'Confirm cancellation' : 'Xác nhận hủy')}
+          </button>
+        </div>
+      </dialog>
+    </>
   )
 }
