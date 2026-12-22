@@ -1440,27 +1440,63 @@ function getGroupedMapItems(seatMap) {
     return acc
   }, {})
 
-  const seatedItems = (seatMap.zones || []).map((zone, index) => ({
-    groupKey: `seated:${zone.id || index}`,
-    name: (zone.name || 'Khu vực').trim(),
-    isSeated: true,
-    zoneIds: zone.id ? [zone.id] : [],
-    standingAreaIds: [],
-    totalQuantity: countsByZoneId[zone.id] || 0,
-    colors: [zone.color || '#3B82F6'],
-  }))
+  const seatedMap = new Map()
+  ;(seatMap.zones || []).forEach((zone) => {
+    const name = (zone.name || 'Khu vực').trim()
+    const key = `seated:${name.toLowerCase()}`
+    const qty = countsByZoneId[zone.id] || 0
+    const color = zone.color || '#3B82F6'
+    const existing = seatedMap.get(key)
+    if (existing) {
+      if (zone.id && !existing.zoneIds.includes(zone.id)) {
+        existing.zoneIds.push(zone.id)
+      }
+      existing.totalQuantity += qty
+      if (!existing.colors.includes(color)) {
+        existing.colors.push(color)
+      }
+    } else {
+      seatedMap.set(key, {
+        groupKey: key,
+        name,
+        isSeated: true,
+        zoneIds: zone.id ? [zone.id] : [],
+        standingAreaIds: [],
+        totalQuantity: qty,
+        colors: [color],
+      })
+    }
+  })
 
-  const standingItems = (seatMap.config?.standingAreas || []).map((area, index) => ({
-    groupKey: `standing:${area.id || index}`,
-    name: (area.name || 'Vùng đứng').trim(),
-    isSeated: false,
-    zoneIds: [],
-    standingAreaIds: area.id ? [area.id] : [],
-    totalQuantity: Number(area.capacity || 0),
-    colors: [area.color || '#EF4444'],
-  }))
+  const standingMap = new Map()
+  ;(seatMap.config?.standingAreas || []).forEach((area) => {
+    const name = (area.name || 'Vùng đứng').trim()
+    const key = `standing:${name.toLowerCase()}`
+    const qty = Number(area.capacity || 0)
+    const color = area.color || '#EF4444'
+    const existing = standingMap.get(key)
+    if (existing) {
+      if (area.id && !existing.standingAreaIds.includes(area.id)) {
+        existing.standingAreaIds.push(area.id)
+      }
+      existing.totalQuantity += qty
+      if (!existing.colors.includes(color)) {
+        existing.colors.push(color)
+      }
+    } else {
+      standingMap.set(key, {
+        groupKey: key,
+        name,
+        isSeated: false,
+        zoneIds: [],
+        standingAreaIds: area.id ? [area.id] : [],
+        totalQuantity: qty,
+        colors: [color],
+      })
+    }
+  })
 
-  return [...seatedItems, ...standingItems]
+  return [...seatedMap.values(), ...standingMap.values()]
 }
 
 function normalizeMapLabel(value) {
@@ -1484,6 +1520,7 @@ function findTicketForMapGroup(sessionTickets, group) {
       }
     }
     return Boolean(
+      Boolean(tt.is_seated) === Boolean(group.isSeated) &&
       tt.name &&
       group.name &&
       tt.name.trim().toLowerCase() === group.name.trim().toLowerCase(),
@@ -1533,6 +1570,7 @@ function reconcileSessionTicketsWithMap(allTickets, targetSessionKey, seatMap, {
     if (matchedByGroupIndex[idx]) return
     const match = existingSessionTickets.find((tt) => {
       if (usedMatchedKeys.has(getTicketKey(tt))) return false
+      if (Boolean(tt.is_seated) !== Boolean(group.isSeated)) return false
       return Boolean(
         tt.name &&
         group.name &&
@@ -2574,7 +2612,12 @@ function Step3TicketsSeats({
                                 )
                                 if (matchId) return true
                               }
-                              return tt.name && group.name && tt.name.trim().toLowerCase() === group.name.trim().toLowerCase()
+                              return (
+                                Boolean(tt.is_seated) === Boolean(group.isSeated) &&
+                                tt.name &&
+                                group.name &&
+                                tt.name.trim().toLowerCase() === group.name.trim().toLowerCase()
+                              )
                             })
 
                             const ticketKey = ticket ? ticket.id || ticket.clientKey : null
@@ -2608,6 +2651,7 @@ function Step3TicketsSeats({
                                 const exists = p.ticketTypes.find(
                                   (tItem) =>
                                     String(tItem.session_key) === String(sessionKey) &&
+                                    Boolean(tItem.is_seated) === Boolean(group.isSeated) &&
                                     tItem.name &&
                                     group.name &&
                                     tItem.name.trim().toLowerCase() === group.name.trim().toLowerCase()
@@ -5822,30 +5866,6 @@ export function CreateEventPage() {
               type="button"
               onClick={() => setAiDraftBanner(false)}
               className="text-indigo-400 hover:text-white p-1 rounded-lg"
-            >
-              <Icon name="close" className="text-sm" />
-            </button>
-          </div>
-        )}
-
-        
-        {error && (
-          <div className="mb-6 p-4 rounded-xl border border-red-500/40 bg-red-500/10 flex items-start justify-between gap-3 text-sm text-red-200 animate-in fade-in">
-            <div className="flex items-start gap-3">
-              <Icon name="error_outline" className="text-red-400 text-xl shrink-0 mt-0.5" />
-              <div>
-                <p className="font-bold text-white">
-                  {currentStep === 5
-                    ? (isEnglish ? 'Cannot submit event for review' : 'Chưa thể gửi duyệt sự kiện')
-                    : (isEnglish ? `Unable to proceed from step ${currentStep}` : `Chưa thể hoàn tất bước ${currentStep}`)}
-                </p>
-                <p className="text-xs text-red-200 mt-0.5 leading-relaxed">{error}</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setError('')}
-              className="text-red-400 hover:text-white p-1 rounded-lg cursor-pointer"
             >
               <Icon name="close" className="text-sm" />
             </button>
