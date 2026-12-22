@@ -42,9 +42,7 @@ export function PublishConfirmModal({ event, onConfirm, onClose, loading }) {
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0b1329] p-6 shadow-2xl shadow-black/90 text-white">
         <div className="flex items-start gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-500/15 text-emerald-400">
-            <Globe className="size-5" />
-          </span>
+          <Globe className="mt-1 size-6 shrink-0 text-[#E6C17A]" />
           <div>
             <h3 className="text-xl font-black text-white">Xác nhận xuất bản</h3>
             <p className="mt-1 text-sm text-slate-300">
@@ -60,13 +58,11 @@ export function PublishConfirmModal({ event, onConfirm, onClose, loading }) {
           </p>
         </div>
 
-        <div className="mt-4 rounded-xl border border-[#C99A47]/30 bg-[#C99A47]/10 p-3 text-xs text-[#E6C17A]">
-          <ul className="list-inside list-disc space-y-1">
-            <li>Sự kiện sẽ xuất hiện trong danh sách tìm kiếm và trang chủ.</li>
-            <li>Người dùng có thể mua vé ngay sau khi xuất bản.</li>
-            <li>Bạn vẫn có thể chỉnh sửa thông tin sau khi xuất bản.</li>
-          </ul>
-        </div>
+        <ul className="mt-4 list-inside list-disc space-y-1.5 text-xs text-white">
+          <li>Sự kiện sẽ xuất hiện trong danh sách tìm kiếm và trang chủ.</li>
+          <li>Người dùng có thể mua vé ngay sau khi xuất bản.</li>
+          <li>Bạn vẫn có thể chỉnh sửa thông tin sau khi xuất bản.</li>
+        </ul>
 
         <div className="mt-6 flex gap-3">
           <button

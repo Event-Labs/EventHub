@@ -62,7 +62,7 @@ async function evaluatePaymentSettingsRestrictions(organizerId, client = db) {
        WHERE e.organizer_id = $1
          AND e.deleted_at IS NULL
          AND (
-           e.status IN ('PENDING_REVIEW', 'APPROVED', 'PUBLISHED')
+           e.status IN ('PENDING_REVIEW', 'PUBLISHED')
            OR (e.status = 'COMPLETED' AND e.approval_status = 'APPROVED')
          )
          AND COALESCE(
