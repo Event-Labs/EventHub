@@ -5162,11 +5162,13 @@ export function CreateEventPage() {
     )
   }
 
-  const syncZoneAssignments = async (targetEventId = eventId) => {
-    if (!targetEventId) return
+  const syncZoneAssignments = async (targetEventId = eventId, prefetchedEvent = null) => {
+    if (!targetEventId) return false
     try {
       await ensureAssignedSeatMapsCached()
-      const refreshed = await fetchOrganizerEvent(targetEventId)
+      const refreshed = prefetchedEvent || await fetchOrganizerEvent(targetEventId)
+      const assignTasks = []
+
       for (const s of formData.sessions) {
         const sType = s.seating_type === 'ASSIGNED_SEATS' ? 'ASSIGNED' : (s.seating_type || 'GENERAL')
         if (sType !== 'ASSIGNED' || !s.seat_map_id) continue
@@ -5209,14 +5211,24 @@ export function CreateEventPage() {
         })
 
         if (assignments.length || (s.disabled_seat_ids && s.disabled_seat_ids.length > 0)) {
-          await assignZones(targetEventId, refreshedSession.id, {
-            assignments,
-            disabled_seat_ids: s.disabled_seat_ids || [],
+          assignTasks.push({
+            sessionId: refreshedSession.id,
+            payload: {
+              assignments,
+              disabled_seat_ids: s.disabled_seat_ids || [],
+            },
           })
         }
       }
+
+      if (assignTasks.length === 0) return false
+      await Promise.all(
+        assignTasks.map(({ sessionId, payload }) => assignZones(targetEventId, sessionId, payload)),
+      )
+      return true
     } catch (err) {
       console.warn('[CreateEventPage syncZoneAssignments warning]:', err)
+      return false
     }
   }
 
@@ -5226,12 +5238,12 @@ export function CreateEventPage() {
       const sessionsPayload = buildSessionsPayload()
       const ticketTypesPayload = buildTicketTypesPayload()
       if (ticketTypesPayload.length > 0) {
-        await updateOrganizerEvent(eventId, {
+        const updatedEvent = await updateOrganizerEvent(eventId, {
           sessions: sessionsPayload,
           ticket_types: ticketTypesPayload,
           seating_rules: formData.seating_rules,
         })
-        await syncZoneAssignments()
+        await syncZoneAssignments(eventId, updatedEvent)
       }
     } catch (err) {
       console.warn('[CreateEventPage auto-save tickets warning]:', err)
@@ -5288,9 +5300,9 @@ export function CreateEventPage() {
         payload.ticket_types = ticketPayload
       }
 
-      await updateOrganizerEvent(currentEventId, payload)
+      const updatedEvent = await updateOrganizerEvent(currentEventId, payload)
       if (ticketPayload.length > 0) {
-        await syncZoneAssignments()
+        await syncZoneAssignments(currentEventId, updatedEvent)
       }
       clearDraftStorage()
       toast.success('Đã lưu bản nháp sự kiện thành công!')
@@ -5435,7 +5447,7 @@ export function CreateEventPage() {
           additional_terms: formData.additional_terms,
           require_attendee_info: formData.require_attendee_info,
         })
-        await updateOrganizerEvent(activeEventId, {
+        const updatedEvent = await updateOrganizerEvent(activeEventId, {
           sessions: sessionsPayload,
           ticket_types: ticketTypesPayload,
           seating_rules: formData.seating_rules,
@@ -5443,9 +5455,13 @@ export function CreateEventPage() {
           additional_terms: formData.additional_terms,
           require_attendee_info: formData.require_attendee_info,
         })
-        await syncZoneAssignments(activeEventId)
-        const finalEvent = await fetchOrganizerEvent(activeEventId)
-        populateFromEvent(finalEvent)
+        const didAssign = await syncZoneAssignments(activeEventId, updatedEvent)
+        if (didAssign) {
+          const finalEvent = await fetchOrganizerEvent(activeEventId)
+          populateFromEvent(finalEvent)
+        } else {
+          populateFromEvent(updatedEvent)
+        }
       } else if (currentStep === 4) {
         await updateOrganizerEvent(activeEventId, {
           refund_policy: formData.refund_policy,
