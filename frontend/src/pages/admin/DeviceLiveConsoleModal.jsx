@@ -6,6 +6,8 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   DoorOpen,
   Eye,
@@ -38,6 +40,7 @@ import { Modal } from '@/components/Modal.jsx'
 import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 import { Badge } from '@/components/StatusBadge.jsx'
 import { OledMirrorScreen } from '@/components/OledMirrorScreen.jsx'
+import { getPaginationItems } from '@/utils/pagination.js'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import {
   confirmAdminDeviceTicket,
@@ -129,6 +132,33 @@ function getScanVisualState(scan, isEnglish) {
   }
 }
 
+const RECENT_SCANS_PAGE_SIZE = 3
+
+function mapHistoryItemToScan(it) {
+  return {
+    ticket_code: it.ticket_code,
+    ticket_status: it.ticket_status || null,
+    buyer_name: it.attendee_name || null,
+    buyer_email: it.attendee_email || null,
+    buyer_phone: it.buyer_phone || null,
+    ticket_type_name: it.ticket_type_name || null,
+    ticket_price: it.ticket_price ?? null,
+    seat_label: it.seat_label || it.seat || null,
+    order_code: it.order_code || null,
+    event_name: it.event_name || it.event_title || null,
+    event_code: it.event_code || null,
+    session_name: it.session_name || null,
+    session_start_time: it.session_start_time || null,
+    gate_name: it.gate_name || null,
+    action: it.action,
+    result: it.result,
+    success: Boolean(it.success),
+    message: it.message || null,
+    checked_in_at: it.checked_in_at || null,
+    scanned_at: it.scanned_at,
+  }
+}
+
 function isValidQrBoxPts(pts) {
   if (!Array.isArray(pts) || pts.length !== 8) return false
   let minX = 1000
@@ -189,7 +219,20 @@ function DeviceLiveConsoleContent({
   const openedAtMsRef = useRef(Date.now())
   const [lastScan, setLastScan] = useState(null)
   const [recentScans, setRecentScans] = useState([])
+  const [recentScansPage, setRecentScansPage] = useState(1)
+  const [recentScansTotal, setRecentScansTotal] = useState(0)
+  const [recentScansTotalPages, setRecentScansTotalPages] = useState(1)
+  const [recentScansLoading, setRecentScansLoading] = useState(false)
+  const recentScansPageRef = useRef(1)
   const [confirmingTicket, setConfirmingTicket] = useState(false)
+
+  useEffect(() => {
+    recentScansPageRef.current = recentScansPage
+  }, [recentScansPage])
+
+  useEffect(() => {
+    setRecentScansPage(1)
+  }, [deviceId])
 
   // Config tab controls
   const [autoConfirm, setAutoConfirm] = useState(Boolean(device.auto_confirm))
@@ -312,8 +355,8 @@ function DeviceLiveConsoleContent({
               setLastScan((prev) => pickNewerScan(prev, data.last_scan))
             }
           }
-          if (Array.isArray(data.recent_scans) && data.recent_scans.length > 0) {
-            setRecentScans((prev) => (prev.length > 0 ? prev : data.recent_scans))
+          if (recentScansPageRef.current === 1 && Array.isArray(data.recent_scans) && data.recent_scans.length > 0) {
+            setRecentScans((prev) => (prev.length > 0 ? prev : data.recent_scans.slice(0, RECENT_SCANS_PAGE_SIZE)))
           }
         })
         .catch(() => {})
@@ -323,36 +366,6 @@ function DeviceLiveConsoleContent({
     }
 
     syncLiveStatus()
-
-    // Seed recent scan history from database when console opens
-    apiAdapter.fetchHistory(deviceId, { page: 1, limit: 5 })
-      .then((hist) => {
-        if (cancelled || !Array.isArray(hist?.items) || hist.items.length === 0) return
-        const mapped = hist.items.map((it) => ({
-          ticket_code: it.ticket_code,
-          ticket_status: it.ticket_status || null,
-          buyer_name: it.attendee_name || null,
-          buyer_email: it.attendee_email || null,
-          buyer_phone: it.buyer_phone || null,
-          ticket_type_name: it.ticket_type_name || null,
-          ticket_price: it.ticket_price ?? null,
-          seat_label: it.seat_label || it.seat || null,
-          order_code: it.order_code || null,
-          event_name: it.event_name || it.event_title || null,
-          event_code: it.event_code || null,
-          session_name: it.session_name || null,
-          session_start_time: it.session_start_time || null,
-          gate_name: it.gate_name || null,
-          action: it.action,
-          result: it.result,
-          success: Boolean(it.success),
-          message: it.message || null,
-          checked_in_at: it.checked_in_at || null,
-          scanned_at: it.scanned_at,
-        }))
-        setRecentScans((prev) => (prev.length > 0 ? prev : mapped))
-      })
-      .catch(() => {})
 
     if (streamMode === 'relay') {
       apiAdapter.sendCommand(deviceId, { command: 'STREAM_START', wait_ack_ms: 0 }).catch(() => {})
@@ -379,8 +392,8 @@ function DeviceLiveConsoleContent({
             setLastScan((prev) => pickNewerScan(prev, data.last_scan))
           }
         }
-        if (Array.isArray(data?.recent_scans) && data.recent_scans.length > 0) {
-          setRecentScans((prev) => (prev.length > 0 ? prev : data.recent_scans))
+        if (recentScansPageRef.current === 1 && Array.isArray(data?.recent_scans) && data.recent_scans.length > 0) {
+          setRecentScans((prev) => (prev.length > 0 ? prev : data.recent_scans.slice(0, RECENT_SCANS_PAGE_SIZE)))
         }
       } catch {
         // Ignore malformed snapshot
@@ -410,7 +423,14 @@ function DeviceLiveConsoleContent({
       try {
         const scan = JSON.parse(ev.data)
         setLastScan(scan)
-        setRecentScans((prev) => [scan, ...prev.slice(0, 7)])
+        setRecentScansTotal((prev) => {
+          const next = prev + 1
+          setRecentScansTotalPages((tp) => Math.max(tp, Math.ceil(next / RECENT_SCANS_PAGE_SIZE)))
+          return next
+        })
+        if (recentScansPageRef.current === 1) {
+          setRecentScans((prev) => [scan, ...prev].slice(0, RECENT_SCANS_PAGE_SIZE))
+        }
       } catch {
         // Ignore malformed scan
       }
@@ -479,6 +499,31 @@ function DeviceLiveConsoleContent({
       }
     }
   }, [deviceId, streamMode, deviceLastIp, apiAdapter])
+
+  useEffect(() => {
+    let cancelled = false
+    setRecentScansLoading(true)
+    apiAdapter.fetchHistory(deviceId, { page: recentScansPage, limit: RECENT_SCANS_PAGE_SIZE })
+      .then((hist) => {
+        if (cancelled) return
+        const mapped = Array.isArray(hist?.items) ? hist.items.map(mapHistoryItemToScan) : []
+        const total = Number(hist?.pagination?.total ?? mapped.length)
+        const totalPages = Math.max(
+          1,
+          Number(hist?.pagination?.total_pages ?? (Math.ceil(total / RECENT_SCANS_PAGE_SIZE) || 1)),
+        )
+        setRecentScans(mapped)
+        setRecentScansTotal(total)
+        setRecentScansTotalPages(totalPages)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setRecentScansLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [deviceId, recentScansPage, apiAdapter])
 
   const executeCommand = async (command, payload = {}, label = command) => {
     setBusyCmd(command)
@@ -1135,24 +1180,29 @@ function DeviceLiveConsoleContent({
             </div>
 
             {/* Recent Scan Stream Feed */}
-            <div className="flex-1 rounded-xl border border-white/10 bg-[#121c38] p-3.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
-              <div className="mb-2.5 flex items-center justify-between">
+            <div className="flex flex-col rounded-xl border border-white/10 bg-[#121c38] p-3.5 [html.light_&]:border-slate-200 [html.light_&]:bg-slate-50">
+              <div className="mb-2.5 flex shrink-0 items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-white [html.light_&]:text-[#0D1B2A]">
                   <History className="size-3.5 text-primary" />
                   <span>{isEnglish ? 'Recent Scans' : 'Lượt quét gần nhất'}</span>
                 </div>
                 <span className="text-[11px] text-slate-400">
-                  {recentScans.length} {isEnglish ? 'items' : 'lượt'}
+                  {recentScansTotal || recentScans.length} {isEnglish ? 'items' : 'lượt'}
                 </span>
               </div>
 
-              {recentScans.length === 0 ? (
+              {recentScansLoading && recentScans.length === 0 ? (
+                <div className="flex flex-1 items-center justify-center py-4 text-xs text-slate-400">
+                  <Loader2 className="mr-2 size-3.5 animate-spin text-primary" />
+                  <span>{isEnglish ? 'Loading scans...' : 'Đang tải lượt quét...'}</span>
+                </div>
+              ) : recentScans.length === 0 ? (
                 <p className="py-3 text-center text-xs text-slate-400">
                   {isEnglish ? 'No scan events yet.' : 'Chưa có lượt quét nào được ghi nhận.'}
                 </p>
               ) : (
-                <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
-                  {recentScans.slice(0, 5).map((item, idx) => {
+                <ul className={`space-y-1.5 transition-opacity ${recentScansLoading ? 'opacity-60' : ''}`}>
+                  {recentScans.slice(0, RECENT_SCANS_PAGE_SIZE).map((item, idx) => {
                     const st = getScanVisualState(item, isEnglish)
                     return (
                       <li
@@ -1178,6 +1228,65 @@ function DeviceLiveConsoleContent({
                     )
                   })}
                 </ul>
+              )}
+
+              {recentScansTotalPages > 1 && (
+                <div className="mt-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-[11px] text-slate-400 [html.light_&]:border-slate-200">
+                  <span>
+                    {isEnglish ? 'Page' : 'Trang'} {recentScansPage} / {recentScansTotalPages}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={recentScansPage <= 1 || recentScansLoading}
+                      onClick={() => setRecentScansPage((p) => Math.max(1, p - 1))}
+                      className="grid size-7 place-items-center rounded-xl border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      title={isEnglish ? 'Previous page' : 'Trang trước'}
+                      aria-label={isEnglish ? 'Previous page' : 'Trang trước'}
+                    >
+                      <ChevronLeft className="size-3.5" />
+                    </button>
+                    {getPaginationItems(recentScansPage, recentScansTotalPages).map((item) => {
+                      if (typeof item === 'string') {
+                        return (
+                          <span
+                            key={item}
+                            className="grid size-7 place-items-center text-xs font-bold text-slate-500 select-none"
+                            aria-hidden="true"
+                          >
+                            ...
+                          </span>
+                        )
+                      }
+                      const pNum = item
+                      return (
+                        <button
+                          key={pNum}
+                          type="button"
+                          disabled={recentScansLoading}
+                          onClick={() => setRecentScansPage(pNum)}
+                          className={`size-7 rounded-xl text-xs font-bold transition cursor-pointer disabled:cursor-not-allowed ${
+                            recentScansPage === pNum
+                              ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-black shadow-md shadow-[#C99A47]/30'
+                              : 'border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary'
+                          }`}
+                        >
+                          {pNum}
+                        </button>
+                      )
+                    })}
+                    <button
+                      type="button"
+                      disabled={recentScansPage >= recentScansTotalPages || recentScansLoading}
+                      onClick={() => setRecentScansPage((p) => Math.min(recentScansTotalPages, p + 1))}
+                      className="grid size-7 place-items-center rounded-xl border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      title={isEnglish ? 'Next page' : 'Trang kế tiếp'}
+                      aria-label={isEnglish ? 'Next page' : 'Trang kế tiếp'}
+                    >
+                      <ChevronRight className="size-3.5" />
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </div>
