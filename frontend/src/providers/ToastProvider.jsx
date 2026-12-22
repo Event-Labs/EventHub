@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createPortal } from 'react-dom'
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
-import { translatePhrase } from '@/i18n/phraseDictionary.js'
+import { normalizeMessage } from '@/lib/messages.js'
 
 const ToastContext = createContext(null)
 
@@ -236,7 +236,7 @@ function ToastItem({ toast, onDismiss }) {
   const displayMessage = useMemo(() => {
     if (!toast.message) return ''
     if (typeof toast.message !== 'string') return toast.message
-    return translatePhrase(toast.message, language)
+    return normalizeMessage(toast.message, toast.message, language)
   }, [toast.message, language])
 
   return (
