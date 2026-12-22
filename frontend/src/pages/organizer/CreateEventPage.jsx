@@ -3516,7 +3516,7 @@ function Step4PoliciesSettings({ formData, setFormData, completeness, editPermis
               </div>
             </div>
           ) : (
-            <div className="p-3.5 rounded-xl bg-warning/10 border border-warning/20 flex items-start gap-2.5 text-xs text-warning">
+            <div className="flex items-start gap-2.5 text-xs text-warning">
               <Icon name="info" className="text-base shrink-0 mt-0.5" />
               <div className="leading-relaxed">
                 <strong>Chưa có giấy phép nào được đính kèm:</strong> Để sự kiện được kiểm duyệt và công khai bán vé, bạn cần cung cấp giấy phép tổ chức sự kiện hoặc hợp đồng địa điểm liên quan.
@@ -3772,7 +3772,7 @@ function Step4PoliciesSettings({ formData, setFormData, completeness, editPermis
                   <Icon name="visibility" className="text-[#C99A47] text-sm" />
                   <span>Xem trước quy định hiển thị cho khách hàng</span>
                 </div>
-                <div className="p-3 rounded-lg bg-surface border border-border-soft/40 text-xs text-subtle space-y-1.5">
+                <div className="text-xs text-subtle space-y-1.5">
                   {previewLines.map((line, idx) => (
                     <div key={idx} className="flex items-start gap-2">
                       <span className="text-[#C99A47] mt-0.5">•</span>
