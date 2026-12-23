@@ -460,7 +460,7 @@ export function resolveBank(bankInput) {
   // 3. Khớp mã 3 số CITAD (ví dụ: '202' -> BIDV)
   if (/^\d{3}$/.test(str)) {
     const foundByCitad3 = VIETNAMESE_BANKS.find(
-      (b) => b.citad3 === str || (Array.isArray(b.citad3) && b.citad3.includes(citad3))
+      (b) => b.citad3 === str || (Array.isArray(b.citad3) && b.citad3.includes(str))
     )
     if (foundByCitad3) return foundByCitad3
   }

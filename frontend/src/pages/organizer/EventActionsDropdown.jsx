@@ -45,6 +45,18 @@ export function EventActionsDropdown({
   const triggerRef = useRef(null)
   const [coords, setCoords] = useState({ top: 0, left: 0 })
 
+  // Close on scroll or window resize
+  useEffect(() => {
+    if (!isOpen) return
+    const handleClose = () => setIsOpen(false)
+    window.addEventListener('resize', handleClose)
+    window.addEventListener('scroll', handleClose, true)
+    return () => {
+      window.removeEventListener('resize', handleClose)
+      window.removeEventListener('scroll', handleClose, true)
+    }
+  }, [isOpen])
+
   if (!event) return null
 
   const isCancelPending = event?.cancel_request?.status === 'PENDING'
@@ -341,18 +353,6 @@ export function EventActionsDropdown({
     }
     setIsOpen((prev) => !prev)
   }
-
-  // Close on scroll or window resize
-  useEffect(() => {
-    if (!isOpen) return
-    const handleClose = () => setIsOpen(false)
-    window.addEventListener('resize', handleClose)
-    window.addEventListener('scroll', handleClose, true)
-    return () => {
-      window.removeEventListener('resize', handleClose)
-      window.removeEventListener('scroll', handleClose, true)
-    }
-  }, [isOpen])
 
   return (
     <>

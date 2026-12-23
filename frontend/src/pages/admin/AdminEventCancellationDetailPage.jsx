@@ -156,6 +156,8 @@ function ConfirmModal({
   )
 }
 
+const EMPTY_LIST = []
+
 export function AdminEventCancellationDetailPage() {
   const { isEnglish } = useLanguage()
   const { eventId } = useParams()
@@ -259,47 +261,8 @@ export function AdminEventCancellationDetailPage() {
     }
   })()
 
-  if (isLoading) {
-    return (
-      <div className="py-24 text-center">
-        <RefreshCw className="mx-auto mb-3 size-6 animate-spin text-[#E6C17A]" />
-        <p className="text-sm text-slate-400">{isEnglish ? 'Loading cancellation request details...' : 'Đang tải thông tin yêu cầu hủy...'}</p>
-      </div>
-    )
-  }
-
-  if (isError || !event) {
-    return (
-      <div className="py-16 text-center">
-        <AlertTriangle className="mx-auto mb-3 size-8 text-amber-400" />
-        <h3 className="font-bold text-white text-base">{isEnglish ? 'Event details not found' : 'Không tìm thấy thông tin sự kiện'}</h3>
-        <p className="mt-1 text-xs text-slate-400">{isEnglish ? 'The event may have been deleted or you do not have permission to access it.' : 'Sự kiện có thể đã bị xóa hoặc bạn không có quyền truy cập.'}</p>
-        <Link
-          to="/admin/events/review"
-          className="mt-5 inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#121c38] px-4 py-2 text-xs font-semibold text-white hover:bg-white/10 transition"
-        >
-          <ArrowLeft className="size-4" /> {isEnglish ? 'Back to list' : 'Quay lại danh sách'}
-        </Link>
-      </div>
-    )
-  }
-
-  const totalRefundAmount =
-    (isPending
-      ? (event.total_paid_amount ?? cancelRequest?.total_refund_amount)
-      : (cancelRequest?.total_refund_amount ?? event.total_paid_amount)) ?? 0
-  const affectedOrdersCount =
-    (isPending
-      ? (event.paid_orders_count ?? cancelRequest?.affected_orders_count)
-      : (cancelRequest?.affected_orders_count ?? event.paid_orders_count)) ?? 0
-  const affectedTicketsCount =
-    (isPending
-      ? (event.issued_tickets_count ?? cancelRequest?.affected_tickets_count)
-      : (cancelRequest?.affected_tickets_count ?? event.issued_tickets_count)) ?? 0
-
-  const sessions = event.sessions || []
-  const ticketTypes = event.ticket_types || []
-
+  const sessions = event?.sessions ?? EMPTY_LIST
+  const ticketTypes = event?.ticket_types ?? EMPTY_LIST
   const sessionsWithTickets = useMemo(() => {
     if (!sessions || sessions.length === 0) {
       if (!ticketTypes || ticketTypes.length === 0) return []
@@ -343,6 +306,44 @@ export function AdminEventCancellationDetailPage() {
 
     return grouped
   }, [sessions, ticketTypes, isEnglish])
+
+  if (isLoading) {
+    return (
+      <div className="py-24 text-center">
+        <RefreshCw className="mx-auto mb-3 size-6 animate-spin text-[#E6C17A]" />
+        <p className="text-sm text-slate-400">{isEnglish ? 'Loading cancellation request details...' : 'Đang tải thông tin yêu cầu hủy...'}</p>
+      </div>
+    )
+  }
+
+  if (isError || !event) {
+    return (
+      <div className="py-16 text-center">
+        <AlertTriangle className="mx-auto mb-3 size-8 text-amber-400" />
+        <h3 className="font-bold text-white text-base">{isEnglish ? 'Event details not found' : 'Không tìm thấy thông tin sự kiện'}</h3>
+        <p className="mt-1 text-xs text-slate-400">{isEnglish ? 'The event may have been deleted or you do not have permission to access it.' : 'Sự kiện có thể đã bị xóa hoặc bạn không có quyền truy cập.'}</p>
+        <Link
+          to="/admin/events/review"
+          className="mt-5 inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#121c38] px-4 py-2 text-xs font-semibold text-white hover:bg-white/10 transition"
+        >
+          <ArrowLeft className="size-4" /> {isEnglish ? 'Back to list' : 'Quay lại danh sách'}
+        </Link>
+      </div>
+    )
+  }
+
+  const totalRefundAmount =
+    (isPending
+      ? (event.total_paid_amount ?? cancelRequest?.total_refund_amount)
+      : (cancelRequest?.total_refund_amount ?? event.total_paid_amount)) ?? 0
+  const affectedOrdersCount =
+    (isPending
+      ? (event.paid_orders_count ?? cancelRequest?.affected_orders_count)
+      : (cancelRequest?.affected_orders_count ?? event.paid_orders_count)) ?? 0
+  const affectedTicketsCount =
+    (isPending
+      ? (event.issued_tickets_count ?? cancelRequest?.affected_tickets_count)
+      : (cancelRequest?.affected_tickets_count ?? event.issued_tickets_count)) ?? 0
 
   return (
     <div className="space-y-6">

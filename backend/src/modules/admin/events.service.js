@@ -1,3 +1,4 @@
+const { refundPolicyReviewLines } = require('./refundPolicyReview');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
 const logger = require('../../core/logger');
@@ -2224,6 +2225,7 @@ class EventsAdminService {
       ...event,
       permits: signedPermits,
       refund_policy: signedRefundPolicy,
+      refund_policy_review_lines: refundPolicyReviewLines(signedRefundPolicy),
       venue_name: venueName,
       address,
       venue,
@@ -2546,14 +2548,7 @@ class EventsAdminService {
     const sessionList = event.sessions || [];
     const sessionCount = sessionList.length;
 
-    const refundSummary = typeof event.refund_policy === 'string'
-      ? event.refund_policy
-      : event.refund_policy?.description ||
-        (event.refund_policy && typeof event.refund_policy === 'object' && Object.keys(event.refund_policy).length > 0
-          ? (event.refund_policy.allow_refund
-              ? `Cho phép hoàn vé trước ${event.refund_policy.refund_before_days || 0} ngày (Tỷ lệ: ${event.refund_policy.refund_rate || 100}%)`
-              : 'Sự kiện không hỗ trợ hoàn tiền.')
-          : 'Áp dụng chính sách hoàn vé tiêu chuẩn của EventHub.');
+    const refundSummary = refundPolicyReviewLines(event.refund_policy).join('\n');
 
     const eventPromptText = buildEventAiUserPrompt({
       event,
