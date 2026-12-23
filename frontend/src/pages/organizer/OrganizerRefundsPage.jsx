@@ -358,47 +358,52 @@ export function OrganizerRefundsPage() {
         })()}
 
         {/* Filters and Search Bar */}
-        <div className="flex flex-col md:flex-row md:items-center gap-3">
-          {/* Left: Search Input */}
-          <div className="relative flex-1 min-w-0">
-            <Search className="absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400 [html.light_&]:text-[#1B365D]" />
-            <input
-              type="text"
-              placeholder={isEnglish ? 'Search ticket code, name, email...' : 'Tìm mã vé, tên, email...'}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-10 w-full rounded-full border border-white/15 bg-[#0d172e] pl-10 pr-4 text-xs font-normal text-white placeholder:text-white/40 focus:border-primary focus:outline-none [html.light_&]:border-[#C99A47]/35 [html.light_&]:bg-white/90 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-[#536b88] [html.light_&]:focus:border-[#C99A47] [html.light_&]:shadow-sm"
-            />
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2">
+          {/* Left: Status Filter Pills */}
+          <div className="flex items-center gap-1 flex-wrap">
+            {statusFilters.map((f) => {
+              const isActive = selectedStatus === f.value
+              return (
+                <button
+                  key={f.value}
+                  onClick={() => setSelectedStatus(f.value)}
+                  className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
+                    isActive
+                      ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] shadow-sm shadow-[#C99A47]/30 border border-[#C99A47]'
+                      : 'border border-white/10 bg-[#151d34] text-slate-300 hover:bg-white/5 hover:text-white [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/85 [html.light_&]:text-[#1B365D] [html.light_&]:shadow-sm [html.light_&]:hover:bg-[#F5EBDD] [html.light_&]:hover:text-[#0D1B2A]'
+                  }`}
+                >
+                  <span>{f.label}</span>
+                </button>
+              )
+            })}
           </div>
 
-          {/* Right: Status Dropdown (with label) + Event Filter Dropdown */}
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold text-white whitespace-nowrap [html.light_&]:text-[#0D1B2A]">
-                {isEnglish ? 'Status:' : 'Trạng thái:'}
-              </span>
-              <CosmicSelect
-                value={selectedStatus}
-                onChange={setSelectedStatus}
-                options={statusFilters}
-                size="sm"
-                placement="bottom"
-                minWidth="w-44 sm:w-48"
-                placeholder={isEnglish ? 'Select status...' : 'Chọn trạng thái...'}
-                buttonClassName="!h-10 !rounded-full !px-4 !text-xs !font-semibold"
-              />
-            </div>
-
+          {/* Right: Event Filter Select + Search Input */}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Event Filter Select Dropdown (Cosmic UI) */}
             <CosmicSelect
               value={selectedEventId}
               onChange={setSelectedEventId}
               options={eventOptions}
               size="sm"
-              placement="bottom"
-              minWidth="w-44 sm:w-52"
+              minWidth="w-40 sm:w-44"
+              icon={Calendar}
               placeholder={isEnglish ? 'Select event...' : 'Chọn sự kiện...'}
-              buttonClassName="!h-10 !rounded-full !px-4 !text-xs !font-semibold"
+              buttonClassName="!h-9 !rounded-xl !text-xs !font-semibold"
             />
+
+            {/* Search Input */}
+            <div className="relative">
+              <Search className="absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-slate-400 [html.light_&]:text-[#1B365D]" />
+              <input
+                type="text"
+                placeholder={isEnglish ? 'Search ticket code, name, email...' : 'Tìm mã vé, tên, email...'}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="h-9 w-40 sm:w-44 rounded-xl border border-white/15 bg-[#0d172e] pl-8 pr-2.5 text-xs font-normal text-white placeholder:text-white/40 focus:border-primary focus:outline-none [html.light_&]:border-[#C99A47]/35 [html.light_&]:bg-white/90 [html.light_&]:text-[#0D1B2A] [html.light_&]:placeholder:text-[#536b88] [html.light_&]:focus:border-[#C99A47] [html.light_&]:shadow-sm"
+              />
+            </div>
           </div>
         </div>
 

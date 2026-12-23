@@ -4478,7 +4478,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                                 setActiveZoneId(isActive ? null : zone.localId)
                                 if (selectedIds.size > 0) applyZoneToSelected(zone.localId)
                               }}
-                              className={`flex items-center justify-between rounded-xl border p-2.5 transition cursor-pointer ${isActive
+                              className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 transition cursor-pointer ${isActive
                                 ? 'border-[#E6C17A] bg-gradient-to-r from-[#C99A47]/20 to-[#E6C17A]/25 text-white shadow-sm ring-1 ring-[#C99A47]/40'
                                 : 'border-border-soft/30 bg-surface hover:border-border-soft/60'
                                 }`}
@@ -4498,6 +4498,7 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                                 <input
                                   type="text"
                                   value={isEnglish ? (translatePhrase(zone.name, 'en') || zone.name) : zone.name}
+                                  title={isEnglish ? (translatePhrase(zone.name, 'en') || zone.name) : zone.name}
                                   onClick={(e) => e.stopPropagation()}
                                   disabled={isAppendOnly && existingZoneIds.has(String(zone.localId))}
                                   onChange={(e) =>
@@ -4505,12 +4506,12 @@ export function SeatMapEditor({ venueId, seatMapId, onSave, onClose }) {
                                       prev.map((z) => (z.localId === zone.localId ? { ...z, name: e.target.value } : z)),
                                     )
                                   }
-                                  className={`bg-transparent font-bold text-xs text-content outline-none border-b border-transparent focus:border-tertiary truncate flex-1 ${isAppendOnly && existingZoneIds.has(String(zone.localId)) ? 'opacity-70 cursor-not-allowed' : ''
+                                  className={`bg-transparent font-bold text-xs text-content outline-none border-b border-transparent focus:border-tertiary truncate flex-1 min-w-0 w-full ${isAppendOnly && existingZoneIds.has(String(zone.localId)) ? 'opacity-70 cursor-not-allowed' : ''
                                     }`}
                                 />
                               </div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-[11px] font-bold text-subtle">{count} {isEnglish ? 'seats' : 'ghế'}</span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-[11px] font-bold text-subtle whitespace-nowrap">{count} {isEnglish ? 'seats' : 'ghế'}</span>
                                 {selectedIds.size > 0 && (
                                   <button
                                     type="button"

@@ -10,11 +10,37 @@ import * as THREE from 'three'
  * 3. 5 spherical 3D planets physically rotating around their tilted axes
  *    (Blue gas giant, Peach moon, Purple swirl planet, Pink moon, Striped giant)
  */
+function createWebGLRenderer(canvas) {
+  try {
+    return new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      powerPreference: 'high-performance',
+    })
+  } catch {
+    try {
+      return new THREE.WebGLRenderer({
+        canvas,
+        alpha: true,
+        antialias: false,
+        powerPreference: 'default',
+      })
+    } catch {
+      console.warn('CosmicSpaceBackground: WebGL unavailable, falling back to static background.')
+      return null
+    }
+  }
+}
+
 export function CosmicSpaceBackground({ active = true }) {
   const containerRef = useRef(null)
   const canvasRef = useRef(null)
   const activeRef = useRef(active)
-  activeRef.current = active
+
+  useEffect(() => {
+    activeRef.current = active
+  }, [active])
 
   useEffect(() => {
     const container = containerRef.current
@@ -23,12 +49,30 @@ export function CosmicSpaceBackground({ active = true }) {
 
     let animationFrameId
     let isVisible = true
+    let isContextLost = false
 
     // Dimensions
     let width = container.clientWidth || window.innerWidth
     let height = container.clientHeight || window.innerHeight
 
-    // 1. Scene & Orthographic Camera (1 unit = 1 pixel at z=0)
+    // 1. WebGL Renderer (with fallback if WebGL context cannot be created)
+    const renderer = createWebGLRenderer(canvas)
+    if (!renderer) return
+
+    renderer.setSize(width, height)
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+
+    const handleContextLost = (e) => {
+      e.preventDefault()
+      isContextLost = true
+    }
+    const handleContextRestored = () => {
+      isContextLost = false
+    }
+    canvas.addEventListener('webglcontextlost', handleContextLost)
+    canvas.addEventListener('webglcontextrestored', handleContextRestored)
+
+    // 2. Scene & Orthographic Camera (1 unit = 1 pixel at z=0)
     const scene = new THREE.Scene()
     const camera = new THREE.OrthographicCamera(
       -width / 2,
@@ -39,16 +83,6 @@ export function CosmicSpaceBackground({ active = true }) {
       2000
     )
     camera.position.z = 800
-
-    // 2. WebGL Renderer
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      alpha: true,
-      antialias: true,
-      powerPreference: 'high-performance',
-    })
-    renderer.setSize(width, height)
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
 
     // 3. Lighting (Sunlight from top-left to create crescent shadows as seen in reference image)
     const sunLight = new THREE.DirectionalLight(0xfff8ee, 3.2)
@@ -187,6 +221,7 @@ export function CosmicSpaceBackground({ active = true }) {
       planets.push({
         def,
         mesh,
+        glowMat,
         pivot,
         wrapper,
         baseY: 0,
@@ -299,12 +334,14 @@ export function CosmicSpaceBackground({ active = true }) {
     pointCanvas.width = 16
     pointCanvas.height = 16
     const pctx = pointCanvas.getContext('2d')
-    const grad = pctx.createRadialGradient(8, 8, 0, 8, 8, 8)
-    grad.addColorStop(0, 'rgba(255,255,255,1)')
-    grad.addColorStop(0.4, 'rgba(255,255,255,0.8)')
-    grad.addColorStop(1, 'rgba(255,255,255,0)')
-    pctx.fillStyle = grad
-    pctx.fillRect(0, 0, 16, 16)
+    if (pctx) {
+      const grad = pctx.createRadialGradient(8, 8, 0, 8, 8, 8)
+      grad.addColorStop(0, 'rgba(255,255,255,1)')
+      grad.addColorStop(0.4, 'rgba(255,255,255,0.8)')
+      grad.addColorStop(1, 'rgba(255,255,255,0)')
+      pctx.fillStyle = grad
+      pctx.fillRect(0, 0, 16, 16)
+    }
     const pointTexture = new THREE.CanvasTexture(pointCanvas)
 
     const starPointsMat = new THREE.PointsMaterial({
@@ -388,9 +425,8 @@ export function CosmicSpaceBackground({ active = true }) {
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate)
 
-      if (!isVisible || !activeRef.current) return
+      if (!isVisible || !activeRef.current || isContextLost) return
 
-      const delta = clock.getDelta()
       const time = clock.getElapsedTime()
 
       // 1. Mouse parallax interpolation
@@ -445,6 +481,8 @@ export function CosmicSpaceBackground({ active = true }) {
       window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('resize', handleResize)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
+      canvas.removeEventListener('webglcontextlost', handleContextLost)
+      canvas.removeEventListener('webglcontextrestored', handleContextRestored)
 
       // Clean up Three.js resources
       renderer.dispose()
@@ -456,6 +494,10 @@ export function CosmicSpaceBackground({ active = true }) {
         p.mesh.geometry.dispose()
         p.mesh.material.map?.dispose()
         p.mesh.material.dispose()
+        p.glowMat.dispose()
+      })
+      goldenStars.forEach((s) => {
+        s.sprite.material.dispose()
       })
       starPointsGeo.dispose()
       starPointsMat.dispose()
