@@ -1356,12 +1356,13 @@ export function CustomerAiAssistantWidget({ enabled = true }) {
     scrollToBottom();
   }, [messages, isTyping, showHistoryDrawer]);
 
-  if (!enabled || !isAuthenticated()) return null;
+  const canShowAssistant = enabled && isAuthenticated();
 
   // Handle language change from navbar:
   // "không thay đổi ngôn ngữ trong đoạn chat khi người dùng chuyển đổi ngôn ngữ, trong đoạn chat đã có sẵn thì luôn luôn giữ nguyên ngôn ngữ, nếu người dùng thay đổi ngôn ngữ thì chuyển qua đoạn chat mới mới chuyển"
   const prevLanguageRef = useRef(language);
   useEffect(() => {
+    if (!canShowAssistant) return;
     if (prevLanguageRef.current !== language) {
       prevLanguageRef.current = language;
       const targetLocale = isEnglish ? 'en' : 'vi';
@@ -1397,7 +1398,9 @@ export function CustomerAiAssistantWidget({ enabled = true }) {
         }
       }
     }
-  }, [language, isEnglish, sessions, activeSessionId]);
+  }, [language, isEnglish, sessions, activeSessionId, canShowAssistant]);
+
+  if (!canShowAssistant) return null;
 
   const discardUntouchedSession = (sessionId) => {
     const session = sessions.find((item) => item.id === sessionId);

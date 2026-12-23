@@ -1,3 +1,4 @@
+import { generateRefundPolicyLines } from '@/utils/refundPolicy.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
@@ -5150,21 +5151,13 @@ export function AdminEventReviewDetailPage() {
                     <FileText className="size-5 text-[#C99A47]" />
                     <h3 className="font-display text-base font-black text-white [html.light_&]:text-[#0D1B2A]">Chính sách hoàn tiền sự kiện</h3>
                   </div>
-                  <div className="text-sm font-medium leading-relaxed text-slate-200 [html.light_&]:text-slate-800">
-                    <div className="flex items-start gap-2.5">
-                      <span className="text-[#C99A47] font-black shrink-0 text-base leading-none mt-0.5">•</span>
-                      <span>
-                        {typeof event.refund_policy === 'string'
-                          ? event.refund_policy
-                          : event.refund_policy?.description ||
-                          (event.refund_policy && typeof event.refund_policy === 'object' && Object.keys(event.refund_policy).length > 0
-                            ? (event.refund_policy.allow_refund
-                              ? `Cho phép hoàn vé trước ${event.refund_policy.refund_before_days || 0} ngày (Tỷ lệ: ${event.refund_policy.refund_rate || 100}%)`
-                              : 'Sự kiện không hỗ trợ hoàn tiền.')
-                            : 'Áp dụng chính sách hoàn vé tiêu chuẩn của EventHub.')}
-                      </span>
-                    </div>
-                  </div>
+                  <ul className="list-disc space-y-2 pl-5 text-sm font-medium leading-relaxed text-slate-200 marker:text-[#C99A47] [html.light_&]:text-slate-800">
+                    {(event.refund_policy_review_lines ?? generateRefundPolicyLines(event.refund_policy, 'vi')).map((line, index) => (
+                      <li key={index} className="whitespace-pre-line break-words">
+                        {line.replace(/^[•*]\s*/, '')}
+                      </li>
+                    ))}
+                  </ul>
 
                   {event.refund_policy?.policy_file_url && (
                     <div className="mt-2 flex items-center justify-between py-2.5 px-2 rounded-xl transition hover:bg-white/[0.04] [html.light_&]:hover:bg-slate-100">
