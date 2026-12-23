@@ -115,6 +115,8 @@ class EventsController {
         req.body?.turnstile_token ||
         req.body?.captcha_token ||
         null,
+      existingHold: req.existingHold,
+      authUser: req.authUser || null,
     };
 
     let idempotencyLock = null;

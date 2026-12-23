@@ -150,6 +150,8 @@ class UserRepository {
       RETURNING ${SAFE_USER_RETURNING}
     `;
     const { rows } = await db.query(query, [id, status, lock_reason, locked_at, locked_until, locked_by]);
+    const { invalidateAuthUserCache } = require('../../core/security/authUserCache');
+    await invalidateAuthUserCache(id);
     return rows[0];
   }
 
@@ -166,6 +168,8 @@ class UserRepository {
       RETURNING ${SAFE_USER_RETURNING}
     `;
     const { rows } = await db.query(query, [id]);
+    const { invalidateAuthUserCache } = require('../../core/security/authUserCache');
+    await invalidateAuthUserCache(id);
     return rows[0];
   }
 }

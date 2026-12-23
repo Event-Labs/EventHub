@@ -112,6 +112,20 @@ class AuthRepository {
     `;
     const values = [id, ...Object.values(updates)];
     const { rows } = await db.query(query, values);
+    const AUTH_CACHE_SENSITIVE_FIELDS = [
+      'status',
+      'password_hash',
+      'password_changed_at',
+      'deleted_at',
+      'email_verified',
+      'locked_until',
+      'lock_reason',
+      'locked_at',
+    ];
+    if (Object.keys(updates).some((k) => AUTH_CACHE_SENSITIVE_FIELDS.includes(k))) {
+      const { invalidateAuthUserCache } = require('../../core/security/authUserCache');
+      await invalidateAuthUserCache(id);
+    }
     return rows[0];
   }
 

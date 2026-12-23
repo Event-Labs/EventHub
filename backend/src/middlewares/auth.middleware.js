@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const AppError = require('../core/errors/AppError');
 const ErrorCodes = require('../core/errors/errorCodes');
 const authRepository = require('../modules/auth/auth.repository');
+const { getAuthUserById } = require('../core/security/authUserCache');
 
 const protect = async (req, res, next) => {
     let token;
@@ -35,8 +36,8 @@ const protect = async (req, res, next) => {
     }
 
     try {
-        // --- REAL-TIME STATUS CHECK ---
-        const user = await authRepository.findUserById(decoded.sub);
+        // --- REAL-TIME STATUS CHECK (cached short-lived in Redis + L1 with immediate invalidation on lock/password change) ---
+        const user = await getAuthUserById(decoded.sub);
         
         if (!user) {
             return next(new AppError('User not found', 401, ErrorCodes.AUTH_USER_NOT_FOUND));
@@ -67,6 +68,7 @@ const protect = async (req, res, next) => {
         }
         
         req.user = decoded; // { sub: userId, roles, jti }
+        req.authUser = user;
         if (req.user && !req.user.role && Array.isArray(req.user.roles)) {
             req.user.role = req.user.roles.includes('ADMIN') ? 'ADMIN' : req.user.roles[0];
         }

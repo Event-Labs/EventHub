@@ -27,6 +27,7 @@ router.post('/devices/register', pairingLimiter, iotController.register);
 router.get('/devices/pairing-status', pairingLimiter, iotController.pairingStatus);
 
 router.post('/devices/heartbeat', deviceTrafficLimiter, requireDeviceAuth, iotController.heartbeat);
+router.post('/devices/state', deviceTrafficLimiter, requireDeviceAuth, iotController.reportHardwareState);
 router.get('/devices/history', deviceTrafficLimiter, requireDeviceAuth, iotController.history);
 router.post('/tickets/scan', deviceTrafficLimiter, requireDeviceAuth, iotController.scanTicket);
 
