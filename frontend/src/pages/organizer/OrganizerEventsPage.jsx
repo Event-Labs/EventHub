@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
@@ -615,6 +616,7 @@ function DeleteDraftConfirmModal({ event, onConfirm, onClose, loading }) {
 // Main Page
 // ---------------------------------------------------------------------------
 export function OrganizerEventsPage() {
+  const queryClient = useQueryClient()
   const { isEnglish } = useLanguage()
   const toast = useToast()
   const location = useLocation()
@@ -699,6 +701,8 @@ export function OrganizerEventsPage() {
     setPublishLoading(true)
     try {
       await publishOrganizerEvent(publishTarget.id)
+      queryClient.removeQueries({ queryKey: ['events'], type: 'inactive' })
+      queryClient.invalidateQueries({ queryKey: ['home-events'] })
       setPublishTarget(null)
       toast.success(`Sự kiện "${publishTarget.title}" đã được xuất bản thành công.`)
       await loadEvents()

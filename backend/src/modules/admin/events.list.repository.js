@@ -106,83 +106,28 @@ function buildWhere(upper) {
 }
 
 class EventsListAdminRepository {
-  async findEvents({ page, limit, status }) {
+  async findEvents({ page, limit, status, view }) {
     const offset = (page - 1) * limit;
     const upper = status ? status.toUpperCase() : 'PENDING_REVIEW';
     const { listClause, countClause, listArgs, countArgs } = buildWhere(upper);
 
-    const listQuery = `
-      SELECT
-        e.id,
-        e.title,
-        e.slug,
-        e.short_description,
-        e.description,
-        e.thumbnail_url,
-        e.banner_url,
-        e.format,
-        e.visibility,
-        e.tags,
-        e.start_time,
-        e.end_time,
-        e.created_at,
-        e.updated_at,
-        e.organizer_id,
-        e.status,
-        e.display_state,
-        e.sales_status,
-        e.sales_blocks,
-        e.approval_status,
-        e.pending_revision,
-        e.cancel_request,
-        (
-          SELECT json_build_object(
-            'id', rr.id,
-            'scope', rr.scope,
-            'status', rr.status,
-            'affected_sessions_count', rr.affected_sessions_count,
-            'affected_tickets_count', rr.affected_tickets_count,
-            'created_at', rr.created_at
-          )
-          FROM event_reschedule_requests rr
-          WHERE rr.event_id = e.id
-            AND rr.status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
-          ORDER BY rr.created_at DESC
-          LIMIT 1
-        ) AS active_reschedule_request,
-        c.name AS category_name,
-        COALESCE(o.organization_name, ou.full_name) AS organizer_name,
-        ou.email AS organizer_email,
-        COALESCE(org_sub.priority_support, false) AS is_priority_support,
-        org_sub.plan_name AS organizer_plan_name,
+    // The review table needs status flags, not revision bodies or per-ticket sales.
+    const summary = view === 'summary';
+    const viewFields = summary ? `
+        CASE WHEN e.pending_revision IS NOT NULL THEN json_build_object(
+          'status', e.pending_revision->>'status', 'submitted_at', e.pending_revision->>'submitted_at'
+        ) END AS pending_revision,
+        CASE WHEN e.cancel_request IS NOT NULL THEN json_build_object(
+          'status', e.cancel_request->>'status', 'requested_at', e.cancel_request->>'requested_at'
+        ) END AS cancel_request` : `
+        e.pending_revision, e.cancel_request,
+        e.short_description, e.description, e.banner_url, e.format, e.visibility, e.tags,
+        e.end_time, e.updated_at, e.organizer_id, e.sales_status, e.sales_blocks,
+        e.review_note, e.reviewed_at, c.name AS category_name, ou.email AS organizer_email,
         COALESCE(session_summary.items, '[]'::json) AS sessions,
-        COALESCE(ticket_summary.items, '[]'::json) AS ticket_types,
-        e.review_note,
-        e.reviewed_at,
-        GREATEST(
-          e.created_at,
-          COALESCE(NULLIF(e.cancel_request->>'requested_at', '')::timestamptz, e.created_at),
-          COALESCE(NULLIF(e.pending_revision->>'submitted_at', '')::timestamptz, e.created_at),
-          COALESCE((SELECT MAX(rr.created_at) FROM event_reschedule_requests rr WHERE rr.event_id = e.id), e.created_at)
-        ) AS request_date
-      FROM events e
-      JOIN organizers o ON o.id = e.organizer_id
-      LEFT JOIN users ou ON ou.id = o.user_id
+        COALESCE(ticket_summary.items, '[]'::json) AS ticket_types`;
+    const detailJoins = summary ? '' : `
       LEFT JOIN event_categories c ON c.id = e.category_id
-      LEFT JOIN LATERAL (
-        SELECT
-          s.name AS plan_name,
-          COALESCE(s.priority_support, false) AS priority_support
-        FROM organizer_subscriptions os
-        JOIN subscriptions s ON os.subscription_id = s.id
-        WHERE os.organizer_id = e.organizer_id
-          AND os.status = 'ACTIVE'
-          AND os.start_date <= now()
-          AND os.end_date >= now()
-          AND s.deleted_at IS NULL
-        ORDER BY s.priority_support DESC, os.start_date DESC
-        LIMIT 1
-      ) org_sub ON true
       LEFT JOIN LATERAL (
         SELECT json_agg(
           json_build_object(
@@ -251,7 +196,62 @@ class EventsListAdminRepository {
           WHERE oi.ticket_type_id = tt.id
             AND ord.status IN ('PAID', 'CONFIRMED', 'REFUND_REQUESTED')
         ) sold ON true
-      ) ticket_summary ON true
+      ) ticket_summary ON true`;
+
+    const listQuery = `
+      SELECT
+        e.id,
+        e.title,
+        e.slug,
+        e.thumbnail_url,
+        e.start_time,
+        e.created_at,
+        e.status,
+        e.display_state,
+        e.approval_status,
+        ${viewFields},
+        (
+          SELECT json_build_object(
+            'id', rr.id,
+            'scope', rr.scope,
+            'status', rr.status,
+            'affected_sessions_count', rr.affected_sessions_count,
+            'affected_tickets_count', rr.affected_tickets_count,
+            'created_at', rr.created_at
+          )
+          FROM event_reschedule_requests rr
+          WHERE rr.event_id = e.id
+            AND rr.status IN ('PENDING_REVIEW', 'AWAITING_CUSTOMER_RESPONSE', 'PROCESSING_REFUNDS')
+          ORDER BY rr.created_at DESC
+          LIMIT 1
+        ) AS active_reschedule_request,
+        COALESCE(o.organization_name, ou.full_name) AS organizer_name,
+        COALESCE(org_sub.priority_support, false) AS is_priority_support,
+        org_sub.plan_name AS organizer_plan_name,
+        GREATEST(
+          e.created_at,
+          COALESCE(NULLIF(e.cancel_request->>'requested_at', '')::timestamptz, e.created_at),
+          COALESCE(NULLIF(e.pending_revision->>'submitted_at', '')::timestamptz, e.created_at),
+          COALESCE((SELECT MAX(rr.created_at) FROM event_reschedule_requests rr WHERE rr.event_id = e.id), e.created_at)
+        ) AS request_date
+      FROM events e
+      JOIN organizers o ON o.id = e.organizer_id
+      LEFT JOIN users ou ON ou.id = o.user_id
+      LEFT JOIN LATERAL (
+        SELECT
+          s.name AS plan_name,
+          COALESCE(s.priority_support, false) AS priority_support
+        FROM organizer_subscriptions os
+        JOIN subscriptions s ON os.subscription_id = s.id
+        WHERE os.organizer_id = e.organizer_id
+          AND os.status = 'ACTIVE'
+          AND os.start_date <= now()
+          AND os.end_date >= now()
+          AND s.deleted_at IS NULL
+        ORDER BY s.priority_support DESC, os.start_date DESC
+        LIMIT 1
+      ) org_sub ON true
+      ${detailJoins}
       WHERE ${listClause}
       ORDER BY
         CASE

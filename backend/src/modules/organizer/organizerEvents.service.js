@@ -1,3 +1,4 @@
+const { clearCachePattern } = require('../../middlewares/cache.middleware');
 const AppError = require('../../core/errors/AppError');
 const ErrorCodes = require('../../core/errors/errorCodes');
 const crypto = require('crypto');
@@ -1170,6 +1171,7 @@ class OrganizerEventsService {
     if (!event) {
       throw new AppError('Không thể xuất bản sự kiện này', 400, ErrorCodes.INVALID_INPUT);
     }
+    await clearCachePattern();
     return mapEvent(event);
   }
 

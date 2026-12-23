@@ -184,23 +184,6 @@ export function HomePage() {
     staleTime: 10 * 60 * 1000,
   })
 
-  // Pre-cache page 1 of EventsPage so entering /events displays instantly without re-fetching
-  useEffect(() => {
-    if (eventsPoolQuery.data?.items?.length) {
-      const page1Params = { limit: 9, page: '1', sort_by: 'start_time', sort_order: 'asc', upcoming_only: true }
-      const total = eventsPoolQuery.data.pagination?.total ?? eventsPoolQuery.data.items.length
-      queryClient.setQueryData(['events', page1Params], {
-        items: eventsPoolQuery.data.items.slice(0, 9),
-        pagination: {
-          page: 1,
-          limit: 9,
-          total,
-          total_pages: Math.max(1, Math.ceil(total / 9)),
-        },
-      })
-    }
-  }, [eventsPoolQuery.data, queryClient])
-
   useEffect(() => {
     const timer = window.setInterval(() => setTimelineNow(Date.now()), 30_000)
     return () => window.clearInterval(timer)
