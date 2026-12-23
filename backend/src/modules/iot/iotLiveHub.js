@@ -25,6 +25,12 @@ function getOrCreateState(deviceId) {
       stream_active: false,
       stream_until: 0,
       last_ack: null,
+      hardware_state: {
+        led_green: null,
+        led_red: null,
+        gate_state: null,
+        ir_testing: false,
+      },
       wifi_ssid: null,
       last_ip: null,
       last_rssi: null,
@@ -33,6 +39,70 @@ function getOrCreateState(deviceId) {
     deviceLiveStates.set(deviceId, st);
   }
   return st;
+}
+
+function normalizeBoolState(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    if (['1', 'true', 'on', 'active'].includes(v)) return true;
+    if (['0', 'false', 'off', 'inactive'].includes(v)) return false;
+  }
+  return undefined;
+}
+
+function normalizeGateState(gateState, gateOpen) {
+  if (typeof gateState === 'string') {
+    const v = gateState.trim().toUpperCase();
+    if (v === 'OPEN' || v === 'OPENED') return 'OPEN';
+    if (v === 'CLOSED' || v === 'CLOSE') return 'CLOSED';
+  }
+  const boolOpen = normalizeBoolState(gateOpen);
+  if (boolOpen === true) return 'OPEN';
+  if (boolOpen === false) return 'CLOSED';
+  return undefined;
+}
+
+function updateHardwareStateLocal(deviceId, patch = {}, broadcast = true) {
+  if (!deviceId || !patch || typeof patch !== 'object') return null;
+  const st = getOrCreateState(deviceId);
+  let changed = false;
+
+  const nextGreen = normalizeBoolState(patch.led_green);
+  if (nextGreen !== undefined && st.hardware_state.led_green !== nextGreen) {
+    st.hardware_state.led_green = nextGreen;
+    changed = true;
+  }
+
+  const nextRed = normalizeBoolState(patch.led_red);
+  if (nextRed !== undefined && st.hardware_state.led_red !== nextRed) {
+    st.hardware_state.led_red = nextRed;
+    changed = true;
+  }
+
+  const nextGate = normalizeGateState(patch.gate_state, patch.gate_open);
+  if (nextGate !== undefined && st.hardware_state.gate_state !== nextGate) {
+    st.hardware_state.gate_state = nextGate;
+    if (nextGate === 'CLOSED') {
+      st.hardware_state.ir_testing = false;
+    }
+    changed = true;
+  }
+
+  if (typeof patch.ir_testing === 'boolean' && st.hardware_state.ir_testing !== patch.ir_testing) {
+    st.hardware_state.ir_testing = patch.ir_testing;
+    changed = true;
+  }
+
+  if (changed) {
+    st.updatedAt = new Date().toISOString();
+    if (broadcast) {
+      broadcastLiveEvent(deviceId, 'hardware_state', { ...st.hardware_state });
+    }
+  }
+
+  return { ...st.hardware_state };
 }
 
 function updateDeviceTelemetry(deviceId, telemetry = {}) {
@@ -47,6 +117,7 @@ function updateDeviceTelemetry(deviceId, telemetry = {}) {
   if (telemetry.rssi !== undefined && telemetry.rssi !== null && Number.isFinite(Number(telemetry.rssi))) {
     st.last_rssi = Number(telemetry.rssi);
   }
+  updateHardwareStateLocal(deviceId, telemetry, true);
 }
 
 function getInternalKey() {
@@ -87,6 +158,7 @@ function getLocalDeviceLiveStatus(deviceId) {
     last_scan: st.last_scan,
     recent_scans: st.recent_scans,
     last_ack: st.last_ack,
+    hardware_state: { ...st.hardware_state },
     wifi_ssid: st.wifi_ssid || null,
     last_ip: st.last_ip || null,
     last_rssi: st.last_rssi,
@@ -190,7 +262,7 @@ function pushCommandLocal(deviceId, commandObj) {
   return delivered;
 }
 
-function waitForCommandAck(cmdId, timeoutMs = 4000) {
+function waitForCommandAck(cmdId, timeoutMs = 4000, commandMeta = null) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       pendingAcks.delete(cmdId);
@@ -199,7 +271,7 @@ function waitForCommandAck(cmdId, timeoutMs = 4000) {
     if (typeof timer.unref === 'function') {
       timer.unref();
     }
-    pendingAcks.set(cmdId, { resolve, timer });
+    pendingAcks.set(cmdId, { resolve, timer, commandMeta });
   });
 }
 
@@ -212,6 +284,9 @@ function resolveCommandAck(deviceId, cmdId, ackPayload) {
     ...ackPayload,
     at: nowIso,
   };
+
+  const entry = pendingAcks.get(cmdId);
+  const sentPayload = entry?.commandMeta || {};
 
   if (ackPayload?.command === 'PIN_ROI' && ackPayload?.success && ackPayload?.data) {
     const { enabled, cx, cy } = ackPayload.data;
@@ -228,7 +303,45 @@ function resolveCommandAck(deviceId, cmdId, ackPayload) {
     st.stream_until = 0;
   }
 
-  const entry = pendingAcks.get(cmdId);
+  if (ackPayload?.data && typeof ackPayload.data === 'object') {
+    updateHardwareStateLocal(deviceId, ackPayload.data, true);
+  }
+
+  if (ackPayload?.success !== false) {
+    const ackCmd = ackPayload?.command || sentPayload.command;
+    if (ackCmd === 'TEST_LED_GREEN') {
+      const stateVal = ackPayload?.data?.led_green ?? ackPayload?.data?.state ?? sentPayload.state;
+      if (stateVal !== undefined) {
+        updateHardwareStateLocal(deviceId, { led_green: stateVal }, true);
+      }
+    } else if (ackCmd === 'TEST_LED_RED') {
+      const stateVal = ackPayload?.data?.led_red ?? ackPayload?.data?.state ?? sentPayload.state;
+      if (stateVal !== undefined) {
+        updateHardwareStateLocal(deviceId, { led_red: stateVal }, true);
+      }
+    } else if (ackCmd === 'TEST_SERVO') {
+      const explicitGate = ackPayload?.data?.gate_state;
+      const explicitOpen = ackPayload?.data?.gate_open;
+      if (explicitGate !== undefined || explicitOpen !== undefined) {
+        updateHardwareStateLocal(deviceId, { gate_state: explicitGate, gate_open: explicitOpen }, true);
+      } else {
+        const action = ackPayload?.data?.action || sentPayload.action;
+        const angle = ackPayload?.data?.angle ?? sentPayload.angle;
+        if (action === 'close' || Number(angle) === 0) {
+          updateHardwareStateLocal(deviceId, { gate_state: 'CLOSED', ir_testing: false }, true);
+        } else if (action === 'open' || action === 'open_15s' || Number(angle) > 0) {
+          updateHardwareStateLocal(
+            deviceId,
+            { gate_state: 'OPEN', ir_testing: action === 'open_15s' },
+            true,
+          );
+        }
+      }
+    } else if (ackCmd === 'TEST_IR') {
+      updateHardwareStateLocal(deviceId, { ir_testing: false }, true);
+    }
+  }
+
   if (entry) {
     clearTimeout(entry.timer);
     pendingAcks.delete(cmdId);
@@ -239,7 +352,7 @@ function resolveCommandAck(deviceId, cmdId, ackPayload) {
 }
 
 async function dispatchCommandLocalWithAck(deviceId, commandObj, waitAckMs = 4000) {
-  const waitPromise = waitAckMs > 0 ? waitForCommandAck(commandObj.cmd_id, waitAckMs) : null;
+  const waitPromise = waitAckMs > 0 ? waitForCommandAck(commandObj.cmd_id, waitAckMs, commandObj) : null;
   const deliveredCount = pushCommandLocal(deviceId, commandObj);
   if (deliveredCount === 0) {
     const pending = pendingAcks.get(commandObj.cmd_id);
@@ -379,6 +492,7 @@ async function getClusterDeviceLiveStatus(deviceId) {
   if (matched) {
     return {
       ...matched,
+      hardware_state: matched.hardware_state || local.hardware_state,
       wifi_ssid: matched.wifi_ssid || local.wifi_ssid || null,
       last_ip: matched.last_ip || local.last_ip || null,
       last_rssi: matched.last_rssi ?? local.last_rssi ?? null,
@@ -888,6 +1002,7 @@ module.exports = {
   dispatchDeviceCommand,
   getDefaultCommandWaitAckMs,
   updateDeviceTelemetry,
+  updateHardwareStateLocal,
   getLocalDeviceLiveStatus,
   getClusterDeviceLiveStatus,
   parseQrBoxHeader,

@@ -252,6 +252,7 @@ function DeviceLiveConsoleContent({
   const [buzzerMs, setBuzzerMs] = useState('150')
   const [irResult, setIrResult] = useState(null)
   const [oledTestFlash, setOledTestFlash] = useState(null)
+  const [testingGateIr, setTestingGateIr] = useState(false)
   const [busyCmd, setBusyCmd] = useState('')
   const [cmdLogs, setCmdLogs] = useState([])
 
@@ -433,6 +434,20 @@ function DeviceLiveConsoleContent({
         }
       } catch {
         // Ignore malformed scan
+      }
+    })
+
+    evtSource.addEventListener('hardware_state', (ev) => {
+      if (cancelled) return
+      sseHealthy = true
+      try {
+        const hwState = JSON.parse(ev.data)
+        setLiveStatus((prev) => (prev ? { ...prev, hardware_state: hwState } : { hardware_state: hwState }))
+        if (hwState?.gate_state === 'CLOSED' || hwState?.ir_testing === false) {
+          setTestingGateIr(false)
+        }
+      } catch {
+        // Ignore malformed hardware_state
       }
     })
 
@@ -708,6 +723,32 @@ function DeviceLiveConsoleContent({
       // Non-blocking error
     } finally {
       setSavingAutoConfirm(false)
+    }
+  }
+
+  const hardwareState = liveStatus?.hardware_state || {}
+  const greenLedState = typeof hardwareState.led_green === 'boolean' ? hardwareState.led_green : null
+  const redLedState = typeof hardwareState.led_red === 'boolean' ? hardwareState.led_red : null
+  const gateState = hardwareState.gate_state === 'OPEN' || hardwareState.gate_state === 'CLOSED'
+    ? hardwareState.gate_state
+    : null
+  const isGateIrTesting = testingGateIr || Boolean(hardwareState.ir_testing)
+
+  useEffect(() => {
+    if (gateState === 'CLOSED') {
+      setTestingGateIr(false)
+    }
+  }, [gateState])
+
+  const handleServoCommand = async (action, angle, label) => {
+    if (action === 'open_15s') {
+      setTestingGateIr(true)
+    } else {
+      setTestingGateIr(false)
+    }
+    const res = await executeCommand('TEST_SERVO', { action, angle }, label)
+    if (action === 'open_15s' && (!res?.delivered || res?.ack?.success === false)) {
+      setTestingGateIr(false)
     }
   }
 
@@ -1544,16 +1585,23 @@ function DeviceLiveConsoleContent({
               {/* Status LEDs */}
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="rounded-xl border border-white/10 bg-[#0d172e] p-3 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300 [html.light_&]:text-emerald-700">
-                    <Lightbulb className="size-3.5" />
-                    <span>{isEnglish ? 'Green LED (GPIO 41)' : 'LED Xanh (GPIO 41)'}</span>
+                  <div className="flex items-center justify-between gap-1.5 text-xs font-bold text-emerald-300 [html.light_&]:text-emerald-700">
+                    <span className="flex items-center gap-1.5">
+                      <Lightbulb className="size-3.5" />
+                      <span>{isEnglish ? 'Green LED (GPIO 41)' : 'LED Xanh (GPIO 41)'}</span>
+                    </span>
+                    {greenLedState !== null && (
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        {greenLedState ? (isEnglish ? 'ON' : 'Đang bật') : (isEnglish ? 'OFF' : 'Đang tắt')}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-2.5 flex gap-2">
                     <button
                       type="button"
                       disabled={Boolean(busyCmd)}
                       onClick={() => executeCommand('TEST_LED_GREEN', { state: 1 }, 'Bật LED Xanh')}
-                      className="admin-primary h-8 flex-1 px-2 text-xs"
+                      className={`${greenLedState === true ? 'admin-primary' : 'admin-secondary'} h-8 flex-1 px-2 text-xs`}
                     >
                       {isEnglish ? 'On' : 'Bật'}
                     </button>
@@ -1561,7 +1609,7 @@ function DeviceLiveConsoleContent({
                       type="button"
                       disabled={Boolean(busyCmd)}
                       onClick={() => executeCommand('TEST_LED_GREEN', { state: 0 }, 'Tắt LED Xanh')}
-                      className="admin-secondary h-8 flex-1 px-2 text-xs"
+                      className={`${greenLedState === false ? 'admin-primary' : 'admin-secondary'} h-8 flex-1 px-2 text-xs`}
                     >
                       {isEnglish ? 'Off' : 'Tắt'}
                     </button>
@@ -1569,16 +1617,23 @@ function DeviceLiveConsoleContent({
                 </div>
 
                 <div className="rounded-xl border border-white/10 bg-[#0d172e] p-3 [html.light_&]:border-slate-200 [html.light_&]:bg-white">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-rose-300 [html.light_&]:text-rose-700">
-                    <Lightbulb className="size-3.5" />
-                    <span>{isEnglish ? 'Red LED (GPIO 42)' : 'LED Đỏ (GPIO 42)'}</span>
+                  <div className="flex items-center justify-between gap-1.5 text-xs font-bold text-rose-300 [html.light_&]:text-rose-700">
+                    <span className="flex items-center gap-1.5">
+                      <Lightbulb className="size-3.5" />
+                      <span>{isEnglish ? 'Red LED (GPIO 42)' : 'LED Đỏ (GPIO 42)'}</span>
+                    </span>
+                    {redLedState !== null && (
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        {redLedState ? (isEnglish ? 'ON' : 'Đang bật') : (isEnglish ? 'OFF' : 'Đang tắt')}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-2.5 flex gap-2">
                     <button
                       type="button"
                       disabled={Boolean(busyCmd)}
                       onClick={() => executeCommand('TEST_LED_RED', { state: 1 }, 'Bật LED Đỏ')}
-                      className="admin-primary h-8 flex-1 px-2 text-xs"
+                      className={`${redLedState === true ? 'admin-primary' : 'admin-secondary'} h-8 flex-1 px-2 text-xs`}
                     >
                       {isEnglish ? 'On' : 'Bật'}
                     </button>
@@ -1586,7 +1641,7 @@ function DeviceLiveConsoleContent({
                       type="button"
                       disabled={Boolean(busyCmd)}
                       onClick={() => executeCommand('TEST_LED_RED', { state: 0 }, 'Tắt LED Đỏ')}
-                      className="admin-secondary h-8 flex-1 px-2 text-xs"
+                      className={`${redLedState === false ? 'admin-primary' : 'admin-secondary'} h-8 flex-1 px-2 text-xs`}
                     >
                       {isEnglish ? 'Off' : 'Tắt'}
                     </button>
@@ -1629,16 +1684,23 @@ function DeviceLiveConsoleContent({
                     <DoorOpen className="size-3.5" />
                     <span>{isEnglish ? 'Barrier Servo 360° (GPIO 39)' : 'Servo 360° cổng (GPIO 39)'}</span>
                   </div>
-                  <span className="font-mono text-[10px] text-slate-400">0° ↔ 85° (360°)</span>
+                  <span className="font-mono text-[10px] text-slate-400">
+                    {gateState === 'OPEN'
+                      ? (isEnglish ? 'OPEN • ' : 'Đang mở • ')
+                      : gateState === 'CLOSED'
+                        ? (isEnglish ? 'CLOSED • ' : 'Đang đóng • ')
+                        : ''}
+                    0° ↔ 85° (360°)
+                  </span>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     disabled={Boolean(busyCmd)}
                     onClick={() =>
-                      executeCommand('TEST_SERVO', { action: 'open', angle: 85 }, isEnglish ? 'Open Gate (85°)' : 'Mở cổng (85°)')
+                      handleServoCommand('open', 85, isEnglish ? 'Open Gate (85°)' : 'Mở cổng (85°)')
                     }
-                    className="admin-primary h-9 px-2 text-xs"
+                    className={`${gateState === 'OPEN' && !isGateIrTesting ? 'admin-primary' : 'admin-secondary'} h-9 px-2 text-xs`}
                   >
                     {isEnglish ? 'Open Gate' : 'Mở cổng'}
                   </button>
@@ -1646,13 +1708,13 @@ function DeviceLiveConsoleContent({
                     type="button"
                     disabled={Boolean(busyCmd)}
                     onClick={() =>
-                      executeCommand(
-                        'TEST_SERVO',
-                        { action: 'open_15s', angle: 85 },
+                      handleServoCommand(
+                        'open_15s',
+                        85,
                         isEnglish ? 'Test Gate Open (Auto IR)' : 'Test mở cổng (Theo IR)',
                       )
                     }
-                    className="admin-primary h-9 px-2 text-xs"
+                    className={`${isGateIrTesting ? 'admin-primary' : 'admin-secondary'} h-9 px-2 text-xs`}
                   >
                     {isEnglish ? 'Test (IR)' : 'Test mở (IR)'}
                   </button>
@@ -1660,9 +1722,9 @@ function DeviceLiveConsoleContent({
                     type="button"
                     disabled={Boolean(busyCmd)}
                     onClick={() =>
-                      executeCommand('TEST_SERVO', { action: 'close', angle: 0 }, isEnglish ? 'Close Gate (0°)' : 'Đóng cổng (0°)')
+                      handleServoCommand('close', 0, isEnglish ? 'Close Gate (0°)' : 'Đóng cổng (0°)')
                     }
-                    className="admin-secondary h-9 px-2 text-xs"
+                    className={`${gateState === 'CLOSED' ? 'admin-primary' : 'admin-secondary'} h-9 px-2 text-xs`}
                   >
                     {isEnglish ? 'Close' : 'Đóng'}
                   </button>
@@ -1680,7 +1742,7 @@ function DeviceLiveConsoleContent({
                     type="button"
                     disabled={Boolean(busyCmd)}
                     onClick={handleTestIr}
-                    className="admin-secondary mt-2.5 h-8 w-full px-2 text-xs"
+                    className={`${busyCmd === 'TEST_IR' ? 'admin-primary' : 'admin-secondary'} mt-2.5 h-8 w-full px-2 text-xs`}
                   >
                     {busyCmd === 'TEST_IR'
                       ? (isEnglish ? 'Reading...' : 'Đang đọc...')

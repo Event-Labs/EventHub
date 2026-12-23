@@ -422,5 +422,68 @@ describe('IoT Live Command Stream & MJPEG Relay Hub', () => {
       await closeHttpServer(server.server);
     }
   });
+
+  it('tracks LED and gate hardware_state from command ACKs and telemetry and broadcasts hardware_state SSE', async () => {
+    const deviceId = '66666666-6666-4666-8666-666666666666';
+    const cmdClient = createMockSseClient();
+    const liveSub = createMockSseClient();
+
+    iotLiveHub.registerCommandStream(deviceId, cmdClient.req, cmdClient.res);
+    iotLiveHub.subscribeLocalLiveEvents(deviceId, liveSub.req, liveSub.res);
+
+    expect(iotLiveHub.getLocalDeviceLiveStatus(deviceId).hardware_state).toEqual({
+      led_green: null,
+      led_red: null,
+      gate_state: null,
+      ir_testing: false,
+    });
+
+    const ledOnPromise = iotLiveHub.dispatchDeviceCommand(deviceId, 'TEST_LED_GREEN', { state: 1 }, 2000);
+    await new Promise((r) => setTimeout(r, 20));
+    const ledOnCmd = parseLastSseCommand(cmdClient.chunks);
+    iotLiveHub.resolveCommandAck(deviceId, ledOnCmd.cmd_id, {
+      success: true,
+      command: 'TEST_LED_GREEN',
+      message: 'LED Xanh da bat',
+    });
+    const ledOnRes = await ledOnPromise;
+    expect(ledOnRes.state.hardware_state.led_green).toBe(true);
+
+    const servoOpenPromise = iotLiveHub.dispatchDeviceCommand(
+      deviceId,
+      'TEST_SERVO',
+      { action: 'open_15s', angle: 85 },
+      2000,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const servoOpenCmd = parseLastSseCommand(cmdClient.chunks);
+    iotLiveHub.resolveCommandAck(deviceId, servoOpenCmd.cmd_id, {
+      success: true,
+      command: 'TEST_SERVO',
+      message: 'Dang mo cong (IR)',
+    });
+    const servoOpenRes = await servoOpenPromise;
+    expect(servoOpenRes.state.hardware_state.gate_state).toBe('OPEN');
+    expect(servoOpenRes.state.hardware_state.ir_testing).toBe(true);
+
+    // ESP telemetry / heartbeat reports gate closed and green LED off
+    iotLiveHub.updateDeviceTelemetry(deviceId, {
+      gate_state: 'CLOSED',
+      led_green: 0,
+    });
+    const finalStatus = iotLiveHub.getLocalDeviceLiveStatus(deviceId);
+    expect(finalStatus.hardware_state).toEqual({
+      led_green: false,
+      led_red: null,
+      gate_state: 'CLOSED',
+      ir_testing: false,
+    });
+
+    const sseOutput = liveSub.chunks.join('');
+    expect(sseOutput).toContain('event: hardware_state');
+
+    cmdClient.req.emit('close');
+    liveSub.req.emit('close');
+  });
 });
 

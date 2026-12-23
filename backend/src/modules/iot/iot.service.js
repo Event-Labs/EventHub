@@ -292,6 +292,11 @@ class IotService {
       wifi_ssid: payload.wifi_ssid,
       ip: telemetry.ip,
       rssi: telemetry.rssi,
+      led_green: payload.led_green,
+      led_red: payload.led_red,
+      gate_state: payload.gate_state,
+      gate_open: payload.gate_open,
+      ir_testing: payload.ir_testing,
     });
 
     const hasOverride = typeof payload.auto_confirm_override === 'boolean';

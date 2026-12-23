@@ -17,6 +17,11 @@ const heartbeatSchema = z.object({
   free_heap: z.coerce.number().int().min(0).optional().nullable(),
   uptime_sec: z.coerce.number().int().min(0).optional().nullable(),
   firmware_version: z.string().trim().max(64).optional().nullable(),
+  led_green: z.union([z.boolean(), z.coerce.number().int().min(0).max(1)]).optional().nullable(),
+  led_red: z.union([z.boolean(), z.coerce.number().int().min(0).max(1)]).optional().nullable(),
+  gate_state: z.enum(['OPEN', 'CLOSED', 'open', 'closed', 'OPENED', 'CLOSE']).optional().nullable(),
+  gate_open: z.union([z.boolean(), z.coerce.number().int().min(0).max(1)]).optional().nullable(),
+  ir_testing: z.boolean().optional().nullable(),
   auto_confirm_override: z.boolean().optional().nullable(),
   base_config_version: z.preprocess(
     (val) => (val === null || val === undefined || val === '' ? undefined : val),
@@ -48,10 +53,19 @@ const commandAckSchema = z.object({
   data: z.record(z.string(), z.any()).optional().nullable(),
 });
 
+const hardwareStateSchema = z.object({
+  led_green: z.union([z.boolean(), z.coerce.number().int().min(0).max(1)]).optional().nullable(),
+  led_red: z.union([z.boolean(), z.coerce.number().int().min(0).max(1)]).optional().nullable(),
+  gate_state: z.enum(['OPEN', 'CLOSED', 'open', 'closed', 'OPENED', 'CLOSE']).optional().nullable(),
+  gate_open: z.union([z.boolean(), z.coerce.number().int().min(0).max(1)]).optional().nullable(),
+  ir_testing: z.boolean().optional().nullable(),
+});
+
 module.exports = {
   registerDeviceSchema,
   pairingStatusQuerySchema,
   heartbeatSchema,
+  hardwareStateSchema,
   scanTicketSchema,
   deviceHistoryQuerySchema,
   commandAckSchema,
