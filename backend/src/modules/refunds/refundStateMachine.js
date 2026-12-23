@@ -99,7 +99,8 @@ function canAutoPayout(refund, hasActiveAttempt = false) {
 
 function canCustomerConfirmReceived(refund) {
   if (!refund) return false;
-  return normalizeStatus(refund.status) === RefundStatus.SUBMITTED;
+  const status = normalizeStatus(refund.status);
+  return status === RefundStatus.SUBMITTED || status === RefundStatus.REFUNDED;
 }
 
 function canWebhookOrWorkerFinalize(refund) {

@@ -1921,8 +1921,8 @@ function RefundDetailModal({ onClose, ticket, refundRequest, onPayoutSubmitted, 
             </div>
           )}
 
-          {/* Confirm Receipt & Dispute buttons if REFUNDED */}
-          {status === 'REFUNDED' && (
+          {/* Confirm Receipt & Dispute buttons if SUBMITTED or REFUNDED */}
+          {['SUBMITTED', 'REFUNDED'].includes(status) && (
             currentRefundRequest?.auto_closed_at ? (
               <div className="flex items-center gap-2.5 py-2 px-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs font-medium text-emerald-200 animate-in fade-in duration-200">
                 <CheckCircle2 className="size-4 text-emerald-400 shrink-0" />
