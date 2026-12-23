@@ -121,4 +121,19 @@ describe('eventBusinessRulesService.disputeRefund & confirmReceivedRefund', () =
     expect(result.status).toBe('REFUNDED');
     expect(result.disputed).toBe(false);
   });
+
+  it('returns idempotently when customer already confirmed receipt', async () => {
+    const existing = {
+      id: refundId,
+      customer_id: userId,
+      status: 'REFUNDED',
+      auto_closed_at: null,
+      audit_trail: [{ action: 'CONFIRM_REFUND_RECEIVED' }],
+    };
+    db.query.mockResolvedValueOnce({ rows: [existing] });
+
+    const result = await eventBusinessRulesService.confirmReceivedRefund(userId, refundId);
+    expect(result).toEqual(existing);
+    expect(db.query).toHaveBeenCalledTimes(1);
+  });
 });

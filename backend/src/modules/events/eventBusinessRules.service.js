@@ -2015,7 +2015,7 @@ class EventBusinessRulesService {
 
   /**
    * Customer confirms receipt "Tôi đã nhận được tiền" (AC-RF-05)
-   * Strictly allowed ONLY when status === 'SUBMITTED' (prevents self-completing unverified refunds).
+   * Allowed when status is 'SUBMITTED' or 'REFUNDED' (e.g. auto-completed PayOS payout).
    */
   async confirmReceivedRefund(userId, refundId) {
     const { rows } = await db.query(
@@ -2030,7 +2030,15 @@ class EventBusinessRulesService {
     if (!refund) throw new AppError('Không tìm thấy yêu cầu hoàn tiền.', 404, ErrorCodes.RESOURCE_NOT_FOUND);
 
     if (!refundStateMachine.canCustomerConfirmReceived(refund)) {
-      throw new AppError('Yêu cầu hoàn tiền chưa ở trạng thái Đã chuyển khoản (SUBMITTED) để xác nhận.', 400, ErrorCodes.INVALID_INPUT);
+      throw new AppError('Yêu cầu hoàn tiền chưa ở trạng thái đã chuyển khoản hoặc đã hoàn tiền để xác nhận.', 400, ErrorCodes.INVALID_INPUT);
+    }
+
+    const alreadyConfirmed = Boolean(refund.auto_closed_at) || (
+      Array.isArray(refund.audit_trail)
+      && refund.audit_trail.some((entry) => entry?.action === 'CONFIRM_REFUND_RECEIVED' || entry?.action === 'CUSTOMER_CONFIRMED')
+    );
+    if (alreadyConfirmed) {
+      return refund;
     }
 
     const auditTrail = appendAuditTrail(refund.audit_trail, {
