@@ -7,18 +7,22 @@ import {
   Loader2,
   Filter,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { OrganizerPage, StatusBadge, TableActionButton } from './OrganizerComponents.jsx'
 import { fetchOrganizerRefundRequests, batchProcessOrganizerRefunds } from '@/services/refunds.js'
 import { formatRefundReason } from '@/utils/refundPolicy.js'
+import { getPaginationItems } from '@/utils/pagination.js'
 import { useToast } from '@/providers/ToastProvider.jsx'
 import { CosmicSelect } from '@/components/CosmicSelect.jsx'
 import { useLanguage } from '@/i18n/LanguageContext.jsx'
 import { translatePhrase } from '@/i18n/phraseDictionary.js'
 
 const BATCH_SELECTABLE_STATUSES = ['PENDING', 'FAILED', 'APPROVED']
+const PAGE_SIZE = 8
 
 const getAutoLocale = () =>
   ((typeof document !== 'undefined' && document.documentElement.lang === 'en') ||
@@ -86,6 +90,7 @@ export function OrganizerRefundsPage() {
   const [selectedStatus, setSelectedStatus] = useState('ALL')
   const [selectedEventId, setSelectedEventId] = useState('ALL')
   const [searchQuery, setSearchQuery] = useState('')
+  const [page, setPage] = useState(1)
 
   const statusFilters = useMemo(() => [
     { value: 'ALL', label: isEnglish ? 'All' : 'Tất cả' },
@@ -171,10 +176,26 @@ export function OrganizerRefundsPage() {
     })
   }, [rawList, selectedStatus, selectedEventId, searchQuery])
 
+  const totalPages = Math.max(1, Math.ceil(filteredList.length / PAGE_SIZE))
+  const paginatedList = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE
+    return filteredList.slice(start, start + PAGE_SIZE)
+  }, [filteredList, page])
+
+  useEffect(() => {
+    setPage(1)
+  }, [selectedStatus, selectedEventId, searchQuery])
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(1)
+    }
+  }, [page, totalPages])
+
   // Items with status 'PENDING' (Chờ duyệt), 'APPROVED' (Đã duyệt), or 'FAILED' (Thất bại) can be selected for batch refund
   const selectableItems = useMemo(() => {
-    return filteredList.filter((item) => BATCH_SELECTABLE_STATUSES.includes(item.status))
-  }, [filteredList])
+    return paginatedList.filter((item) => BATCH_SELECTABLE_STATUSES.includes(item.status))
+  }, [paginatedList])
 
   const isAllSelected = selectableItems.length > 0 && selectableItems.every((item) => selectedIds.includes(item.id))
 
@@ -460,7 +481,7 @@ export function OrganizerRefundsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5 font-medium text-slate-300 [html.light_&]:divide-slate-200 [html.light_&]:text-[#1B365D]">
-                    {filteredList.map((item) => {
+                    {paginatedList.map((item) => {
                       const canSelect = BATCH_SELECTABLE_STATUSES.includes(item.status)
                       const isSelected = canSelect && selectedIds.includes(item.id)
                       return (
@@ -530,6 +551,65 @@ export function OrganizerRefundsPage() {
             </div>
           )}
         </div>
+
+        {/* Pagination Controls */}
+        {!refundsQuery.isLoading && filteredList.length > 0 && totalPages > 1 && (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-2 py-3 border-t border-white/5">
+            <span className="text-xs text-subtle font-medium">
+              {isEnglish
+                ? `Showing ${(page - 1) * PAGE_SIZE + 1} - ${Math.min(page * PAGE_SIZE, filteredList.length)} of ${filteredList.length} requests`
+                : `Hiển thị ${(page - 1) * PAGE_SIZE + 1} - ${Math.min(page * PAGE_SIZE, filteredList.length)} trong tổng số ${filteredList.length} yêu cầu`}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                className="grid size-8 place-items-center rounded-xl border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                title={isEnglish ? 'Previous page' : 'Trang trước'}
+              >
+                <ChevronLeft className="size-4" />
+              </button>
+              {getPaginationItems(page, totalPages).map((item) => {
+                if (typeof item === 'string') {
+                  return (
+                    <span
+                      key={item}
+                      className="grid size-8 place-items-center text-xs font-bold text-slate-500 select-none"
+                      aria-hidden="true"
+                    >
+                      ...
+                    </span>
+                  )
+                }
+                const pNum = item
+                return (
+                  <button
+                    key={pNum}
+                    type="button"
+                    onClick={() => setPage(pNum)}
+                    className={`size-8 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      page === pNum
+                        ? 'bg-gradient-to-r from-[#C99A47] to-[#E6C17A] text-[#0D1B2A] font-black shadow-md shadow-[#C99A47]/30'
+                        : 'border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary'
+                    }`}
+                  >
+                    {pNum}
+                  </button>
+                )
+              })}
+              <button
+                type="button"
+                className="grid size-8 place-items-center rounded-xl border border-border-soft/40 text-subtle bg-panel-soft hover:border-tertiary hover:text-tertiary disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                title={isEnglish ? 'Next page' : 'Trang kế tiếp'}
+              >
+                <ChevronRight className="size-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Modal Xử lý hàng loạt (Batch Process Modal) */}
         {batchModalOpen && (
