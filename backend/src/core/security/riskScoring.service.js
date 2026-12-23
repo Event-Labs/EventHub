@@ -36,7 +36,7 @@ class RiskScoringService {
    * - CHALLENGE (50 - 69): require Cloudflare Turnstile verification
    * - BLOCK (>= 70): reject request with logged reasons
    */
-  async recordHoldCreation(userId, eventId, { ip, userAgent, deviceId, captchaToken = null, isUpdate = false }) {
+  async recordHoldCreation(userId, eventId, { ip, userAgent, deviceId, captchaToken = null, isUpdate = false, authUser = null }) {
     if (!userId) return { riskScore: 0, level: 'LOW', decision: RISK_DECISIONS.ALLOW, reasons: [] };
 
     const safeDeviceId = sanitizeDeviceId(deviceId);
@@ -113,13 +113,17 @@ class RiskScoringService {
         }
       }
 
-      // 6. Account verification / age in database
-      const userRes = await db.query(
-        'SELECT email_verified, created_at FROM users WHERE id = $1 LIMIT 1',
-        [userId]
-      );
-      if (userRes.rows[0]) {
-        const { email_verified, created_at } = userRes.rows[0];
+      // 6. Account verification / age in database (reuse authUser from protect middleware when available)
+      let accountRow = authUser && authUser.created_at !== undefined ? authUser : null;
+      if (!accountRow) {
+        const userRes = await db.query(
+          'SELECT email_verified, created_at FROM users WHERE id = $1 LIMIT 1',
+          [userId]
+        );
+        accountRow = userRes.rows[0] || null;
+      }
+      if (accountRow) {
+        const { email_verified, created_at } = accountRow;
         const accountAgeDays = (now - new Date(created_at).getTime()) / (1000 * 3600 * 24);
         if (!email_verified && accountAgeDays < 1) {
           score += 15;

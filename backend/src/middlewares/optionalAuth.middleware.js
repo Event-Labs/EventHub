@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const authRepository = require('../modules/auth/auth.repository');
+const { getAuthUserById } = require('../core/security/authUserCache');
 
 const optionalAuth = async (req, res, next) => {
   const header = req.headers.authorization;
@@ -10,7 +10,7 @@ const optionalAuth = async (req, res, next) => {
 
   try {
     const decoded = jwt.verify(header.split(' ')[1], process.env.JWT_ACCESS_SECRET);
-    const user = await authRepository.findUserById(decoded.sub);
+    const user = await getAuthUserById(decoded.sub);
     if (!user || user.status === 'LOCKED') {
       req.user = null;
       return next();
@@ -24,6 +24,7 @@ const optionalAuth = async (req, res, next) => {
       }
     }
     req.user = decoded;
+    req.authUser = user;
   } catch (err) {
     req.user = null;
   }

@@ -182,6 +182,7 @@ const holdSeatsRateLimiter = createDistributedRateLimiter({
         try {
             const eventsRepository = require('../modules/events/events.repository');
             const existingHold = await eventsRepository.findActiveHoldByUserAndEvent(userId, eventId);
+            req.existingHold = existingHold;
             if (existingHold?.hasActiveHold) {
                 return updateHoldMax;
             }
