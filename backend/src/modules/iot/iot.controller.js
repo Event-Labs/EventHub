@@ -4,6 +4,7 @@ const {
   registerDeviceSchema,
   pairingStatusQuerySchema,
   heartbeatSchema,
+  hardwareStateSchema,
   scanTicketSchema,
   deviceHistoryQuerySchema,
   commandAckSchema,
@@ -59,6 +60,19 @@ class IotController {
       const payload = heartbeatSchema.parse(req.body || {});
       const { httpStatus, body } = await iotService.recordHeartbeat(req.device, payload, extractClientIp(req));
       return res.status(httpStatus).json(body);
+    } catch (err) {
+      return handleIotError(err, res);
+    }
+  };
+
+  reportHardwareState = (req, res) => {
+    try {
+      const payload = hardwareStateSchema.parse(req.body || {});
+      const hardwareState = iotLiveHub.updateHardwareStateLocal(req.device.id, payload, true);
+      return res.status(200).json({
+        success: true,
+        hardware_state: hardwareState,
+      });
     } catch (err) {
       return handleIotError(err, res);
     }
