@@ -29,11 +29,10 @@ function readFilters(searchParams) {
 }
 
 function buildQuery(filters) {
-  const hasKeyword = Boolean(filters.keyword && String(filters.keyword).trim())
   return Object.fromEntries(
     Object.entries({
       ...filters,
-      upcoming_only: !hasKeyword ? true : undefined,
+      strict_upcoming: true,
       limit: 9,
     }).filter(([, value]) => value !== '' && value !== null && value !== undefined && value !== false),
   )
@@ -68,43 +67,10 @@ export function EventsPage() {
   const eventsQuery = useQuery({
     queryKey: ['events', queryParams],
     queryFn: () => fetchEvents(queryParams),
-    staleTime: 5 * 60 * 1000,
-    gcTime: 10 * 60 * 1000,
-    placeholderData: (previousData) => previousData,
-    initialData: () => {
-      // Check if this is the default page 1 query
-      const isDefaultPage1 =
-        (!queryParams.page || String(queryParams.page) === '1') &&
-        queryParams.sort_by === 'start_time' &&
-        queryParams.sort_order === 'asc' &&
-        !queryParams.keyword &&
-        !queryParams.category_slug &&
-        !queryParams.location &&
-        !queryParams.start_date &&
-        !queryParams.end_date &&
-        !queryParams.min_price &&
-        !queryParams.max_price
-
-      if (isDefaultPage1) {
-        const pool = queryClient.getQueryData(['home-events', 'upcoming-pool'])
-        if (pool?.items?.length) {
-          const total = pool.pagination?.total ?? pool.items.length
-          return {
-            items: pool.items.slice(0, 9),
-            pagination: {
-              page: 1,
-              limit: 9,
-              total,
-              total_pages: Math.max(1, Math.ceil(total / 9)),
-            },
-          }
-        }
-      }
-      return undefined
-    },
-    initialDataUpdatedAt: () => {
-      return queryClient.getQueryState(['home-events', 'upcoming-pool'])?.dataUpdatedAt
-    },
+    // Discovery has its own paginated results. Refresh after navigation or a tab switch.
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
   })
 
   const categoriesQuery = useQuery({

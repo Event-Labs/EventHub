@@ -248,7 +248,7 @@ export function AdminEventReviewPage() {
 
   const { data, isLoading, isError } = useQuery({
     queryKey,
-    queryFn: () => fetchAdminEvents({ status: activeStatus, page, limit: 20 }),
+    queryFn: () => fetchAdminEvents({ status: activeStatus, page, limit: 20, view: 'summary' }),
     keepPreviousData: true,
     enabled: activeStatus !== 'RESCHEDULE_REQUESTS',
   })
@@ -884,6 +884,8 @@ export function AdminEventReviewPage() {
                   <img
                     key="img"
                     src={event.thumbnail_url}
+                    loading="lazy"
+                    decoding="async"
                     alt={event.title}
                     className="h-12 w-20 rounded-xl object-cover border border-border-soft/30"
                   />

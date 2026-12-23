@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, useCallback, useMemo } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import {
@@ -411,6 +412,7 @@ function DemandPredictionCard({ eventId }) {
 }
 
 export function OrganizerEventDetailPage() {
+  const queryClient = useQueryClient()
     const { isEnglish } = useLanguage()
     const { eventId } = useParams()
     const navigate = useNavigate()
@@ -620,6 +622,8 @@ export function OrganizerEventDetailPage() {
         setPublishLoading(true)
         try {
             await publishOrganizerEvent(publishTarget.id)
+            queryClient.removeQueries({ queryKey: ['events'], type: 'inactive' })
+            queryClient.invalidateQueries({ queryKey: ['home-events'] })
             setPublishTarget(null)
             toast.success(`Đã xuất bản thành công "${publishTarget.title}".`)
             await loadData()

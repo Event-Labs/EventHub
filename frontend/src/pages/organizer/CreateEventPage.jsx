@@ -2318,7 +2318,7 @@ function Step3TicketsSeats({
                             : 'border-white/15 bg-white/5 text-slate-300'
                       }`}
                     >
-                      {missingMap ? 'Chưa chọn sơ đồ' : sType === 'ASSIGNED' ? 'Có chỗ ngồi' : 'Không chỗ ngồi'}
+                      {missingMap ? 'Chưa chọn sơ đồ' : sType === 'ASSIGNED' ? 'Có sơ đồ' : 'Không có sơ đồ'}
                     </span>
                   </button>
                 )
@@ -2341,7 +2341,7 @@ function Step3TicketsSeats({
                 : 'border-border-soft/40 hover:border-[#C99A47]/40'
                 }`}
             >
-              <p className="font-bold text-content text-base leading-snug">Không chỗ ngồi</p>
+              <p className="font-bold text-content text-base leading-snug">Không có sơ đồ</p>
               <p className="text-xs text-subtle mt-1">Vé phổ thông / Không chọn chỗ</p>
             </button>
             <button
@@ -2353,7 +2353,7 @@ function Step3TicketsSeats({
                 }`}
             >
               <div className="flex items-center justify-between">
-                <p className="font-bold text-content text-base leading-snug">Có chỗ ngồi</p>
+                <p className="font-bold text-content text-base leading-snug">Có sơ đồ</p>
                 {organizerPlan && !organizerPlan.seat_map_enabled && (
                   <span className="flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-bold text-amber-400 border border-amber-500/20">
                     <Lock className="size-3" /> Cần nâng cấp
@@ -5027,7 +5027,7 @@ export function CreateEventPage() {
         const seatingType = s.seating_type === 'ASSIGNED_SEATS' ? 'ASSIGNED' : (s.seating_type || 'GENERAL')
         if (seatingType === 'ASSIGNED') {
           if (!s.seat_map_id) {
-            return isEnglish ? `${sName} is set to assigned seating but no seat map is selected.` : `${sName} được thiết lập có chỗ ngồi nhưng chưa chọn sơ đồ ghế.`
+            return isEnglish ? `${sName} is set to assigned seating but no seat map is selected.` : `${sName} được thiết lập có sơ đồ nhưng chưa chọn sơ đồ ghế.`
           }
           const seatMapConflict = findOccupiedSlotConflict(s, occupiedSlots, { seatMapId: s.seat_map_id })
           if (seatMapConflict) {
