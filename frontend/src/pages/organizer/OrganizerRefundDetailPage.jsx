@@ -67,8 +67,22 @@ function formatCurrency(value) {
 function formatShortErrorMessage(error) {
   if (!error) return 'Vui lòng chọn phương thức "Chuyển khoản thủ công".'
   const lower = error.toLowerCase()
-  if (lower.includes('chi hộ') || lower.includes('601') || lower.includes('api key')) {
-    return 'PayOS chưa bật dịch vụ Chi hộ. Vui lòng chọn "Chuyển khoản thủ công".'
+  if (
+    lower.includes('etimedout') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound') ||
+    lower.includes('chưa sẵn sàng') ||
+    lower.includes('egress') ||
+    lower.includes('gateway') ||
+    lower.includes('proxy')
+  ) {
+    return 'Không thể kết nối máy chủ/proxy Chi hộ PayOS (timeout). Vui lòng thử lại sau hoặc chọn "Chuyển khoản thủ công".'
+  }
+  if (lower.includes('tạm khóa') || lower.includes('frozen')) {
+    return 'Kênh thanh toán/chi hộ PayOS đang tạm khóa khẩn cấp. Vui lòng mở khóa trước khi hoàn tiền tự động.'
+  }
+  if (lower.includes('chưa bật') || lower.includes('chưa kích hoạt') || lower.includes('601') || lower.includes('api key')) {
+    return 'PayOS chưa bật dịch vụ Chi hộ hoặc khóa không hợp lệ. Vui lòng chọn "Chuyển khoản thủ công".'
   }
   if (lower.includes('ip') || lower.includes('whitelist')) {
     return 'IP chưa có trong Whitelist PayOS. Vui lòng chọn "Chuyển khoản thủ công".'
@@ -133,6 +147,7 @@ export function OrganizerRefundDetailPage() {
   })
   const paymentChannel = paymentChannelQuery.data
   const isPayOSConnected = Boolean(paymentChannel?.client_id && paymentChannel?.status === 'ACTIVE')
+  const isPayOSFrozen = paymentChannel?.status === 'FROZEN'
 
   // Proof upload state
   const [proofFile, setProofFile] = useState(null)
@@ -148,6 +163,7 @@ export function OrganizerRefundDetailPage() {
     refetch,
   } = useQuery({
     queryKey: ['organizer-refund-detail', refundId],
+    refetchInterval: (query) => query.state.data?.status === 'PENDING' ? 15000 : false,
     queryFn: () => fetchOrganizerRefundDetail(refundId),
     enabled: Boolean(refundId),
   })
@@ -456,8 +472,13 @@ export function OrganizerRefundDetailPage() {
           {/* ─────────────────────────────────────────────────────────
               SECTION C: REFUND STATUS / TIMELINE
           ───────────────────────────────────────────────────────── */}
+          {item.status === 'CANCELLED' ? (
+            <div className="rounded-2xl border border-white/10 bg-slate-800 p-5 text-sm text-white">
+              Khách hàng đã hủy yêu cầu hoàn tiền lúc {formatDateTime(item.updated_at)}.
+            </div>
+          ) : (
           <div className="rounded-2xl border border-white/10 bg-[#0f172a] p-5 shadow-xl [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/95 [html.light_&]:shadow-md">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-[#536b88] mb-4 flex items-center gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-white [html.light_&]:text-[#536b88] mb-4 flex items-center gap-2">
               <Clock className="size-4 text-primary [html.light_&]:text-[#C99A47]" />
               Tiến trình yêu cầu hoàn tiền
             </h2>
@@ -538,6 +559,7 @@ export function OrganizerRefundDetailPage() {
               </div>
             </div>
           </div>
+          )}
 
           {/* ─────────────────────────────────────────────────────────
               OVERDUE SLA WARNING (Hiển thị khi quá hạn cam kết 7 ngày)
@@ -704,10 +726,20 @@ export function OrganizerRefundDetailPage() {
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-primary/20 text-primary [html.light_&]:bg-[#C99A47]/20 [html.light_&]:text-[#9a6f1e]">
                               Khuyến nghị
                             </span>
-                            {paymentChannelQuery.isLoading ? null : isPayOSConnected ? (
+                            {paymentChannelQuery.isLoading ? null : paymentChannelQuery.isError ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/20 [html.light_&]:bg-rose-50 [html.light_&]:text-rose-700 [html.light_&]:border-rose-300">
+                                <AlertCircle className="size-3" />
+                                Lỗi kiểm tra
+                              </span>
+                            ) : isPayOSConnected ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/20 [html.light_&]:bg-emerald-50 [html.light_&]:text-emerald-700 [html.light_&]:border-emerald-300">
                                 <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
                                 Đã kết nối
+                              </span>
+                            ) : isPayOSFrozen ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/20 [html.light_&]:bg-rose-50 [html.light_&]:text-rose-700 [html.light_&]:border-rose-300">
+                                <AlertCircle className="size-3" />
+                                Đang tạm khóa
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/20 [html.light_&]:bg-amber-50 [html.light_&]:text-amber-700 [html.light_&]:border-amber-300">
@@ -765,7 +797,73 @@ export function OrganizerRefundDetailPage() {
                   ───────────────────────────────────────────────── */}
                   {refundMethod === 'PAYOS' && (
                     <div>
-                      {!isPayOSConnected && !paymentChannelQuery.isLoading ? (
+                      {paymentChannelQuery.isError ? (
+                        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-5 space-y-4">
+                          <div className="flex items-start gap-3.5">
+                            <div className="rounded-xl bg-rose-500/20 p-2.5 text-rose-400 shrink-0">
+                              <AlertCircle className="size-5" />
+                            </div>
+                            <div className="space-y-1">
+                              <h4 className="text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">
+                                Không thể kiểm tra trạng thái kết nối PayOS
+                              </h4>
+                              <p className="text-xs text-slate-300 [html.light_&]:text-[#536b88] leading-relaxed">
+                                Hệ thống gặp lỗi khi tải thông tin kênh thanh toán. Vui lòng thử tải lại hoặc chuyển sang phương thức Chuyển khoản thủ công.
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-white/5 [html.light_&]:border-rose-200">
+                            <button
+                              type="button"
+                              onClick={() => paymentChannelQuery.refetch()}
+                              className="org-btn-primary px-5 py-2.5 text-xs shadow-lg transition cursor-pointer"
+                            >
+                              <RefreshCw className="size-4" />
+                              Thử lại
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRefundMethod('MANUAL_BANK_TRANSFER')}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#16223d] px-4 py-2.5 text-xs font-semibold text-slate-200 hover:text-white hover:border-white/25 [html.light_&]:border-slate-300 [html.light_&]:bg-white [html.light_&]:text-slate-700 [html.light_&]:hover:bg-slate-100 [html.light_&]:hover:text-slate-900 transition cursor-pointer"
+                            >
+                              Chuyển sang Chuyển khoản thủ công
+                            </button>
+                          </div>
+                        </div>
+                      ) : isPayOSFrozen ? (
+                        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-5 space-y-4">
+                          <div className="flex items-start gap-3.5">
+                            <div className="rounded-xl bg-rose-500/20 p-2.5 text-rose-400 shrink-0">
+                              <AlertCircle className="size-5" />
+                            </div>
+                            <div className="space-y-1">
+                              <h4 className="text-sm font-bold text-white [html.light_&]:text-[#0D1B2A]">
+                                Kênh thanh toán PayOS đang tạm khóa khẩn cấp
+                              </h4>
+                              <p className="text-xs text-slate-300 [html.light_&]:text-[#536b88] leading-relaxed">
+                                Kênh thanh toán/chi hộ của bạn đang ở trạng thái tạm khóa. Vui lòng mở khóa trong Cài đặt thanh toán hoặc chọn Chuyển khoản thủ công.
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-white/5 [html.light_&]:border-rose-200">
+                            <button
+                              type="button"
+                              onClick={() => navigate('/organizer/settings/payment')}
+                              className="org-btn-primary px-5 py-2.5 text-xs shadow-lg transition cursor-pointer"
+                            >
+                              <ExternalLink className="size-4" />
+                              Mở Cài đặt thanh toán
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRefundMethod('MANUAL_BANK_TRANSFER')}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#16223d] px-4 py-2.5 text-xs font-semibold text-slate-200 hover:text-white hover:border-white/25 [html.light_&]:border-slate-300 [html.light_&]:bg-white [html.light_&]:text-slate-700 [html.light_&]:hover:bg-slate-100 [html.light_&]:hover:text-slate-900 transition cursor-pointer"
+                            >
+                              Chuyển sang Chuyển khoản thủ công
+                            </button>
+                          </div>
+                        </div>
+                      ) : !isPayOSConnected && !paymentChannelQuery.isLoading ? (
                         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-5 space-y-4">
                           <div className="flex items-start gap-3.5">
                             <div className="rounded-xl bg-amber-500/20 p-2.5 text-amber-400 shrink-0">
@@ -1315,7 +1413,7 @@ export function OrganizerRefundDetailPage() {
                     )}
                   </h3>
                   <p className="text-xs text-slate-400 [html.light_&]:text-[#536b88]">
-                    Chi tiết giao dịch và đối soát đã được lưu trữ trong hệ thống
+                    {item.status === 'CANCELLED' ? 'Yêu cầu đã kết thúc trước khi duyệt.' : 'Chi tiết giao dịch và đối soát đã được lưu trữ trong hệ thống'}
                   </p>
                 </div>
                 {getStatusBadge(item.status, item.disputed, isOverdue)}
@@ -1497,7 +1595,7 @@ export function OrganizerRefundDetailPage() {
         <div className="lg:col-span-4 space-y-6">
           {/* SECTION B: REFUND REQUEST SUMMARY */}
           <div className="rounded-2xl border border-white/10 bg-[#0f172a] p-5 shadow-xl space-y-4 [html.light_&]:border-[#C99A47]/30 [html.light_&]:bg-white/95 [html.light_&]:shadow-md">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 [html.light_&]:text-[#1B365D] flex items-center gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-white [html.light_&]:text-[#1B365D] flex items-center gap-2">
               <FileText className="size-4 text-primary [html.light_&]:text-[#C99A47]" />
               Thông tin yêu cầu hoàn tiền
             </h3>

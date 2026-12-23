@@ -17,6 +17,7 @@
     "migrate:ticket-hold-security": "node scripts/run-ticket-hold-security-migration.js",
     "migrate:event-rescheduling": "node scripts/run-event-rescheduling-migration.js",
     "migrate:payment-refund-hardening": "node scripts/run-payment-refund-security-hardening-migration.js",
+    "migrate:cancel-refunds": "node scripts/run-cancel-refunds-migration.js",
     "test": "jest",
     "test:exploration": "jest --testPathPattern=bug-condition-exploration --verbose --no-coverage"
   },

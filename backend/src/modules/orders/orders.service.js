@@ -326,6 +326,18 @@ class OrdersService {
       );
     }
 
+    const remainingSeconds = created.order?.expired_at
+      ? Math.floor((new Date(created.order.expired_at).getTime() - Date.now()) / 1000)
+      : HOLD_SECONDS;
+    if (remainingSeconds <= 3) {
+      await ordersRepository.cancelOrder(created.order.id);
+      throw new AppError(
+        'Thời gian giữ vé (15 phút) đã hết hạn. Vui lòng chọn lại ghế/vé.',
+        409,
+        ErrorCodes.ORDER_TICKET_UNAVAILABLE,
+      );
+    }
+
     try {
 
       created.paymentOrder = await paymentsService.createTicketOrderPayosLink({
@@ -370,7 +382,12 @@ class OrdersService {
         unit_price: mapMoney(item.unit_price),
         final_price: mapMoney(item.final_price),
       })),
-      hold_seconds: Number(process.env.TICKET_HOLD_SECONDS || 900),
+      hold_seconds: Math.max(
+        0,
+        created.order?.expired_at
+          ? Math.floor((new Date(created.order.expired_at).getTime() - Date.now()) / 1000)
+          : Number(process.env.TICKET_HOLD_SECONDS || 900),
+      ),
       requires_payment: true,
       is_completed: false,
     };

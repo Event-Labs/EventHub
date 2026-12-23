@@ -30,9 +30,17 @@ export async function deleteAdminEventCategory(categoryId) {
   return response.data.data
 }
 
-export async function fetchEventDetail(identifier) {
+export async function fetchEventDetail(identifier, { includeDescription = true } = {}) {
   const encoded = encodeURIComponent(String(identifier || '').trim());
-  const response = await http.get(`/events/${encoded}`)
+  const response = await http.get(`/events/${encoded}`, {
+    params: includeDescription ? undefined : { includeDescription: 'false' },
+  })
+  return response.data.data
+}
+
+export async function fetchEventDescription(identifier) {
+  const encoded = encodeURIComponent(String(identifier || '').trim());
+  const response = await http.get(`/events/${encoded}/description`)
   return response.data.data
 }
 

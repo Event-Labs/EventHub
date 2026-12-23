@@ -389,6 +389,7 @@ export function StaffDirectBookingPage() {
   const [showDetail, setShowDetail] = useState(false)
   const [isReviewing, setIsReviewing] = useState(false)
   const [standingTicketType, setStandingTicketType] = useState(null)
+  const [standingArea, setStandingArea] = useState(null)
 
   const eventsQuery = useQuery({
     queryKey: ['staff-direct-booking-events'],
@@ -861,7 +862,10 @@ export function StaffDirectBookingPage() {
                                 const ticketType = unseatedTicketTypes.find(
                                   (type) => type.name?.trim().toLowerCase() === area.name?.trim().toLowerCase(),
                                 ) || unseatedTicketTypes[index]
-                                if (ticketType) setStandingTicketType(ticketType)
+                                if (ticketType) {
+                                  setStandingTicketType(ticketType)
+                                  setStandingArea(area)
+                                }
                               }}
                               onToggleSeat={(seat) => {
                                 setSelectedSeatIds((current) =>
@@ -987,10 +991,17 @@ export function StaffDirectBookingPage() {
       {standingTicketType && (
         <StandingQuantityModal
           ticketType={standingTicketType}
+          standingArea={standingArea}
+          matchingAreas={standingAreas.filter(
+            (a) => a?.name?.trim().toLowerCase() === standingTicketType.name?.trim().toLowerCase(),
+          )}
           quantity={Number(quantities[standingTicketType.id] || 0)}
           onDecrease={() => updateQuantity(standingTicketType, Number(quantities[standingTicketType.id] || 0) - 1)}
           onIncrease={() => updateQuantity(standingTicketType, Number(quantities[standingTicketType.id] || 0) + 1)}
-          onClose={() => setStandingTicketType(null)}
+          onClose={() => {
+            setStandingTicketType(null)
+            setStandingArea(null)
+          }}
         />
       )}
     </StaffPage>
@@ -1494,50 +1505,75 @@ function PrintInfo({ label, value, wide }) {
   )
 }
 
-function StandingQuantityModal({ ticketType, quantity, onDecrease, onIncrease, onClose }) {
+function StandingQuantityModal({ ticketType, standingArea, matchingAreas = [], quantity, onDecrease, onIncrease, onClose }) {
   const availableQuantity = Math.max(0, Number(ticketType.available_quantity ?? ticketType.quantity ?? 0))
+  const totalQuantity = Math.max(0, Number(ticketType.quantity ?? availableQuantity))
   const maxPerOrder = Math.max(1, Number(ticketType.max_per_order || 20))
   const maxSelectableQuantity = Math.min(availableQuantity, maxPerOrder, 20)
+  const areaCapacity = Number(standingArea?.capacity || 0)
+  const zoneCount = matchingAreas.length
+  const rawDescription = String(ticketType.description || '').trim()
+  const isDefaultStandingDesc =
+    !rawDescription ||
+    rawDescription === 'Khu vực đứng, không có ghế ngồi cố định.' ||
+    rawDescription === 'Standing area, no assigned seats.'
 
   return createPortal(
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4 backdrop-blur-sm" onClick={onClose}>
       <div
-        className="w-full max-w-md rounded-xl border border-border-soft bg-panel p-6 shadow-2xl"
+        className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0b1329] p-6 text-white shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-bold uppercase text-tertiary">Khu vực đứng</p>
-            <h3 className="mt-1 text-xl font-bold text-content">{ticketType.name}</h3>
+            <p className="text-xs font-bold uppercase tracking-wider text-[#E6C17A]">Khu vực đứng</p>
+            <h3 className="mt-1 text-xl font-bold text-white">{ticketType.name}</h3>
           </div>
-          <button type="button" onClick={onClose} className="text-subtle hover:text-content" aria-label="Đóng">
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-white cursor-pointer" aria-label="Đóng">
             <X className="size-5" />
           </button>
         </div>
-        <p className="mt-4 whitespace-pre-line text-sm leading-6 text-subtle">
-          {ticketType.description || 'Khu vực đứng, không có ghế ngồi cố định.'}
-        </p>
-        <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-success/30 bg-success/10 px-4 py-3">
-          <span className="text-sm font-semibold text-subtle">Số lượng vé còn lại</span>
-          <span className="text-base font-extrabold text-success">{availableQuantity} vé</span>
-        </div>
+        {!isDefaultStandingDesc && (
+          <p className="mt-3 whitespace-pre-line text-sm leading-6 text-slate-300">{rawDescription}</p>
+        )}
+        {zoneCount > 1 ? (
+          <>
+            <p className="mt-3 text-xs font-medium text-slate-300">
+              Sức chứa khu đang chọn: {areaCapacity} người ({zoneCount} khu cùng hạng {ticketType.name})
+            </p>
+            <p className="mt-1.5 text-sm font-bold text-success">
+              Còn lại toàn {ticketType.name}: {availableQuantity}/{totalQuantity} vé
+            </p>
+          </>
+        ) : (
+          <>
+            {areaCapacity > 0 && areaCapacity !== totalQuantity && (
+              <p className="mt-3 text-xs font-medium text-slate-300">
+                Sức chứa khu này: {areaCapacity} người
+              </p>
+            )}
+            <p className={`${areaCapacity > 0 && areaCapacity !== totalQuantity ? 'mt-1.5' : 'mt-3'} text-sm font-bold text-success`}>
+              Còn lại: {availableQuantity}/{totalQuantity} vé
+            </p>
+          </>
+        )}
         <div className="mt-5 flex items-center justify-between gap-4">
-          <p className="font-bold text-primary">{formatPrice(ticketType.price)} / vé</p>
+          <p className="text-base font-bold text-white">{formatPrice(ticketType.price)} / vé</p>
           <div className="flex items-center justify-end gap-4">
             <button
               type="button"
               onClick={onDecrease}
               disabled={quantity <= 0}
-              className="grid size-9 place-items-center rounded-full border border-border-soft text-content disabled:opacity-40"
+              className="grid size-9 place-items-center rounded-full border border-white/20 text-white disabled:opacity-40 cursor-pointer"
             >
               <Minus className="size-4" />
             </button>
-            <span className="min-w-8 text-center text-xl font-bold text-content">{quantity}</span>
+            <span className="min-w-8 text-center text-xl font-bold text-white">{quantity}</span>
             <button
               type="button"
               onClick={onIncrease}
               disabled={quantity >= maxSelectableQuantity}
-              className="grid size-9 place-items-center rounded-full bg-tertiary text-white disabled:cursor-not-allowed disabled:opacity-40"
+              className="grid size-9 place-items-center rounded-full bg-white text-slate-950 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
               <Plus className="size-4" />
             </button>
@@ -1546,7 +1582,7 @@ function StandingQuantityModal({ ticketType, quantity, onDecrease, onIncrease, o
         <button
           type="button"
           onClick={onClose}
-          className="mt-6 w-full rounded-md bg-gradient-to-r from-[#C99A47] to-[#E6C17A] py-3 font-bold text-[#0D1B2A] shadow-lg shadow-[#C99A47]/30 transition hover:-translate-y-0.5 hover:brightness-110"
+          className="mt-6 w-full rounded-full bg-gradient-to-r from-[#C99A47] to-[#E6C17A] py-3 font-bold text-[#0D1B2A] shadow-lg shadow-[#C99A47]/30 transition hover:-translate-y-0.5 hover:brightness-110 cursor-pointer"
         >
           Xong
         </button>

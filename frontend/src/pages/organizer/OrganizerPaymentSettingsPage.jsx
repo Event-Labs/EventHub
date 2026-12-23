@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -128,11 +129,14 @@ export function OrganizerPaymentSettingsPage() {
   const toast = useToast()
   const navigate = useNavigate()
   const location = useLocation()
+  const queryClient = useQueryClient()
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [testing, setTesting] = useState(false)
   const [channel, setChannel] = useState(null)
   const [step, setStep] = useState(1)
   const [isEditing, setIsEditing] = useState(false)
+  const [isEditingPayout, setIsEditingPayout] = useState(false)
   const [testState, setTestState] = useState({ status: 'idle', message: '' })
   const [guideImageIndex, setGuideImageIndex] = useState(0)
 
@@ -200,7 +204,10 @@ export function OrganizerPaymentSettingsPage() {
 
   const fetchChannel = async ({ silent = false } = {}) => {
     try {
-      if (!silent) setLoading(true)
+      if (!silent) {
+        setLoading(true)
+        setLoadError('')
+      }
       const res = await api.get('/organizer/payments/channel')
       const incoming = res.data?.data
       if (incoming) {
@@ -219,8 +226,11 @@ export function OrganizerPaymentSettingsPage() {
               checksum_key: '',
             })
           }
-          if (incoming.status === 'ACTIVE') {
+          if (incoming.status === 'ACTIVE' || incoming.status === 'FROZEN') {
             setIsEditing(false)
+          }
+          if ((incoming.payout_status === 'ACTIVE' || incoming.payout_status === 'FROZEN') && incoming.payout_client_id) {
+            setIsEditingPayout(false)
           }
         }
 
@@ -233,7 +243,10 @@ export function OrganizerPaymentSettingsPage() {
       }
       return incoming
     } catch (err) {
-      if (!silent) console.error(err)
+      if (!silent) {
+        console.error(err)
+        setLoadError(getApiMessage(err, 'Không thể tải thông tin cài đặt thanh toán. Vui lòng thử lại.'))
+      }
       return null
     } finally {
       if (!silent) setLoading(false)
@@ -357,16 +370,19 @@ export function OrganizerPaymentSettingsPage() {
       const res = await api.post('/organizer/payments/channel/test', payload, {
         headers: { 'X-Organizer-Sensitive-Token': sensitiveToken },
       })
-      setChannel(res.data?.data)
+      setChannel((prev) => ({ ...(prev || {}), ...(res.data?.data || {}) }))
       setFormData((prev) => ({ ...prev, api_key: '', checksum_key: '' }))
       setIsEditing(false)
       setTestState({ status: 'success', message: 'Kênh thanh toán đã được kết nối thành công.' })
       toast.success('Kênh thanh toán đã được kết nối thành công.')
+      queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
       if (returnTo) {
         navigate(returnTo, {
           replace: true,
           state: { message: 'Đã kết nối PayOS. Bạn có thể gửi duyệt sự kiện để hệ thống kiểm tra gói dịch vụ.' },
         })
+      } else {
+        fetchChannel({ silent: true })
       }
     } catch (err) {
       const message = getApiMessage(err, 'Không thể kết nối. Vui lòng kiểm tra lại Client ID, API Key và Checksum Key.')
@@ -451,6 +467,7 @@ export function OrganizerPaymentSettingsPage() {
           { headers: { 'X-Organizer-Sensitive-Token': sensitiveToken } },
         )
         toast.success('Đã tạm khóa khẩn cấp kênh thanh toán. Các đơn mới đã bị chặn, webhook & đối soát đơn cũ vẫn hoạt động.')
+        queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
         await fetchChannel()
       } catch (err) {
         toast.error(getApiMessage(err, 'Không thể tạm khóa kênh thanh toán.'))
@@ -467,6 +484,7 @@ export function OrganizerPaymentSettingsPage() {
           { headers: { 'X-Organizer-Sensitive-Token': sensitiveToken } },
         )
         toast.success('Đã mở khóa kênh thanh toán thành công.')
+        queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
         await fetchChannel()
       } catch (err) {
         toast.error(getApiMessage(err, 'Không thể mở khóa kênh thanh toán. Vui lòng xoay vòng API Key & Checksum Key mới nếu khóa cũ đã thu hồi.'))
@@ -483,6 +501,7 @@ export function OrganizerPaymentSettingsPage() {
           { headers: { 'X-Organizer-Sensitive-Token': sensitiveToken } },
         )
         toast.success('Đã vô hiệu hóa kênh thanh toán.')
+        queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
         await fetchChannel()
       } catch (err) {
         toast.error(getApiMessage(err, 'Không thể vô hiệu hóa kênh thanh toán.'))
@@ -509,12 +528,14 @@ export function OrganizerPaymentSettingsPage() {
       })
       const data = res.data?.data
       setPayoutFormData((prev) => ({ ...prev, api_key: '', checksum_key: '' }))
+      setIsEditingPayout(false)
       setPayoutTestState({
         status: 'success',
         message: res.data?.message || 'Kết nối Kênh chi PayOS thành công. Kênh chi đã kích hoạt.',
         balance: data?.balance,
       })
       toast.success('Kết nối Kênh chi PayOS thành công!')
+      queryClient.invalidateQueries({ queryKey: ['organizer-payment-channel'] })
       await fetchChannel()
     } catch (err) {
       const msg = getApiMessage(err, 'Không thể kết nối Kênh chi PayOS. Vui lòng kiểm tra lại cấu hình.')
@@ -557,9 +578,48 @@ export function OrganizerPaymentSettingsPage() {
     )
   }
 
+  if (loadError && !channel) {
+    return (
+      <OrganizerPage title="Cài đặt Thanh toán & Chi hộ">
+        <div className="rounded-2xl border border-rose-400/35 bg-surface/80 p-6 shadow-[0_4px_24px_rgba(0,0,0,0.18)] backdrop-blur-sm space-y-4 [html.light_&]:bg-white [html.light_&]:border-rose-200 [html.light_&]:shadow-lg">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="mt-0.5 size-5 shrink-0 text-rose-400 [html.light_&]:text-rose-600" />
+            <div className="space-y-1">
+              <h2 className="text-lg font-bold text-content [html.light_&]:text-[#0D1B2A]">
+                Không thể tải thông tin cài đặt thanh toán
+              </h2>
+              <p className="text-sm text-subtle [html.light_&]:text-slate-600">
+                {loadError}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => fetchChannel({ silent: false })}
+              className="org-btn-primary cursor-pointer"
+            >
+              <RefreshCw className="size-4" />
+              Thử lại
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate(returnTo || '/organizer/events')}
+              className="org-btn-secondary cursor-pointer"
+            >
+              {returnTo ? 'Quay lại sự kiện' : 'Đi tới Quản lý sự kiện'}
+            </button>
+          </div>
+        </div>
+      </OrganizerPage>
+    )
+  }
+
   const isActive = channel?.status === 'ACTIVE'
   const isFrozen = channel?.status === 'FROZEN'
   const showSavedSettings = (isActive || isFrozen) && !isEditing
+  const isPayoutFrozen = channel?.payout_status === 'FROZEN' && Boolean(channel?.payout_client_id)
+  const showSavedPayoutSettings = (isPayoutActive || isPayoutFrozen) && !isEditingPayout
   const restrictions = channel?.restrictions || null
   const isInboundIdentityLocked = Boolean(channel?.client_id && restrictions?.inbound_identity_locked)
   const isFirstPayoutSetup = !channel?.payout_client_id && channel?.payout_status !== 'ACTIVE' && channel?.payout_status !== 'SAME_AS_INBOUND'
@@ -602,9 +662,25 @@ export function OrganizerPaymentSettingsPage() {
         {/* TAB 1: KÊNH THU (INBOUND PAYMENT CHANNEL)                                  */}
         {/* ========================================================================= */}
         {activeTab === 'inbound' && (
-          <div className="rounded-2xl border border-border-soft/30 bg-surface/80 p-6 shadow-[0_4px_24px_rgba(0,0,0,0.18)] backdrop-blur-sm [html.light_&]:bg-white [html.light_&]:border-slate-200 [html.light_&]:shadow-lg">
+          <div className="space-y-6">
+            <div className="rounded-2xl border border-border-soft/30 bg-surface/80 p-6 shadow-[0_4px_24px_rgba(0,0,0,0.18)] backdrop-blur-sm [html.light_&]:bg-white [html.light_&]:border-slate-200 [html.light_&]:shadow-lg">
             {!showSavedSettings && (
               <>
+                {(isActive || isFrozen) && isEditing && (
+                  <div className="mb-4 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null)
+                        setTestState({ status: 'idle', message: '' })
+                        setIsEditing(false)
+                      }}
+                      className="org-btn-secondary cursor-pointer"
+                    >
+                      Quay lại thông tin đã lưu
+                    </button>
+                  </div>
+                )}
                 <StepNav
                   step={step}
                   onSelectStep={(targetStep) => {
@@ -907,16 +983,6 @@ export function OrganizerPaymentSettingsPage() {
                   </div>
                 )}
 
-                {isInboundIdentityLocked && !isFrozen && (
-                  <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-4 text-xs text-amber-200 space-y-1 [html.light_&]:bg-amber-50 [html.light_&]:border-amber-300 [html.light_&]:text-amber-900">
-                    <p className="font-bold text-sm">Chế độ bảo vệ sự kiện đang hoạt động</p>
-                    {restrictions?.reasons?.map((reason, idx) => (
-                      <p key={idx}>• {reason}</p>
-                    ))}
-                    {restrictions?.guidance && <p className="pt-1 font-medium">{restrictions.guidance}</p>}
-                  </div>
-                )}
-
                 <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-3 md:gap-4 py-2">
                   <SummaryCard icon={CreditCard} title="Bán vé trả phí" text="Có thể xuất bản sự kiện có bán vé." />
                   <div className="flex justify-center">
@@ -943,7 +1009,7 @@ export function OrganizerPaymentSettingsPage() {
                 <div className="flex flex-wrap gap-3">
                   <button type="button" onClick={() => handleEditSettings(isInboundIdentityLocked ? 3 : 1)} className="org-btn-primary">
                     <CreditCard className="size-4" />
-                    {isInboundIdentityLocked ? 'Xoay vòng API Key & Checksum Key' : 'Cập nhật Kênh thu'}
+                    {isInboundIdentityLocked ? 'Chỉnh sửa' : 'Cập nhật Kênh thu'}
                   </button>
                   {isFrozen ? (
                     <button type="button" onClick={handleUnfreezeChannel} className="org-btn-secondary border-emerald-400/50 text-emerald-300 [html.light_&]:text-emerald-700">
@@ -971,6 +1037,17 @@ export function OrganizerPaymentSettingsPage() {
                 </div>
               </div>
             )}
+            </div>
+
+            {showSavedSettings && isInboundIdentityLocked && !isFrozen && (
+              <div className="rounded-2xl border border-amber-400/40 bg-amber-500/10 p-5 text-xs text-amber-200 space-y-1.5 backdrop-blur-sm shadow-[0_4px_24px_rgba(0,0,0,0.18)] [html.light_&]:bg-amber-50 [html.light_&]:border-amber-300 [html.light_&]:text-amber-900 [html.light_&]:shadow-sm">
+                <p className="font-bold text-sm">Chế độ bảo vệ sự kiện đang hoạt động</p>
+                {restrictions?.reasons?.map((reason, idx) => (
+                  <p key={idx}>• {reason}</p>
+                ))}
+                {restrictions?.guidance && <p className="pt-1 font-medium">{restrictions.guidance}</p>}
+              </div>
+            )}
           </div>
         )}
 
@@ -979,13 +1056,93 @@ export function OrganizerPaymentSettingsPage() {
         {/* ========================================================================= */}
         {activeTab === 'payout' && (
           <div className="space-y-6">
-            {/* Configuration Box */}
+            {showSavedPayoutSettings ? (
+              <div className="rounded-2xl border border-border-soft/30 bg-surface/80 p-6 shadow-[0_4px_24px_rgba(0,0,0,0.18)] backdrop-blur-sm space-y-6 [html.light_&]:bg-white [html.light_&]:border-slate-200 [html.light_&]:shadow-lg">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-2xl font-bold text-content [html.light_&]:text-[#0D1B2A]">Cấu hình Kênh chi</h2>
+                    <p className="mt-2 text-sm text-subtle [html.light_&]:text-slate-600">
+                      {isPayoutFrozen
+                        ? 'Kênh chi đang tạm khóa khẩn cấp. Lệnh chi hoàn tiền mới tạm dừng.'
+                        : 'Kênh chi của bạn đã sẵn sàng để thực hiện lệnh chi hoàn tiền tự động.'}
+                    </p>
+                  </div>
+                  {isPayoutFrozen ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-500/15 px-3 py-1 text-xs font-bold text-rose-300 [html.light_&]:bg-rose-50 [html.light_&]:border-rose-300 [html.light_&]:text-rose-700">
+                      <AlertCircle className="size-3.5" />
+                      TẠM KHÓA KHẨN CẤP
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-success/35 bg-success/15 px-3 py-1 text-xs font-semibold text-success [html.light_&]:bg-emerald-50 [html.light_&]:border-emerald-200 [html.light_&]:text-emerald-700">
+                      <CheckCircle2 className="size-3.5" />
+                      Đang hoạt động
+                    </span>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-border-soft/30 bg-panel-soft p-4 text-sm text-content space-y-1.5 [html.light_&]:bg-slate-50 [html.light_&]:border-slate-200 [html.light_&]:text-[#0D1B2A]">
+                  <p className="mb-2 font-bold text-primary [html.light_&]:text-[#B45309]">Kết nối Kênh chi đã lưu</p>
+                  <p>
+                    <span className="font-medium text-muted [html.light_&]:text-slate-500">Trạng thái:</span>{' '}
+                    {isPayoutFrozen ? 'Tạm khóa khẩn cấp' : 'Đang hoạt động'}
+                  </p>
+                  <p>
+                    <span className="font-medium text-muted [html.light_&]:text-slate-500">Client ID (Kênh chi):</span>{' '}
+                    {safePayoutMeta.merchantId}
+                  </p>
+                  <p>
+                    <span className="font-medium text-muted [html.light_&]:text-slate-500">API Key (Kênh chi):</span>{' '}
+                    {channel?.has_payout_api_key ? 'Đã lưu an toàn (mã hóa AES-256)' : 'Chưa cấu hình'}
+                  </p>
+                  <p>
+                    <span className="font-medium text-muted [html.light_&]:text-slate-500">Checksum Key (Kênh chi):</span>{' '}
+                    {channel?.has_payout_checksum_key ? 'Đã lưu an toàn (mã hóa AES-256)' : 'Chưa cấu hình'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayoutTestState({ status: 'idle', message: '', balance: null })
+                      setIsEditingPayout(true)
+                    }}
+                    className="org-btn-primary cursor-pointer"
+                  >
+                    <CreditCard className="size-4" />
+                    {isPayoutIdentityLocked ? 'Chỉnh sửa' : 'Cập nhật Kênh chi'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate(returnTo || '/organizer/events')}
+                    className="org-btn-secondary cursor-pointer"
+                  >
+                    {returnTo ? 'Quay lại sự kiện' : 'Đi tới Quản lý sự kiện'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+            /* Configuration Box */
             <div className="rounded-2xl border border-border-soft/30 bg-surface/80 p-6 shadow-[0_4px_24px_rgba(0,0,0,0.18)] backdrop-blur-sm space-y-6 [html.light_&]:bg-white [html.light_&]:border-slate-200 [html.light_&]:shadow-lg">
-              <div>
-                <h2 className="text-2xl font-bold text-content [html.light_&]:text-[#0D1B2A]">Cấu hình Kênh chi</h2>
-                <p className="mt-1 text-sm text-subtle [html.light_&]:text-slate-600">
-                  Cài đặt bộ khóa Kênh chi riêng và làm theo các bước hướng dẫn bên dưới để kích hoạt dịch vụ trên payOS
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-2xl font-bold text-content [html.light_&]:text-[#0D1B2A]">Cấu hình Kênh chi</h2>
+                  <p className="mt-1 text-sm text-subtle [html.light_&]:text-slate-600">
+                    Cài đặt bộ khóa Kênh chi riêng và làm theo các bước hướng dẫn bên dưới để kích hoạt dịch vụ trên payOS
+                  </p>
+                </div>
+                {(isPayoutActive || isPayoutFrozen) && isEditingPayout && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayoutTestState({ status: 'idle', message: '', balance: null })
+                      setIsEditingPayout(false)
+                    }}
+                    className="org-btn-secondary cursor-pointer"
+                  >
+                    Quay lại thông tin đã lưu
+                  </button>
+                )}
               </div>
 
               {/* Split Grid: Checklist on left, Form on right */}
@@ -1201,6 +1358,7 @@ export function OrganizerPaymentSettingsPage() {
                 </section>
               </div>
             </div>
+            )}
           </div>
         )}
       </div>

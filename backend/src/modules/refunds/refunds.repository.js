@@ -199,7 +199,7 @@ class RefundsRepository {
       FROM refund_requests
       WHERE order_id = $1
         AND ($2::uuid IS NULL OR id <> $2)
-        AND status NOT IN ('REJECTED', 'FAILED', 'REFUNDED')
+        AND status NOT IN ('REJECTED', 'FAILED', 'CANCELLED', 'REFUNDED')
       `,
       [orderId, excludeRefundId || null],
     );
