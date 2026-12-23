@@ -241,6 +241,38 @@ function extractInlineDescriptionImages(rawHtml, eventId, versionHash) {
   };
 }
 
+const ENSURED_SESSION_TTL_MS = 5 * 60 * 1000;
+const ENSURED_SESSION_MAX_ENTRIES = 500;
+const ensuredSessionsCache = new Map(); // sessionId -> expiresAt
+const ensuringSessionPromises = new Map(); // sessionId -> Promise<void>
+
+async function ensureSessionSeatsCached(sessionId, { force = false } = {}) {
+  const key = String(sessionId || '');
+  if (!key) return;
+  const now = Date.now();
+  if (!force) {
+    const expiresAt = ensuredSessionsCache.get(key);
+    if (expiresAt && expiresAt > now) {
+      return;
+    }
+  }
+  if (ensuringSessionPromises.has(key)) {
+    return ensuringSessionPromises.get(key);
+  }
+  const promise = (async () => {
+    await eventsRepository.ensureSessionSeats(sessionId);
+    if (ensuredSessionsCache.size >= ENSURED_SESSION_MAX_ENTRIES) {
+      const oldest = ensuredSessionsCache.keys().next().value;
+      if (oldest !== undefined) ensuredSessionsCache.delete(oldest);
+    }
+    ensuredSessionsCache.set(key, Date.now() + ENSURED_SESSION_TTL_MS);
+  })().finally(() => {
+    ensuringSessionPromises.delete(key);
+  });
+  ensuringSessionPromises.set(key, promise);
+  return promise;
+}
+
 class EventsService {
   async getPublicCategories() {
     return eventsRepository.findPublicCategories();
@@ -369,8 +401,12 @@ class EventsService {
   }
 
   async getSessionSeats(sessionId, query) {
-    await eventsRepository.ensureSessionSeats(sessionId);
-    const rows = await eventsRepository.findSessionSeats(sessionId, query.ticket_type_id);
+    await ensureSessionSeatsCached(sessionId);
+    let rows = await eventsRepository.findSessionSeats(sessionId, query.ticket_type_id);
+    if (rows.length === 0 && !query.ticket_type_id) {
+      await ensureSessionSeatsCached(sessionId, { force: true });
+      rows = await eventsRepository.findSessionSeats(sessionId, query.ticket_type_id);
+    }
     const first = rows[0];
     return {
       seat_map: first
@@ -514,7 +550,10 @@ class EventsService {
 
   async holdSeats(userId, payload, reqMeta = {}) {
     // Check if user already has an active hold session on this event to distinguish safe update vs new creation
-    const existingHold = await eventsRepository.findActiveHoldByUserAndEvent(userId, payload.event_id);
+    const existingHold =
+      reqMeta.existingHold !== undefined
+        ? reqMeta.existingHold
+        : await eventsRepository.findActiveHoldByUserAndEvent(userId, payload.event_id);
     const isUpdate = Boolean(existingHold?.hasActiveHold);
 
     // 1. Behavioral Risk Scoring & anti-hoarding check (distinguishes new hold vs safe hold update)

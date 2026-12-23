@@ -3,7 +3,38 @@ const logger = require('../core/logger');
 
 const MAX_L1_CACHE_ENTRIES = 150;
 const MAX_CACHE_PAYLOAD_BYTES = 512 * 1024;
+const SINGLE_FLIGHT_TIMEOUT_MS = 15000;
 const l1Cache = new Map();
+const inFlightRequests = new Map(); // cacheKey -> { promise, settle }
+
+function createInFlightEntry(cacheKey) {
+  let settled = false;
+  let resolveFn;
+  const promise = new Promise((resolve) => {
+    resolveFn = resolve;
+  });
+
+  const timer = setTimeout(() => {
+    settle(null);
+  }, SINGLE_FLIGHT_TIMEOUT_MS);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+
+  const settle = (result) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (inFlightRequests.get(cacheKey)?.promise === promise) {
+      inFlightRequests.delete(cacheKey);
+    }
+    resolveFn(result || null);
+  };
+
+  const entry = { promise, settle };
+  inFlightRequests.set(cacheKey, entry);
+  return entry;
+}
 
 function getL1(key) {
   const entry = l1Cache.get(key);
@@ -86,6 +117,30 @@ const cacheMiddleware = (ttlSeconds = 15, options = {}) => {
       logger.warn(`[Redis Cache] Lỗi đọc cache key ${cacheKey}: ${err.message}`);
     }
 
+    // Single-flight coalescing: nếu cùng cacheKey đang có request đi query DB, chờ dùng chung kết quả
+    const existingInFlight = inFlightRequests.get(cacheKey);
+    if (existingInFlight) {
+      const shared = await existingInFlight.promise;
+      if (shared && shared.statusCode === 200 && shared.payload) {
+        res.setHeader('X-Cache', 'HIT-COALESCED');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        return res.status(200).send(shared.payload);
+      }
+      // Leader không trả 200 hoặc bị lỗi/timeout -> thử lại L1 rồi cho request này tự xử lý bình thường
+      const retryL1 = getL1(cacheKey);
+      if (retryL1) {
+        res.setHeader('X-Cache', 'HIT-L1');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        return res.status(200).send(retryL1);
+      }
+    }
+
+    const inFlight = createInFlightEntry(cacheKey);
+    if (typeof res.on === 'function') {
+      res.on('close', () => inFlight.settle(null));
+      res.on('finish', () => inFlight.settle(null));
+    }
+
     res.setHeader('X-Cache', 'MISS');
 
     // Bắt hàm res.json để tự động lưu vào L1 + Redis khi response trả về 200
@@ -103,10 +158,16 @@ const cacheMiddleware = (ttlSeconds = 15, options = {}) => {
                   logger.warn(`[Redis Cache] Lỗi ghi cache key ${cacheKey}: ${err.message}`);
                 });
             }
+            inFlight.settle({ statusCode: 200, payload: serialized });
+          } else {
+            inFlight.settle(null);
           }
         } catch (err) {
           logger.warn(`[Cache] Lỗi serialize key ${cacheKey}: ${err.message}`);
+          inFlight.settle(null);
         }
+      } else {
+        inFlight.settle(null);
       }
       return originalJson(body);
     };
