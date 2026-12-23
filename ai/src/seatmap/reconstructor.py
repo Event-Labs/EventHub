@@ -251,6 +251,7 @@ def run_sahi_and_hybrid_inference(
             })
 
     # --- PASS 2: SAHI 5-Tile Overlapping Micro Pass (4 Quadrants + 1 Center Bowl Tile) ---
+    # Predict sequentially per tile to keep peak CPU RAM low instead of batching 5 large tensors
     tiles = [
         (0, 0, int(img_w * 0.58), int(img_h * 0.58)),
         (int(img_w * 0.42), 0, img_w, int(img_h * 0.58)),
@@ -258,15 +259,17 @@ def run_sahi_and_hybrid_inference(
         (int(img_w * 0.42), int(img_h * 0.42), img_w, img_h),
         (int(img_w * 0.20), int(img_h * 0.14), int(img_w * 0.80), int(img_h * 0.86)),
     ]
-    crops = [image_bgr[ty1:ty2, tx1:tx2] for (tx1, ty1, tx2, ty2) in tiles]
-    tile_results = yolo_model.predict(
-        source=crops,
-        imgsz=imgsz,
-        conf=max(0.12, conf * 0.75),
-        iou=iou,
-        max_det=2500,
-        verbose=False,
-    )
+    tile_results = [
+        yolo_model.predict(
+            source=image_bgr[ty1:ty2, tx1:tx2],
+            imgsz=imgsz,
+            conf=max(0.12, conf * 0.75),
+            iou=iou,
+            max_det=2500,
+            verbose=False,
+        )[0]
+        for (tx1, ty1, tx2, ty2) in tiles
+    ]
 
     for (tx1, ty1, tx2, ty2), tres in zip(tiles, tile_results):
         if tres.boxes is None or len(tres.boxes) == 0:
@@ -620,21 +623,35 @@ def detect_legend_boxes_and_color_map(
 
     for lh in legend_headers:
         is_left = lh["cx"] < img_w * 0.5
-        box_max_x = min(img_w * 0.40, max(lh["x2"] + 70.0, lh["x1"] + 200.0)) if is_left else float(img_w)
-        box_min_x = 0.0 if is_left else max(img_w * 0.60, min(lh["x1"] - 70.0, lh["x2"] - 200.0))
         box_min_y = max(0.0, lh["y1"] - 16.0)
 
-        cand_items = [
+        # Detect multi-column bottom legend banners (e.g. centered CHÚ THÍCH HẠNG VÉ card)
+        wide_bottom_items = [
             it for it in ocr_items
-            if it["cy"] >= box_min_y and box_min_x <= it["cx"] <= box_max_x
+            if lh["cy"] > img_h * 0.62
+            and it["cy"] >= box_min_y
             and not any(k in it["norm"] for k in ("CONGVAO", "GATE", "AISLE", "LOIDI", "CUAVAO"))
         ]
+        is_multi_col_bottom = any(it["cx"] > lh["x2"] + 80.0 for it in wide_bottom_items)
+
+        if is_multi_col_bottom:
+            box_min_x = max(0.0, lh["x1"] - 60.0)
+            box_max_x = float(img_w)
+            cand_items = [it for it in wide_bottom_items if it["cx"] >= box_min_x]
+        else:
+            box_max_x = min(img_w * 0.40, max(lh["x2"] + 70.0, lh["x1"] + 200.0)) if is_left else float(img_w)
+            box_min_x = 0.0 if is_left else max(img_w * 0.60, min(lh["x1"] - 70.0, lh["x2"] - 200.0))
+            cand_items = [
+                it for it in ocr_items
+                if it["cy"] >= box_min_y and box_min_x <= it["cx"] <= box_max_x
+                and not any(k in it["norm"] for k in ("CONGVAO", "GATE", "AISLE", "LOIDI", "CUAVAO"))
+            ]
 
         max_y = max((it["y2"] for it in cand_items), default=lh["y2"]) + 18.0
         if max_y > img_h * 0.80:
             max_y = float(img_h)
         max_x = max((it["x2"] for it in cand_items), default=lh["x2"]) + 18.0
-        min_x = max(0.0, min((it["x1"] for it in cand_items), default=lh["x1"]) - 18.0)
+        min_x = max(0.0, min((it["x1"] for it in cand_items), default=lh["x1"]) - 42.0)
         min_y = box_min_y
 
         l_box = {"x1": min_x, "y1": min_y, "x2": max_x, "y2": max_y}
@@ -644,24 +661,43 @@ def detect_legend_boxes_and_color_map(
             it["kind"] = "LEGEND"
             raw_t = it["raw"].strip()
             norm_t = it["norm"]
-            if any(k in norm_t for k in ("CHUTHICH", "LEGEND", "GHICHU", "BANGGIA", "GIAVE", "TICKETBOX")):
+            if any(k in norm_t for k in ("CHUTHICH", "LEGEND", "GHICHU", "BANGGIA", "GIAVE", "TICKETBOX", "HANGVE")):
                 continue
 
-            clean_name = _prettify_ocr_label(raw_t)
-            if len(norm_t) >= 2 and not norm_t.isdigit():
-                ticket_category_names.append(clean_name)
+            clean_name = _clean_legend_category_name(raw_t)
+            if len(norm_t) >= 2 and not norm_t.isdigit() and clean_name:
+                if clean_name not in ticket_category_names:
+                    ticket_category_names.append(clean_name)
 
-            # Sample swatch either to the left of the item or inside the item box
-            sx1 = max(0, int(round(it["x1"] - 38)))
+            # Sample swatch immediately to the left of the text item first, supporting both vivid and pastel swatches
             sy1 = max(0, int(round(it["y1"] - 4)))
-            sx2 = min(img_w, int(round(it["x2"] + 15)))
             sy2 = min(img_h, int(round(it["y2"] + 4)))
+            lx1 = max(0, int(round(it["x1"] - 44)))
+            lx2 = min(img_w, int(round(it["x1"] + 6)))
 
-            patch_bgr = image_bgr[sy1:sy2, sx1:sx2].reshape(-1, 3).astype(np.float32)
-            patch_hsv = hsv[sy1:sy2, sx1:sx2].reshape(-1, 3).astype(np.float32)
-            sat_mask = (patch_hsv[:, 1] > 38.0) & (patch_hsv[:, 2] > 55.0) & (patch_hsv[:, 2] < 248.0)
-            if int(np.sum(sat_mask)) >= 5:
-                med_swatch_bgr = tuple(np.median(patch_bgr[sat_mask], axis=0).tolist())
+            med_swatch_bgr = None
+            if lx2 > lx1 + 2 and sy2 > sy1 + 2:
+                l_bgr = image_bgr[sy1:sy2, lx1:lx2].reshape(-1, 3).astype(np.float32)
+                l_hsv = hsv[sy1:sy2, lx1:lx2].reshape(-1, 3).astype(np.float32)
+                sat_mask = (l_hsv[:, 1] > 38.0) & (l_hsv[:, 2] > 55.0) & (l_hsv[:, 2] < 248.0)
+                if int(np.sum(sat_mask)) >= 4:
+                    med_swatch_bgr = tuple(np.median(l_bgr[sat_mask], axis=0).tolist())
+                else:
+                    pastel_mask = (l_hsv[:, 1] > 14.0) & (l_hsv[:, 2] > 80.0) & (l_hsv[:, 2] < 252.0)
+                    if int(np.sum(pastel_mask)) >= 4:
+                        med_swatch_bgr = tuple(np.median(l_bgr[pastel_mask], axis=0).tolist())
+
+            if med_swatch_bgr is None:
+                sx1 = max(0, int(round(it["x1"] - 38)))
+                sx2 = min(img_w, int(round(it["x2"] + 15)))
+                if sx2 > sx1 + 2 and sy2 > sy1 + 2:
+                    patch_bgr = image_bgr[sy1:sy2, sx1:sx2].reshape(-1, 3).astype(np.float32)
+                    patch_hsv = hsv[sy1:sy2, sx1:sx2].reshape(-1, 3).astype(np.float32)
+                    sat_mask = (patch_hsv[:, 1] > 38.0) & (patch_hsv[:, 2] > 55.0) & (patch_hsv[:, 2] < 248.0)
+                    if int(np.sum(sat_mask)) >= 5:
+                        med_swatch_bgr = tuple(np.median(patch_bgr[sat_mask], axis=0).tolist())
+
+            if med_swatch_bgr is not None and clean_name:
                 matched_hex = match_bgr_to_palette_hex(med_swatch_bgr)
                 hex_to_zone_name[matched_hex] = clean_name
 
@@ -678,11 +714,11 @@ def detect_legend_boxes_and_color_map(
     ]
 
     for it in ocr_items:
-        if it["cy"] < img_h * 0.68:
+        if it["cy"] < img_h * 0.68 or it.get("kind") == "LEGEND":
             continue
         raw = it["raw"].strip()
         norm = it["norm"]
-        if any(skip in norm for skip in ("INDIVIDUALSEAT", "CIRCLES", "VONGTRON", "SANKHAU", "SODOGHE", "1DOT", "1SEAT")):
+        if any(skip in norm for skip in ("INDIVIDUALSEAT", "CIRCLES", "VONGTRON", "SANKHAU", "SODOGHE", "1DOT", "1SEAT", "CHUTHICH", "LEGEND", "GHICHU", "BANGGIA", "GIAVE", "HANGVE")):
             continue
 
         matched_hex: Optional[str] = None
@@ -1261,8 +1297,9 @@ def _normalize_ocr_text(text: str) -> str:
 
 def _prettify_ocr_label(text: str) -> str:
     s = text.strip()
-    # Add space between lowercase and uppercase, or letter and number
+    # Add space between lowercase and uppercase, acronym and TitleCase, or letter and number
     s = re.sub(r"([a-z])([A-Z])", r"\1 \2", s)
+    s = re.sub(r"([A-Z]{2,})([A-Z][a-z])", r"\1 \2", s)
     s = re.sub(r"([A-Za-z])(\d)", r"\1 \2", s)
     s = re.sub(r"\s+", " ", s).strip()
     norm = _normalize_ocr_text(s)
@@ -1317,6 +1354,23 @@ def _prettify_ocr_label(text: str) -> str:
     if norm == "FOH" or "KYTHUAT" in norm:
         return "FOH Kỹ thuật"
     return s
+
+
+def _clean_legend_category_name(raw_text: str) -> str:
+    """Strip OCR swatch/bullet prefixes and trailing quantity/price metadata from a legend row."""
+    s = (raw_text or "").strip()
+    # Remove leading bullet/symbol/stray lowercase swatch artifact before an uppercase letter
+    s = re.sub(r"^[^A-Za-zÀ-ỹ0-9]+", "", s).strip()
+    s = re.sub(r"^[a-z](?=[A-Z])", "", s).strip()
+    # Strip trailing quantity/price metadata after em-dash/en-dash/hyphen/pipe/colon
+    s = re.split(
+        r"\s*[—–|:]\s*|\s*-\s*(?=\d|\s*(?:vé|ve|ghế|ghe|chỗ|cho|slot|ticket|vnd|đ|d\b))",
+        s,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0].strip()
+    s = re.sub(r"[\s\-—–:|]+$", "", s).strip()
+    return _prettify_ocr_label(s) if s else ""
 
 
 def extract_ocr_items(image_bgr: np.ndarray) -> List[Dict[str, Any]]:
@@ -3217,12 +3271,20 @@ def reconstruct_seatmap_from_yolo(
 
     seen_sa_name_counts = {}
     for sa in sorted(raw_standing, key=lambda s: (s["ry"], s["rx"])):
-        nm = sa["name"]
+        nm = _clean_legend_category_name(sa["name"]) or sa["name"]
+        legend_sa_name = legend_hex_map.get(sa.get("color"))
+        if legend_sa_name and (
+            not nm
+            or nm.startswith("Vùng đứng")
+            or nm.startswith("GA")
+            or _normalize_ocr_text(nm) == _normalize_ocr_text(legend_sa_name)
+        ):
+            nm = legend_sa_name
         final_name = nm
-        if sa_name_counts[nm] > 1:
-            seen_sa_name_counts[nm] = seen_sa_name_counts.get(nm, 0) + 1
-            idx_seen = seen_sa_name_counts[nm]
-            total_seen = sa_name_counts[nm]
+        if sa_name_counts.get(sa["name"], 0) > 1:
+            seen_sa_name_counts[sa["name"]] = seen_sa_name_counts.get(sa["name"], 0) + 1
+            idx_seen = seen_sa_name_counts[sa["name"]]
+            total_seen = sa_name_counts[sa["name"]]
             if total_seen == 2:
                 suffix = " (Trái)" if idx_seen == 1 else " (Phải)"
                 final_name = f"{nm}{suffix}"
